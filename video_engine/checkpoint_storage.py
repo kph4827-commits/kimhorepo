@@ -4,7 +4,7 @@ from contextlib import closing
 from pathlib import Path
 from uuid import uuid4
 import sqlite3
-from .work_lease import LeaseStore,LeaseLost
+from .work_lease import LeaseStore,LeaseLost,verify_lease
 
 @dataclass(frozen=True)
 class CacheStats:
@@ -47,6 +47,41 @@ def clear_checkpoint_frames(path,*,expected_job_key):
             if row!=(expected_job_key,):raise ValueError("Checkpoint identity mismatch")
             return db.execute("DELETE FROM frame").rowcount
         return store.fenced_write(token,purge)
+    finally:
+        try:store.release(token)
+        except LeaseLost:pass
+
+
+def compact_checkpoint(path,*,expected_job_key):
+    """Explicit in-place VACUUM of a local rollback-journal checkpoint.
+
+    Preserve all frames and identity, acquire the cooperative job lease and
+    hold SQLite's exclusive locking mode across the VACUUM. WAL is rejected.
+    Requires temporary free disk space; not a distributed storage operation.
+    Returns before/after stats, never deletes cache frames.
+    """
+    path=Path(path).resolve(strict=True)
+    before=cache_stats(path)
+    if before.job_key!=expected_job_key:raise ValueError("Checkpoint identity mismatch")
+    store=LeaseStore(path)
+    token=store.acquire(expected_job_key,"compact-"+uuid4().hex,ttl=3600.)
+    try:
+        before=cache_stats(path)
+        with closing(sqlite3.connect(path,timeout=15,isolation_level=None)) as db:
+            if db.execute("PRAGMA journal_mode").fetchone()[0].lower()!="delete":
+                raise ValueError("Compaction requires DELETE journal mode")
+            db.execute("PRAGMA locking_mode=EXCLUSIVE")
+            db.execute("BEGIN EXCLUSIVE")
+            try:
+                verify_lease(db,token)
+                if db.execute("SELECT key FROM job WHERE id=1").fetchone()!=(expected_job_key,):
+                    raise ValueError("Checkpoint identity mismatch")
+                db.execute("COMMIT")
+            except BaseException:
+                db.execute("ROLLBACK")
+                raise
+            db.execute("VACUUM")
+        return before,cache_stats(path)
     finally:
         try:store.release(token)
         except LeaseLost:pass
