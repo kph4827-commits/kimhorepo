@@ -6,6 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter
 from .encode import CPUEncodingProfile,encode_mp4
+from .encoding_quality import RGBEncodingQuality,benchmark_rgb_quality
 
 @dataclass(frozen=True)
 class EncodingMeasurement:
@@ -14,19 +15,21 @@ class EncodingMeasurement:
     output_bytes: int
     elapsed_seconds: float
     input_sha256: str
+    rgb_quality: RGBEncodingQuality | None = None
 
     @property
     def frames_per_second(self):
         return self.frames/self.elapsed_seconds
 
-def benchmark_encoding(frame_factory,profiles,*,width,height,fps,max_frames=300):
-    """Measure wall time and size, not visual quality. Temporary MP4s are removed.
+def benchmark_encoding(frame_factory,profiles,*,width,height,fps,max_frames=300,measure_quality=False):
+    """Measure wall time, size, and optional decoded RGB error. Temporary MP4s are removed.
 
     Each profile gets a newly generated, identical frame stream. A SHA-256
     comparison rejects a nondeterministic factory. Wall time includes generation.
     The frame limit bounds the work per profile and closure releases generators.
     """
     profiles=tuple(profiles)
+    if type(measure_quality) is not bool:raise ValueError("Invalid quality option")
     if not callable(frame_factory):raise TypeError("Expected frame factory")
     if not profiles or len(profiles)>12 or any(not isinstance(p,CPUEncodingProfile) for p in profiles):
         raise ValueError("Provide 1–12 CPU profiles")
@@ -61,7 +64,9 @@ def benchmark_encoding(frame_factory,profiles,*,width,height,fps,max_frames=300)
             if n!=count or count<1:raise RuntimeError("Unexpected encoded frame count")
             if expected is None:expected=identity
             elif identity!=expected:raise ValueError("Benchmark input changed between profiles")
-            results.append(EncodingMeasurement(profile,n,path.stat().st_size,elapsed,identity[1]))
+            quality=benchmark_rgb_quality(path,frame_factory,width=width,height=height,
+                    expected_frames=n,input_sha256=identity[1]) if measure_quality else None
+            results.append(EncodingMeasurement(profile,n,path.stat().st_size,elapsed,identity[1],quality))
             path.unlink()
     return tuple(results)
 
