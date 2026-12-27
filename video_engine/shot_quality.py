@@ -2,8 +2,11 @@
 from math import isfinite
 
 class ShotQualityAccumulator:
-    def __init__(self,windows,*,min_block_ssim=None):
+    def __init__(self,windows,*,min_block_ssim=None,max_unassigned_fraction=None,require_all_shots=False):
         if min_block_ssim is not None and (not isfinite(min_block_ssim) or not -1<=min_block_ssim<=1):raise ValueError("Invalid structural threshold")
+        if max_unassigned_fraction is not None and (not isfinite(max_unassigned_fraction) or not 0<=max_unassigned_fraction<=1):raise ValueError("Invalid coverage threshold")
+        if type(require_all_shots) is not bool:raise ValueError("Invalid shot coverage option")
+        self.max_unassigned_fraction=max_unassigned_fraction;self.require_all_shots=require_all_shots
         self.min_block_ssim=min_block_ssim
         windows=tuple(windows)
         if not 1<=len(windows)<=10000:raise ValueError("Invalid shot window count")
@@ -14,7 +17,7 @@ class ShotQualityAccumulator:
             names.add(name);last=end
             self.rows.append({"name":name,"start_seconds":start,"end_seconds":end,"frames":0,
                               "timing_bad_frames":0,"pixel_bad_frames":0,"joint_bad_frames":0,
-                              "max_timing_error_ms":0.,"max_frame_mae":0.,"sum_mae":0.})
+                              "failed_frames":0,"max_timing_error_ms":0.,"max_frame_mae":0.,"sum_mae":0.})
         if min_block_ssim is not None:
             for row in self.rows:row.update(structural_bad_frames=0,min_block_ssim=1.,sum_ssim=0.)
         self.index=0;self.unassigned=0
@@ -24,6 +27,7 @@ class ShotQualityAccumulator:
         if self.index>=len(self.rows) or t+1e-9<self.rows[self.index]["start_seconds"]:
             self.unassigned+=1;return
         r=self.rows[self.index];r["frames"]+=1;r["timing_bad_frames"]+=tbad;r["pixel_bad_frames"]+=pbad
+        r["failed_frames"]+=bool(tbad or pbad or (self.min_block_ssim is not None and ssim<self.min_block_ssim))
         r["joint_bad_frames"]+=tbad and pbad;r["max_timing_error_ms"]=max(r["max_timing_error_ms"],dt)
         r["max_frame_mae"]=max(r["max_frame_mae"],mae);r["sum_mae"]+=mae
         if self.min_block_ssim is not None:
@@ -39,4 +43,12 @@ class ShotQualityAccumulator:
                 if not row["frames"]:row["min_block_ssim"]=None
                 elif row["structural_bad_frames"]:row["passed"]=False
             rows.append(row)
-        return {"shots":rows,"unassigned_frames":self.unassigned}
+        assigned=sum(row["frames"] for row in rows);total=assigned+self.unassigned
+        fraction=self.unassigned/total if total else None
+        empty=sum(row["frames"]==0 for row in rows)
+        reasons=[]
+        if self.max_unassigned_fraction is not None and (fraction is None or fraction>self.max_unassigned_fraction):reasons.append("unassigned_frame_limit")
+        if self.require_all_shots and empty:reasons.append("empty_shot")
+        coverage={"assigned_frames":assigned,"unassigned_fraction":fraction,"empty_shots":empty,"failed_shots":sum(row["passed"] is False for row in rows),
+                  "failed_assigned_frames":sum(row["failed_frames"] for row in rows),"coverage_passed":not reasons,"reasons":reasons}
+        return {"shots":rows,"unassigned_frames":self.unassigned,"shot_coverage":coverage}

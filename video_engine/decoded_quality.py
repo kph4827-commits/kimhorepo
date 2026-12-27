@@ -94,7 +94,7 @@ def compare_mp4(path,reference_frames,*,max_pixels=3840*2160,structural=False,bl
                       worst_ssim_frame=worst_ssim_frame)
     return result
 
-def compare_timed_mp4(path,reference,*,tolerance_ms=1.,max_frame_mae=8.,relative=True,max_pixels=3840*2160,max_frames=100000,shot_windows=None,min_frame_block_ssim=None,block=8):
+def compare_timed_mp4(path,reference,*,tolerance_ms=1.,max_frame_mae=8.,relative=True,max_pixels=3840*2160,max_frames=100000,shot_windows=None,min_frame_block_ssim=None,block=8,max_unassigned_fraction=None,require_all_shots=False):
     """Stream ordered (PTS, Pillow image) references and decoded frames/PTS.
 
     Flag timing and pixel errors separately and together. No frame matching by
@@ -107,7 +107,8 @@ def compare_timed_mp4(path,reference,*,tolerance_ms=1.,max_frame_mae=8.,relative
     from .shot_quality import ShotQualityAccumulator
     if min_frame_block_ssim is not None and (not isfinite(min_frame_block_ssim) or not -1<=min_frame_block_ssim<=1 or type(block) is not int or block<1):
         raise ValueError("Invalid structural settings")
-    shots=ShotQualityAccumulator(shot_windows,min_block_ssim=min_frame_block_ssim) if shot_windows is not None else None
+    if shot_windows is None and (max_unassigned_fraction is not None or require_all_shots):raise ValueError("Coverage policy requires shot windows")
+    shots=ShotQualityAccumulator(shot_windows,min_block_ssim=min_frame_block_ssim,max_unassigned_fraction=max_unassigned_fraction,require_all_shots=require_all_shots) if shot_windows is not None else None
     if not all(isfinite(v) for v in (tolerance_ms,max_frame_mae)) or tolerance_ms<0 or not 0<=max_frame_mae<=255:
         raise ValueError("Invalid comparison thresholds")
     if type(relative) is not bool or type(max_frames) is not int or max_frames<1:raise ValueError("Invalid comparison settings")
@@ -142,5 +143,6 @@ def compare_timed_mp4(path,reference,*,tolerance_ms=1.,max_frame_mae=8.,relative
             "joint_bad_frames":joint_bad,"max_timing_error_ms":max_time,"max_frame_mae":max_mae,
             "mean_mae":total_mae/count,"passed":not(timing_bad or pixel_bad)}
     if min_frame_block_ssim is not None:result.update(structural_bad_frames=structural_bad,mean_block_ssim=total_ssim/count,min_block_ssim=min_ssim,passed=result["passed"] and not structural_bad)
-    if shots is not None:result.update(shots.report())
+    if shots is not None:
+        result.update(shots.report());result["passed"]=result["passed"] and result["shot_coverage"]["coverage_passed"]
     return result
