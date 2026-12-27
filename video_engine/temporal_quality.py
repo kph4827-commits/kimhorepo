@@ -3,48 +3,52 @@ from math import isfinite
 import numpy as np
 
 
-def temporal_report(frames, *, static_threshold=.003, cut_threshold=.32):
-    """Thresholds are normalized mean RGB differences, not perceptual scores.
+class TemporalAccumulator:
+    """Incremental diagnostic; stores only the previous frame and counters."""
+    def __init__(self,*,static_threshold=.003,cut_threshold=.32):
+        if not all(isfinite(v) for v in (static_threshold,cut_threshold)) or not (
+            0 <= static_threshold < cut_threshold <= 1
+        ):
+            raise ValueError("Invalid thresholds")
+        self.static_threshold=static_threshold
+        self.cut_threshold=cut_threshold
+        self.previous=None
+        self.count=self.static=self.cuts=self.run=self.longest=0
+        self.motion_total=0.
 
-    Retains one previous image plus the current image, and constant-size counters.
-    A large difference indicates a candidate cut, not a verified shot boundary.
-    """
-    if not all(isfinite(v) for v in (static_threshold,cut_threshold)) or not (
-        0 <= static_threshold < cut_threshold <= 1
-    ):
-        raise ValueError("Invalid thresholds")
-    previous=None
-    count=static=cuts=run=longest=0
-    motion_total=0.
-    for frame in frames:
+    def add(self,frame):
         current=np.asarray(frame.convert("RGB"),dtype=np.int16)
-        if current.size == 0:
+        if current.size==0:
             raise ValueError("Empty frame")
-        if previous is not None:
-            if current.shape!=previous.shape:
+        if self.previous is not None:
+            if current.shape!=self.previous.shape:
                 raise ValueError("Inconsistent frame size")
-            change=float(np.abs(current-previous).mean()/255)
-            if change >= cut_threshold:
-                cuts+=1
-                run=0
+            change=float(np.abs(current-self.previous).mean()/255)
+            if change>=self.cut_threshold:
+                self.cuts+=1;self.run=0
             else:
-                motion_total+=change
-                if change<=static_threshold:
-                    static+=1
-                    run+=1
-                    longest=max(longest,run)
-                else:
-                    run=0
-        previous=current
-        count+=1
-    if count<2:
-        raise ValueError("At least two frames required")
-    pairs=count-1
-    noncuts=pairs-cuts
-    return {"frames":count,"candidate_cuts":cuts,
-            "static_pairs":static,"static_fraction":static/noncuts if noncuts else None,
-            "longest_static_pairs":longest,
-            "mean_noncut_change":motion_total/noncuts if noncuts else None}
+                self.motion_total+=change
+                if change<=self.static_threshold:
+                    self.static+=1;self.run+=1
+                    self.longest=max(self.longest,self.run)
+                else:self.run=0
+        self.previous=current
+        self.count+=1
+
+    def report(self):
+        if self.count<2:raise ValueError("At least two frames required")
+        pairs=self.count-1;noncuts=pairs-self.cuts
+        return {"frames":self.count,"candidate_cuts":self.cuts,
+                "static_pairs":self.static,"static_fraction":self.static/noncuts if noncuts else None,
+                "longest_static_pairs":self.longest,
+                "mean_noncut_change":self.motion_total/noncuts if noncuts else None}
+
+
+def temporal_report(frames, *, static_threshold=.003, cut_threshold=.32):
+    """Normalized RGB difference diagnostics, not perceptual quality."""
+    acc=TemporalAccumulator(static_threshold=static_threshold,cut_threshold=cut_threshold)
+    for frame in frames:acc.add(frame)
+    return acc.report()
 
 
 def temporal_gate(report, *, max_static_fraction=.85, max_static_pairs=12,
