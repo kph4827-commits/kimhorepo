@@ -23,3 +23,40 @@ def planted_feet(t,root_at,*,scale=1.,direction=1,phase_offset=0.,max_offset=32.
         dx=(anchor-root)/scale*direction
         return (max(-max_offset,min(max_offset,dx)),y)
     return {"left":sample(0.),"right":sample(1.)}
+
+
+def duel_foot_targets(t,width,height,style):
+    """Targets shared by the actual duel sprite and geometry diagnostics."""
+    from .duel_contact import duel_roots
+    scale=min(width/640,height/360)
+    return (planted_feet(t,lambda time:duel_roots(time,width,height,style=style)[0],scale=scale),
+            planted_feet(t,lambda time:duel_roots(time,width,height,style=style)[1],scale=scale,direction=-1,phase_offset=.6))
+
+def stance_motion_report(style,width,height,*,ik=True,samples_per_second=60):
+    """Measure horizontal ankle movement within consecutive stance samples.
+
+    Coordinates are pre-camera and use the identical sprite leg solver, not
+    pixel-tracked video. Report IK clamping separately and skip stance crossings.
+    """
+    from .duel_contact import DuelPair,duel_roots
+    from .pose_fighter import fighter_ankles
+    if not isinstance(style,DuelPair) or not style.plant_feet:raise ValueError("Expected planted duel")
+    if type(samples_per_second) is not int or not 2<=samples_per_second<=240 or min(width,height)<=0:raise ValueError("Invalid diagnostic settings")
+    scale=min(width/640,height/360)
+    rows={f"{side}.{foot}":{"stance_samples":0,"stance_steps":0,"clamped_samples":0,"travel_px":0.,"max_step_px":0.} for side in ("left","right") for foot in ("left","right")}
+    previous={}
+    for i in range(2*samples_per_second):
+        t=i/samples_per_second;roots=duel_roots(t,width,height,style=style);feet=duel_foot_targets(t,width,height,style)
+        for j,side in enumerate(("left","right")):
+            offset=.6*j
+            ankles=fighter_ankles(roots[j],height*.83,t+offset,scale,1-2*j,ik,feet=feet[j])
+            for k,foot in enumerate(("left","right")):
+                name=side+"."+foot;phase=t+offset+k;stance=phase%2<1;cycle=floor(phase/2)
+                x,_,clamped=ankles[foot];r=rows[name]
+                if stance:
+                    r["stance_samples"]+=1;r["clamped_samples"]+=clamped
+                    prev=previous.get(name)
+                    if prev is not None and prev[0] and prev[1]==cycle:
+                        delta=abs(x-prev[2]);r["stance_steps"]+=1;r["travel_px"]+=delta;r["max_step_px"]=max(r["max_step_px"],delta)
+                previous[name]=(stance,cycle,x)
+    return {"sample_rate":samples_per_second,"coordinate_space":"pre_camera_sprite","feet":rows}

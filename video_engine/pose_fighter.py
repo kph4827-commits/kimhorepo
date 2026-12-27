@@ -33,6 +33,31 @@ def fighter_fist_center(x,y,t,scale=1,direction=1,reach=35,ik=False,*,lean=0.,gu
     left=round(x-side/2);top=round(y-70*scale-side/2)
     return (left+fx*factor,top+fy*factor)
 
+def fighter_leg_points(t,ik=False,*,feet=None):
+    """Shared local leg geometry for the sprite and pre-camera diagnostics."""
+    gait=footwork(t,stride=12);bx,by=gait["body"];cx=90+bx;hip=112+by
+    result={}
+    for sign,key in ((-1,"left"),(1,"right")):
+        dx,dy=gait[key] if feet is None else feet[key]
+        foot=(90+sign*23+dx,160+dy)
+        if ik:
+            leg=solve_leg((cx,hip),foot,bend=sign,ground_y=160)
+            result[key]=((leg.hip,leg.knee,leg.ankle),leg.clamped)
+        else:result[key]=(((cx,hip),(cx+sign*16+dx*.4,136+dy*.5),foot),False)
+    return result
+
+def fighter_ankles(x,y,t,scale=1.,direction=1,ik=False,*,feet=None):
+    """Project exact FK/IK leg endpoints into the pre-camera sprite frame."""
+    if not isfinite(scale) or scale<=0 or direction not in (-1,1):raise ValueError("Invalid fighter")
+    side=max(1,round(180*scale));factor=side/180
+    left=round(x-side/2);top=round(y-70*scale-side/2)
+    result={}
+    for key,(points,clamped) in fighter_leg_points(t,ik,feet=feet).items():
+        fx,fy=points[-1]
+        if direction==-1:fx=179-fx
+        result[key]=(left+fx*factor,top+fy*factor,clamped)
+    return result
+
 def pose_fighter(frame,x,y,t,scale=1,direction=1,reach=35,color=(45,125,210), *, ik=False,lean=0.,guard=0.,feet=None):
     if scale<=0 or direction not in (-1,1):raise ValueError("Invalid fighter")
     im=Image.new("RGBA",(180,180));d=ImageDraw.Draw(im)
@@ -44,15 +69,9 @@ def pose_fighter(frame,x,y,t,scale=1,direction=1,reach=35,color=(45,125,210), *,
     def limb(points,w,c):
         d.line(points,fill=ink,width=w+4,joint="curve")
         d.line(points,fill=c,width=w,joint="curve")
-    for sign,key in [(-1,"left"),(1,"right")]:
-        dx,dy=gait[key] if feet is None else feet[key]
-        foot=(90+sign*23+dx,160+dy)
-        if ik:
-            leg=solve_leg((cx,hip),foot,bend=sign,ground_y=160)
-            foot=leg.ankle
-            limb([leg.hip,leg.knee,leg.ankle],15,color)
-        else:
-            limb([(cx,hip),(cx+sign*16+dx*.4,136+dy*.5),foot],15,color)
+    for points,_ in fighter_leg_points(t,ik,feet=feet).values():
+        foot=points[-1]
+        limb(points,15,color)
         d.ellipse((foot[0]-9,foot[1]-4,foot[0]+9,foot[1]+5),fill=ink)
     d.polygon([(upper-18,65+by),(upper+18,65+by),(cx+12,hip),(cx-12,hip)],fill=color,outline=ink,width=3)
     limb([(upper-15,72+by),(upper-32,90+by),(upper-35,68+by-lift)],12,color)
