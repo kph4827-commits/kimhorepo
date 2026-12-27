@@ -41,3 +41,31 @@ def compare_benchmark_reports(baseline,current,*,max_time_increase=.20,max_size_
         reasons=tuple(name for name,delta,limit in (("time",dt,max_time_increase),("size",ds,max_size_increase),("mse",dq,max_mse_increase)) if delta>limit+1e-12)
         rows.append({"scene":key[0],"profile":{"crf":key[1],"preset":key[2]},"time_change":dt,"size_change":ds,"mse_change":dq,"regressions":reasons,"passed":not reasons})
     return {"passed":all(row["passed"] for row in rows),"comparisons":rows}
+
+def historical_benchmark_baseline(reports):
+    """Median of compatible historical run medians, with explicit sample count.
+
+    Returns only fields consumed by compare_benchmark_reports; no fabricated
+    per-run or aggregate measurements. Reports must share exact input IDs and
+    recorded environment. CPU load variation can still affect wall time.
+    """
+    from statistics import median
+    reports=tuple(reports)
+    if not 3<=len(reports)<=100:raise ValueError("Expected 3–100 historical reports")
+    env=reports[0].get("environment")
+    if not env or any(r.get("environment")!=env for r in reports):raise ValueError("Benchmark environment mismatch")
+    indices=[_index(r) for r in reports];first=indices[0]
+    if any(idx.keys()!=first.keys() for idx in indices):raise ValueError("Scene/profile set mismatch")
+    scenes={}
+    for key in sorted(first):
+        rows=[idx[key] for idx in indices];ident=rows[0][0]
+        if any(row[0]!=ident for row in rows):raise ValueError("Input identity mismatch: "+key[0])
+        width,height,fps,frames,repetitions,digest=ident
+        name,crf,preset=key
+        scene=scenes.setdefault(name,{"name":name,"width":width,"height":height,"fps":fps,"measurements":[]})
+        if (scene["width"],scene["height"],scene["fps"])!=(width,height,fps):raise ValueError("Inconsistent scene geometry")
+        scene["measurements"].append({"profile":{"crf":crf,"preset":preset},"frames":frames,"repetitions":repetitions,
+            "input_sha256":digest,"median_seconds":median(row[1] for row in rows),
+            "median_output_bytes":median(row[2] for row in rows),"rgb_quality":{"median_mse":median(row[3] for row in rows)}})
+    return {"schema_version":1,"environment":dict(env),"scenes":list(scenes.values()),"historical_runs":len(reports),
+            "notes":"Median of compatible historical run medians, not a single encoding run."}
