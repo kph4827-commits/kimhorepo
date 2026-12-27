@@ -45,3 +45,24 @@ def temporal_report(frames, *, static_threshold=.003, cut_threshold=.32):
             "static_pairs":static,"static_fraction":static/noncuts if noncuts else None,
             "longest_static_pairs":longest,
             "mean_noncut_change":motion_total/noncuts if noncuts else None}
+
+
+def temporal_gate(report, *, max_static_fraction=.85, max_static_pairs=12,
+                  max_cut_fraction=.5):
+    """Evaluate user-calibrated thresholds; returns reasons rather than a score."""
+    if not isinstance(max_static_pairs,int) or isinstance(max_static_pairs,bool) or max_static_pairs<0:
+        raise ValueError("Invalid static pair limit")
+    if not all(isfinite(v) and 0<=v<=1 for v in (max_static_fraction,max_cut_fraction)):
+        raise ValueError("Invalid fraction limits")
+    pairs=report["frames"]-1
+    if pairs<1:
+        raise ValueError("At least two frames required")
+    reasons=[]
+    if report["candidate_cuts"]/pairs>max_cut_fraction:
+        reasons.append("cut_candidates")
+    if report["longest_static_pairs"]>max_static_pairs:
+        reasons.append("long_static_run")
+    value=report["static_fraction"]
+    if value is not None and value>max_static_fraction:
+        reasons.append("high_static_fraction")
+    return {"passed":not reasons,"reasons":tuple(reasons)}
