@@ -67,3 +67,35 @@ class LeaseStore:
             db.execute("BEGIN IMMEDIATE")
             verify_lease(db,lease,self.clock())
             return callback(db)
+
+
+class LeaseHeartbeat:
+    """Keep an exclusive local lease renewed while a long render blocks.
+
+    Renewal failures are observed at the next check; fencing still controls
+    final publication. This is not suitable as a distributed-clock protocol.
+    """
+    def __init__(self,store,lease,ttl,interval=None):
+        from threading import Event,Thread
+        if not isfinite(ttl) or ttl<=0:raise ValueError("Invalid TTL")
+        self.store=store;self.lease=lease;self.ttl=ttl
+        self.interval=ttl/3 if interval is None else interval
+        if not isfinite(self.interval) or not 0<self.interval<ttl:raise ValueError("Invalid heartbeat interval")
+        self._stop=Event();self._error=None
+        self._thread=Thread(target=self._run,name="render-lease-heartbeat",daemon=True)
+    def _run(self):
+        while not self._stop.wait(self.interval):
+            try:self.store.renew(self.lease,self.ttl)
+            except Exception as exc:
+                self._error=exc
+                self._stop.set()
+    def check(self):
+        if self._error is not None:raise LeaseLost("Lease heartbeat failed") from self._error
+    def __enter__(self):
+        self.store.renew(self.lease,self.ttl)
+        self._thread.start()
+        return self
+    def __exit__(self,exc_type,exc,tb):
+        self._stop.set()
+        self._thread.join()
+        if exc_type is None:self.check()

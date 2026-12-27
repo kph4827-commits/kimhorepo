@@ -7,7 +7,7 @@ import math
 import os
 from tempfile import TemporaryDirectory
 from uuid import uuid4
-from .work_lease import LeaseStore,LeaseLost
+from .work_lease import LeaseStore,LeaseLost,LeaseHeartbeat
 
 from .frame_checkpoint import FrameCheckpoint
 from .encode import encode_mp4
@@ -51,13 +51,16 @@ def make_checkpointed_movie(renderer,destination,cache_path,*,input_fingerprint,
     lease_store=LeaseStore(cache_path) if exclusive else None
     lease=lease_store.acquire(key,lease_owner or uuid4().hex,lease_ttl) if lease_store else None
 
+    heartbeat=None
     def frames():
         nonlocal reused,rendered
         for i in range(frame_count):
+            if heartbeat:heartbeat.check()
             if lease_store:lease_store.renew(lease,lease_ttl)
             data=checkpoint.get(i)
             if data is None:
                 data=renderer(i,i/fps)
+                if heartbeat:heartbeat.check()
                 checkpoint.put(i,data,lease=lease)
                 rendered+=1
             else:
@@ -67,9 +70,10 @@ def make_checkpointed_movie(renderer,destination,cache_path,*,input_fingerprint,
     try:
         if lease_store:
             dest=Path(destination).resolve()
-            with TemporaryDirectory(dir=dest.parent) as d:
+            with LeaseHeartbeat(lease_store,lease,lease_ttl) as heartbeat, TemporaryDirectory(dir=dest.parent) as d:
                 staged=Path(d)/"movie.mp4"
                 count=encode_mp4(frames(),staged,width,height,fps)
+                heartbeat.check()
                 # An expired/replaced lease cannot publish the staged output.
                 lease_store.fenced_write(lease,lambda db:os.replace(staged,dest))
         else:
