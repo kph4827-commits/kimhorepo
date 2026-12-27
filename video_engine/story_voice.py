@@ -2,9 +2,10 @@
 from dataclasses import dataclass
 from math import isfinite
 from pathlib import Path
-from tempfile import NamedTemporaryFile
+from tempfile import NamedTemporaryFile,TemporaryDirectory
 import os
 import wave
+import subprocess
 from .story_captions import story_captions
 
 @dataclass(frozen=True)
@@ -14,13 +15,15 @@ class VoiceTrackResult:
     clips: int
     voiced_samples: int
 
-def write_dialogue_track(story,clips,destination,*,sample_rate=16000):
+def write_dialogue_track(story,clips,destination,*,sample_rate=16000,resample=False):
     """One local mono 16-bit WAV per caption, keyed by zero-based cue index.
 
     Place clips at cue starts, reject clips exceeding cue windows, and pad
-    intentional gaps with silence. No TTS, resampling or speech recognition.
+    intentional gaps with silence. Optional local FFmpeg normalization accepts
+    stereo or different-rate PCM16 WAV inputs. No TTS or speech recognition.
     A caller must supply the actual voices and corresponding timings.
     """
+    if type(resample) is not bool:raise ValueError("Invalid resampling option")
     if type(sample_rate) is not int or not 8000<=sample_rate<=48000:raise ValueError("Invalid sample rate")
     if not isfinite(story.duration) or not 0<story.duration<=3600:raise ValueError("Unsupported story duration")
     cues=story_captions(story)
@@ -29,6 +32,28 @@ def write_dialogue_track(story,clips,destination,*,sample_rate=16000):
         raise ValueError("Supply exactly one WAV per caption")
     total=round(story.duration*sample_rate)
     dest=Path(destination).resolve();plans=[]
+    if resample:
+        # Only explicitly supplied clips are read. Normalize within a private
+        # temporary directory and validate exact output lengths again.
+        with TemporaryDirectory(dir=dest.parent) as d:
+            normalized={}
+            for i,cue in enumerate(cues):
+                src=Path(mapping[i]).resolve(strict=True)
+                if src==dest:raise ValueError("Voice source equals destination")
+                with wave.open(str(src),"rb") as f:
+                    channels,width,rate,kind,frames=(f.getnchannels(),f.getsampwidth(),f.getframerate(),f.getcomptype(),f.getnframes())
+                if channels not in (1,2) or width!=2 or kind!="NONE" or not 8000<=rate<=192000:
+                    raise ValueError("Expected mono/stereo PCM16 WAV")
+                start=round(cue.start_ms*sample_rate/1000);end=min(total,round(cue.end_ms*sample_rate/1000))
+                if not 0<round(frames*sample_rate/rate)<=end-start:raise ValueError(f"Voice clip {i} exceeds cue or is empty")
+                if channels==1 and rate==sample_rate:normalized[i]=src
+                else:
+                    output=Path(d)/f"cue-{i}.wav"
+                    subprocess.run(["ffmpeg","-nostdin","-v","error","-y","-i",str(src),"-map","0:a:0",
+                        "-ac","1","-ar",str(sample_rate),"-c:a","pcm_s16le",str(output)],check=True,timeout=120)
+                    normalized[i]=output
+            return write_dialogue_track(story,normalized,dest,sample_rate=sample_rate)
+
     for i,cue in enumerate(cues):
         src=Path(mapping[i]).resolve(strict=True)
         if src==dest:raise ValueError("Voice source equals destination")
