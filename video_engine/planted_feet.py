@@ -60,3 +60,31 @@ def stance_motion_report(style,width,height,*,ik=True,samples_per_second=60):
                         delta=abs(x-prev[2]);r["stance_steps"]+=1;r["travel_px"]+=delta;r["max_step_px"]=max(r["max_step_px"],delta)
                 previous[name]=(stance,cycle,x)
     return {"sample_rate":samples_per_second,"coordinate_space":"pre_camera_sprite","feet":rows}
+
+
+def choose_root_damping(style,width,height,*,target_reduction=.75,max_contact_shift=.12,
+                        candidates=(0,.2,.4,.5,.6,.65,.7,.75,.8),samples_per_second=24):
+    """Pick the smallest tested damping meeting stance-travel/contact constraints.
+
+    This is a deterministic sampled search, not a continuous optimizer. A failed
+    search returns the unchanged baseline with target_met=False. Camera-space
+    motion and perceptual quality are not part of the measured objective.
+    """
+    from dataclasses import replace
+    from .duel_contact import DuelPair,duel_contacts
+    if not isinstance(style,DuelPair) or not style.plant_feet:raise ValueError("Expected planted duel")
+    if not all(isfinite(x) for x in (target_reduction,max_contact_shift)) or not 0<=target_reduction<=1 or max_contact_shift<0:raise ValueError("Invalid optimization targets")
+    candidates=tuple(candidates)
+    if not 1<=len(candidates)<=20 or any(type(d) not in (int,float) or not isfinite(d) or not 0<=d<=.8 for d in candidates):raise ValueError("Invalid damping candidates")
+    def measure(s):
+        rows=stance_motion_report(s,width,height,samples_per_second=samples_per_second)["feet"].values()
+        return sum(x["travel_px"] for x in rows),sum(x["clamped_samples"] for x in rows),tuple(e.phase for e in duel_contacts(width,height,True,style=s))
+    baseline=replace(style,root_damping=0.);travel,clamps,contacts=measure(baseline);results=[]
+    for d in sorted(set(candidates)):
+        s=replace(baseline,root_damping=d);t,c,events=measure(s)
+        reduction=1-t/travel if travel>0 else 1. if t==0 else 0.
+        shift=max((abs(a-b) for a,b in zip(contacts,events)),default=0.) if len(contacts)==len(events) else None
+        ok=reduction>=target_reduction and shift is not None and shift<=max_contact_shift and c<=clamps
+        results.append({"damping":d,"travel_px":t,"reduction":reduction,"clamped_samples":c,"contact_shift_seconds":shift,"eligible":ok})
+        if ok:return s,{"target_met":True,"baseline_travel_px":travel,"selected":results[-1],"trials":results}
+    return baseline,{"target_met":False,"baseline_travel_px":travel,"selected":None,"trials":results}
