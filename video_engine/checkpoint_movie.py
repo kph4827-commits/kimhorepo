@@ -4,6 +4,10 @@ from pathlib import Path
 from hashlib import sha256
 import json
 import math
+import os
+from tempfile import TemporaryDirectory
+from uuid import uuid4
+from .work_lease import LeaseStore,LeaseLost
 
 from .frame_checkpoint import FrameCheckpoint
 from .encode import encode_mp4
@@ -17,12 +21,13 @@ class CheckpointMovieResult:
 
 
 def make_checkpointed_movie(renderer,destination,cache_path,*,input_fingerprint,
-                            renderer_version,width,height,fps,duration,max_raw_bytes):
+                            renderer_version,width,height,fps,duration,max_raw_bytes,exclusive=False,lease_owner=None,lease_ttl=120.):
     """Resume immutable raw RGBA frames; encode output atomically after rendering.
 
     input_fingerprint and renderer_version must change for changed assets/code.
     max_raw_bytes bounds logical frame payload, not SQLite overhead or MP4 size.
-    The database is local; callers must not treat it as a distributed lock.
+    With exclusive=True, the same local DB guards frame writes and final publish.
+    All competing callers must opt in; this is not a distributed lock.
     """
     if any(type(v) is not int or v<=0 or v%2 for v in (width,height)):
         raise ValueError("Expected positive even dimensions")
@@ -43,18 +48,34 @@ def make_checkpointed_movie(renderer,destination,cache_path,*,input_fingerprint,
     key=sha256(json.dumps(params,ensure_ascii=False,separators=(",",":"),allow_nan=False).encode()).hexdigest()
     checkpoint=FrameCheckpoint(cache_path,key,frame_count,size)
     reused=rendered=0
+    lease_store=LeaseStore(cache_path) if exclusive else None
+    lease=lease_store.acquire(key,lease_owner or uuid4().hex,lease_ttl) if lease_store else None
 
     def frames():
         nonlocal reused,rendered
         for i in range(frame_count):
+            if lease_store:lease_store.renew(lease,lease_ttl)
             data=checkpoint.get(i)
             if data is None:
                 data=renderer(i,i/fps)
-                checkpoint.put(i,data)
+                checkpoint.put(i,data,lease=lease)
                 rendered+=1
             else:
                 reused+=1
             yield data
 
-    count=encode_mp4(frames(),destination,width,height,fps)
-    return CheckpointMovieResult(count,reused,rendered,raw_bytes)
+    try:
+        if lease_store:
+            dest=Path(destination).resolve()
+            with TemporaryDirectory(dir=dest.parent) as d:
+                staged=Path(d)/"movie.mp4"
+                count=encode_mp4(frames(),staged,width,height,fps)
+                # An expired/replaced lease cannot publish the staged output.
+                lease_store.fenced_write(lease,lambda db:os.replace(staged,dest))
+        else:
+            count=encode_mp4(frames(),destination,width,height,fps)
+        return CheckpointMovieResult(count,reused,rendered,raw_bytes)
+    finally:
+        if lease_store:
+            try:lease_store.release(lease)
+            except LeaseLost:pass
