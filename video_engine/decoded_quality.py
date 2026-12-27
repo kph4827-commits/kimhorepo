@@ -8,6 +8,7 @@ from math import log10
 import numpy as np
 from PIL import Image
 from .temporal_quality import TemporalAccumulator
+from .structural_quality import block_luma_ssim
 
 def _metadata(path,max_pixels):
     path=Path(path).resolve(strict=True)
@@ -43,14 +44,14 @@ def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2
         for frame in frames:acc.add(frame)
     return {"width":w,"height":h,"codec":codec,"quality":acc.report()}
 
-def compare_mp4(path,reference_frames,*,max_pixels=3840*2160):
+def compare_mp4(path,reference_frames,*,max_pixels=3840*2160,structural=False,block=8):
     """Compare decoded RGB to exact, ordered reference images. One frame at a time.
 
     MSE/MAE and aggregate PSNR measure pixel error, not perceived quality.
     Reference frame count and dimensions must match the decoded stream.
     """
     path,w,h,codec=_metadata(path,max_pixels)
-    count=0;squared=absolute=0.
+    count=0;squared=absolute=similarity=0.
     missing=object()
     with closing(_decode_rgb(path,w,h)) as decoded:
         for ref,actual in zip_longest(reference_frames,decoded,fillvalue=missing):
@@ -59,8 +60,11 @@ def compare_mp4(path,reference_frames,*,max_pixels=3840*2160):
             error=np.asarray(ref.convert("RGB"),dtype=np.float32)-np.asarray(actual,dtype=np.float32)
             squared+=float(np.square(error).sum(dtype=np.float64))
             absolute+=float(np.abs(error).sum(dtype=np.float64))
+            if structural:similarity+=block_luma_ssim(ref,actual,block)
             count+=1
     if count<1:raise ValueError("No frames")
     values=count*w*h*3;mse=squared/values
-    return {"width":w,"height":h,"codec":codec,"frames":count,"mse":mse,"mae":absolute/values,
+    result={"width":w,"height":h,"codec":codec,"frames":count,"mse":mse,"mae":absolute/values,
             "psnr_db":10*log10(255**2/mse) if mse else None,"exact":mse==0}
+    if structural:result["block_luma_ssim"]=similarity/count
+    return result
