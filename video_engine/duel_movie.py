@@ -9,7 +9,7 @@ from .encode import encode_mp4
 from .sound_design import write_impacts
 from .audio import mux_audio
 from .impact_vfx import impact_overlay,duel_impact_events
-from .duel_contact import first_contact
+from .duel_contact import first_swept_contact
 
 def make_duel(destination,seconds=4,preset="preview",blur_samples=1, *, extra_impacts=False, impact_seed=0, ik=False,contact_vfx=False):
     if not 0<seconds<=60 or not 1<=blur_samples<=8:raise ValueError("Invalid settings")
@@ -22,7 +22,7 @@ def make_duel(destination,seconds=4,preset="preview",blur_samples=1, *, extra_im
     def render(i,t):
         return (scene(t) if blur_samples==1 else motion_blur(scene,t,p.fps,blur_samples)).tobytes()
     if contact_vfx:
-        event=first_contact(p.width*2,p.height*2,ik)
+        event=first_swept_contact(p.width*2,p.height*2,ik)
         hits=[] if event is None else [i*2+event.phase for i in range(int(seconds/2)+1) if i*2+event.phase<seconds]
     else:
         hits=[event.time for event in events]
