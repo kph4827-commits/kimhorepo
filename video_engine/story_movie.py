@@ -7,6 +7,10 @@ from .caption_overlay import CaptionOverlay
 from .pipeline import render_frames
 from .encode import encode_mp4
 from PIL import Image
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from .story_voice import write_dialogue_track
+from .audio import mux_audio
 
 @dataclass(frozen=True)
 class StoryMovieResult:
@@ -15,13 +19,15 @@ class StoryMovieResult:
 
 def export_story_movie(story,renderers,destination,*,width,height,fps,
                        memory_bytes=128*1024**2,transition_seconds=0.,
-                       caption_font=None,caption_font_size=24,caption_font_index=0):
+                       caption_font=None,caption_font_size=24,caption_font_index=0,
+                       dialogue_audio=None,audio_sample_rate=16000):
     """Map each shot name to callable (local_time,width,height)->Pillow image.
 
     The author supplies scene renderers; no text-to-video model is implied.
     Short shots may receive zero frames at the requested FPS; counts report it.
     Optional incoming fade/wipe uses the prior shot's final still, not overlap duration.
     An explicitly supplied font enables timed caption burn-in after transitions.
+    Optional local WAVs are cue-indexed and muxed with the rendered video.
     """
     if not isinstance(story,CompiledStory):raise TypeError("Expected CompiledStory")
     if not all(type(v) is int and v>0 and v%2==0 for v in (width,height)):
@@ -67,5 +73,15 @@ def export_story_movie(story,renderers,destination,*,width,height,fps,
         counts[shot.name]+=1
         return im.tobytes()
     frames=render_frames(render,story.duration,fps,width,height,memory_bytes,cpu_limit=1)
-    n=encode_mp4(frames,destination,width,height,fps)
+    if dialogue_audio is None:
+        n=encode_mp4(frames,destination,width,height,fps)
+    else:
+        dialogue_audio=dict(dialogue_audio)
+        if any(Path(src).resolve()==Path(destination).resolve() for src in dialogue_audio.values()):
+            raise ValueError("Voice source equals movie destination")
+        with TemporaryDirectory(dir=Path(destination).resolve().parent) as d:
+            audio=Path(d)/"dialogue.wav";video=Path(d)/"video.mp4"
+            write_dialogue_track(story,dialogue_audio,audio,sample_rate=audio_sample_rate)
+            n=encode_mp4(frames,video,width,height,fps)
+            mux_audio(video,audio,destination)
     return StoryMovieResult(n,tuple(counts.items()))

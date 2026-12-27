@@ -1,0 +1,67 @@
+"""Build a timed dialogue track from explicitly supplied PCM voice clips."""
+from dataclasses import dataclass
+from math import isfinite
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+import os
+import wave
+from .story_captions import story_captions
+
+@dataclass(frozen=True)
+class VoiceTrackResult:
+    sample_rate: int
+    total_samples: int
+    clips: int
+    voiced_samples: int
+
+def write_dialogue_track(story,clips,destination,*,sample_rate=16000):
+    """One local mono 16-bit WAV per caption, keyed by zero-based cue index.
+
+    Place clips at cue starts, reject clips exceeding cue windows, and pad
+    intentional gaps with silence. No TTS, resampling or speech recognition.
+    A caller must supply the actual voices and corresponding timings.
+    """
+    if type(sample_rate) is not int or not 8000<=sample_rate<=48000:raise ValueError("Invalid sample rate")
+    if not isfinite(story.duration) or not 0<story.duration<=3600:raise ValueError("Unsupported story duration")
+    cues=story_captions(story)
+    mapping=dict(clips)
+    if any(type(k) is not int for k in mapping) or set(mapping)!=set(range(len(cues))):
+        raise ValueError("Supply exactly one WAV per caption")
+    total=round(story.duration*sample_rate)
+    dest=Path(destination).resolve();plans=[]
+    for i,cue in enumerate(cues):
+        src=Path(mapping[i]).resolve(strict=True)
+        if src==dest:raise ValueError("Voice source equals destination")
+        start=round(cue.start_ms*sample_rate/1000)
+        end=min(total,round(cue.end_ms*sample_rate/1000))
+        with wave.open(str(src),"rb") as f:
+            if (f.getnchannels(),f.getsampwidth(),f.getframerate(),f.getcomptype())!=(1,2,sample_rate,"NONE"):
+                raise ValueError("Expected mono 16-bit PCM WAV at requested rate")
+            frames=f.getnframes()
+        if not 0<frames<=end-start:raise ValueError(f"Voice clip {i} exceeds cue or is empty")
+        plans.append((src,start,frames))
+    tmp=None;cursor=voiced=0
+    def silence(out,count):
+        while count:
+            n=min(count,8192);out.writeframesraw(bytes(n*2));count-=n
+    try:
+        with NamedTemporaryFile(dir=dest.parent,suffix=".wav",delete=False) as f:tmp=Path(f.name)
+        with wave.open(str(tmp),"wb") as out:
+            out.setparams((1,2,sample_rate,0,"NONE","not compressed"))
+            for src,start,frames in plans:
+                if start<cursor:raise ValueError("Voice clip overlap")
+                silence(out,start-cursor)
+                with wave.open(str(src),"rb") as f:
+                    if (f.getnchannels(),f.getsampwidth(),f.getframerate(),f.getcomptype(),f.getnframes())!=(1,2,sample_rate,"NONE",frames):
+                        raise ValueError("Voice clip changed during export")
+                    remaining=frames
+                    while remaining:
+                        n=min(remaining,8192);data=f.readframes(n)
+                        if len(data)!=n*2:raise ValueError("Truncated voice clip")
+                        out.writeframesraw(data);remaining-=n
+                cursor=start+frames;voiced+=frames
+            silence(out,total-cursor)
+        os.replace(tmp,dest)
+    finally:
+        if tmp is not None:tmp.unlink(missing_ok=True)
+    return VoiceTrackResult(sample_rate,total,len(plans),voiced)
