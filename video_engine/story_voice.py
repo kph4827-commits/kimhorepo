@@ -1,5 +1,6 @@
 """Build a timed dialogue track from explicitly supplied PCM voice clips."""
-from dataclasses import dataclass
+from dataclasses import dataclass,asdict
+import json
 from math import isfinite
 from pathlib import Path
 from tempfile import NamedTemporaryFile,TemporaryDirectory
@@ -18,6 +19,7 @@ class VoiceCueResult:
     gain_cap_db: float
     attack_samples: int
     release_samples: int
+    target_rms_dbfs: float | None = None
 
 @dataclass(frozen=True)
 class VoiceTrackResult:
@@ -28,7 +30,7 @@ class VoiceTrackResult:
     gains: tuple[float,...] = ()
     cues: tuple[VoiceCueResult,...] = ()
 
-def write_dialogue_track(story,clips,destination,*,sample_rate=16000,resample=False,target_rms_dbfs=None,peak_dbfs=-1.,max_gain_db=12.,voice_fade_ms=0.,voice_release_ms=None,cue_fades=None,cue_gain_caps_db=None):
+def write_dialogue_track(story,clips,destination,*,sample_rate=16000,resample=False,target_rms_dbfs=None,peak_dbfs=-1.,max_gain_db=12.,voice_fade_ms=0.,voice_release_ms=None,cue_fades=None,cue_gain_caps_db=None,cue_target_rms_dbfs=None):
     """One local mono 16-bit WAV per caption, keyed by zero-based cue index.
 
     Place clips at cue starts, reject clips exceeding cue windows, and pad
@@ -38,6 +40,7 @@ def write_dialogue_track(story,clips,destination,*,sample_rate=16000,resample=Fa
     voice_release_ms overrides the symmetric fade duration at the trailing edge;
     both edge durations independently cap at half the clip length.
     cue_gain_caps_db may only lower the global normalization gain cap.
+    cue_target_rms_dbfs overrides the global target per cue (sample RMS, not LUFS).
     Returned cue manifest uses normalized sample coordinates, not source paths.
     """
     if not isfinite(voice_fade_ms) or not 0<=voice_fade_ms<=100:raise ValueError("Invalid voice fade duration")
@@ -57,6 +60,11 @@ def write_dialogue_track(story,clips,destination,*,sample_rate=16000,resample=Fa
     for i,cap in caps.items():
         if type(i) is not int or not 0<=i<len(cues) or type(cap) not in (int,float) or not isfinite(cap) or not 0<=cap<=40:
             raise ValueError("Invalid cue gain cap")
+    targets={} if cue_target_rms_dbfs is None else dict(cue_target_rms_dbfs)
+    for i,target in targets.items():
+        if type(i) is not int or not 0<=i<len(cues) or type(target) not in (int,float) or not isfinite(target) or not -60<=target<=0:
+            raise ValueError("Invalid cue RMS target")
+    if targets and (not isfinite(peak_dbfs) or not -30<=peak_dbfs<=0):raise ValueError("Invalid voice peak cap")
     mapping=dict(clips)
     if any(type(k) is not int for k in mapping) or set(mapping)!=set(range(len(cues))):
         raise ValueError("Supply exactly one WAV per caption")
@@ -82,7 +90,7 @@ def write_dialogue_track(story,clips,destination,*,sample_rate=16000,resample=Fa
                     subprocess.run(["ffmpeg","-nostdin","-v","error","-y","-i",str(src),"-map","0:a:0",
                         "-ac","1","-ar",str(sample_rate),"-c:a","pcm_s16le",str(output)],check=True,timeout=120)
                     normalized[i]=output
-            return write_dialogue_track(story,normalized,dest,sample_rate=sample_rate,target_rms_dbfs=target_rms_dbfs,peak_dbfs=peak_dbfs,max_gain_db=max_gain_db,voice_fade_ms=voice_fade_ms,voice_release_ms=voice_release_ms,cue_fades=overrides,cue_gain_caps_db=caps)
+            return write_dialogue_track(story,normalized,dest,sample_rate=sample_rate,target_rms_dbfs=target_rms_dbfs,peak_dbfs=peak_dbfs,max_gain_db=max_gain_db,voice_fade_ms=voice_fade_ms,voice_release_ms=voice_release_ms,cue_fades=overrides,cue_gain_caps_db=caps,cue_target_rms_dbfs=targets)
 
     for i,cue in enumerate(cues):
         src=Path(mapping[i]).resolve(strict=True)
@@ -95,7 +103,7 @@ def write_dialogue_track(story,clips,destination,*,sample_rate=16000,resample=Fa
             frames=f.getnframes()
         if not 0<frames<=end-start:raise ValueError(f"Voice clip {i} exceeds cue or is empty")
         attack,release=overrides.get(i,(voice_fade_ms,voice_release_ms))
-        plans.append((i,src,start,frames,attack,release,min(max_gain_db,caps.get(i,max_gain_db))))
+        plans.append((i,src,start,frames,attack,release,min(max_gain_db,caps.get(i,max_gain_db)),targets.get(i,target_rms_dbfs)))
     tmp=None;cursor=voiced=0;gains=[];manifest=[]
     def silence(out,count):
         while count:
@@ -104,16 +112,16 @@ def write_dialogue_track(story,clips,destination,*,sample_rate=16000,resample=Fa
         with NamedTemporaryFile(dir=dest.parent,suffix=".wav",delete=False) as f:tmp=Path(f.name)
         with wave.open(str(tmp),"wb") as out:
             out.setparams((1,2,sample_rate,0,"NONE","not compressed"))
-            for i,src,start,frames,attack,release,cap in plans:
+            for i,src,start,frames,attack,release,cap,target in plans:
                 if start<cursor:raise ValueError("Voice clip overlap")
                 silence(out,start-cursor)
                 with wave.open(str(src),"rb") as f:
                     if (f.getnchannels(),f.getsampwidth(),f.getframerate(),f.getcomptype(),f.getnframes())!=(1,2,sample_rate,"NONE",frames):
                         raise ValueError("Voice clip changed during export")
-                    gain=1. if target_rms_dbfs is None else voice_gain(f,frames,target_rms_dbfs=target_rms_dbfs,peak_dbfs=peak_dbfs,max_gain_db=cap)
+                    gain=1. if target is None else voice_gain(f,frames,target_rms_dbfs=target,peak_dbfs=peak_dbfs,max_gain_db=cap)
                     gains.append(gain)
                     attack_samples=min(round(attack*sample_rate/1000),frames//2);release_samples=min(round((attack if release is None else release)*sample_rate/1000),frames//2)
-                    manifest.append(VoiceCueResult(i,start,start+frames,gain,cap,attack_samples,release_samples))
+                    manifest.append(VoiceCueResult(i,start,start+frames,gain,cap,attack_samples,release_samples,target))
                     remaining=frames
                     while remaining:
                         n=min(remaining,8192);data=f.readframes(n)
@@ -125,3 +133,17 @@ def write_dialogue_track(story,clips,destination,*,sample_rate=16000,resample=Fa
     finally:
         if tmp is not None:tmp.unlink(missing_ok=True)
     return VoiceTrackResult(sample_rate,total,len(plans),voiced,tuple(gains),tuple(manifest))
+
+def write_voice_manifest(result,destination):
+    """Atomically serialize only numeric cue processing metadata, no media/paths."""
+    if not isinstance(result,VoiceTrackResult):raise TypeError("Expected voice track result")
+    payload={"schema_version":1,**asdict(result)}
+    encoded=json.dumps(payload,allow_nan=False,indent=2)+"\n"
+    destination=Path(destination);tmp=None
+    try:
+        with NamedTemporaryFile(dir=destination.parent,suffix=".json",delete=False,mode="w",encoding="utf-8") as f:
+            tmp=Path(f.name);f.write(encoded)
+        os.replace(tmp,destination)
+    finally:
+        if tmp is not None:tmp.unlink(missing_ok=True)
+    return json.loads(encoded)
