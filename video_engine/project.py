@@ -1,14 +1,14 @@
 """End-to-end image sequence movie generation."""
 from PIL import Image
 from .camera import camera_view
-from .effects import crossfade, vignette
+from .effects import crossfade, vignette, vignette_tiled
 from .composite import grade
 from .pipeline import render_frames
 from .render_budgeted import render_budgeted
 from .encode import encode_mp4
 from .timing import smoothstep
 
-def make_movie(images, destination, width=1280, height=720, fps=30, seconds=3, transition=0.5, memory_bytes=128*1024**2, *, budgeted=False, cpu_limit=2, scratch_buffers=12):
+def make_movie(images, destination, width=1280, height=720, fps=30, seconds=3, transition=0.5, memory_bytes=128*1024**2, *, budgeted=False, cpu_limit=2, scratch_buffers=12, tile_rows=None):
     """Optional budgeted mode estimates intermediate image buffers, not total RSS."""
     images=tuple(im.convert("RGBA") for im in images)
     if not images or seconds<=0 or not 0<=transition<seconds:
@@ -22,7 +22,7 @@ def make_movie(images, destination, width=1280, height=720, fps=30, seconds=3, t
         frame=shot(i,local)
         if transition and i+1<len(images) and local>seconds-transition:
             frame=crossfade(frame,shot(i+1,0),smoothstep((local-seconds+transition)/transition))
-        return grade(vignette(frame)).tobytes()
+        return grade(vignette(frame) if tile_rows is None else vignette_tiled(frame,tile_rows=tile_rows)).tobytes()
     if budgeted:
         frames=render_budgeted(render,len(images)*seconds,fps,width,height,memory_bytes,
                                cpu_limit=cpu_limit,scratch_buffers=scratch_buffers)
