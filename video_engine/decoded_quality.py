@@ -10,6 +10,7 @@ from PIL import Image
 from .temporal_quality import TemporalAccumulator
 from .structural_quality import block_luma_ssim
 from .frame_timing import inspect_frame_timing
+from .av_alignment import inspect_av_alignment
 
 def _metadata(path,max_pixels):
     path=Path(path).resolve(strict=True)
@@ -38,7 +39,7 @@ def _decode_rgb(path,w,h):
             if proc.poll() is None:proc.kill()
             raise
 
-def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2160,expected_fps=None,tolerance_ms=1.):
+def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2160,expected_fps=None,tolerance_ms=1.,av_tolerance_ms=None,require_audio=True):
     path,w,h,codec=_metadata(path,max_pixels)
     acc=TemporalAccumulator(static_threshold=static_threshold,cut_threshold=cut_threshold)
     with closing(_decode_rgb(path,w,h)) as frames:
@@ -47,6 +48,8 @@ def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2
     if expected_fps is not None:
         result["timing"]=inspect_frame_timing(path,expected_fps=expected_fps,tolerance_ms=tolerance_ms,
                                                expected_frames=result["quality"]["frames"])
+    if av_tolerance_ms is not None:
+        result["av_alignment"]=inspect_av_alignment(path,tolerance_ms=av_tolerance_ms,require_audio=require_audio)
     return result
 
 def compare_mp4(path,reference_frames,*,max_pixels=3840*2160,structural=False,block=8):
