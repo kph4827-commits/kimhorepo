@@ -24,13 +24,15 @@ class CheckpointMovieResult:
 
 def make_checkpointed_movie(renderer,destination,cache_path,*,input_fingerprint,
                             renderer_version,width,height,fps,duration,max_raw_bytes,exclusive=False,lease_owner=None,lease_ttl=120.,
-                            disk_reserve_bytes=None,output_estimate_bytes=None):
+                            disk_reserve_bytes=None,output_estimate_bytes=None,disk_check_interval=None,max_output_bytes=None):
     """Resume immutable raw RGBA frames; encode output atomically after rendering.
 
     input_fingerprint and renderer_version must change for changed assets/code.
     max_raw_bytes bounds logical frame payload, not SQLite overhead or MP4 size.
     With exclusive=True, the same local DB guards frame writes and final publish.
     All competing callers must opt in; this is not a distributed lock.
+    Periodic disk checks are conservative estimates. max_output_bytes limits
+    publication only, not temporary disk consumption by FFmpeg.
     """
     if any(type(v) is not int or v<=0 or v%2 for v in (width,height)):
         raise ValueError("Expected positive even dimensions")
@@ -46,6 +48,10 @@ def make_checkpointed_movie(renderer,destination,cache_path,*,input_fingerprint,
         raise ValueError("Invalid output estimate")
     if output_estimate_bytes is not None and disk_reserve_bytes is None:
         raise ValueError("Output estimate requires disk preflight")
+    if disk_check_interval is not None and (type(disk_check_interval) is not int or disk_check_interval<1 or disk_reserve_bytes is None):
+        raise ValueError("Disk check interval requires positive interval and preflight")
+    if max_output_bytes is not None and (type(max_output_bytes) is not int or max_output_bytes<1):
+        raise ValueError("Invalid output size limit")
     if Path(destination).resolve()==Path(cache_path).resolve():
         raise ValueError("Cache and destination must be different")
     frame_count=math.ceil(duration*fps)
@@ -61,9 +67,18 @@ def make_checkpointed_movie(renderer,destination,cache_path,*,input_fingerprint,
     lease=lease_store.acquire(key,lease_owner or uuid4().hex,lease_ttl) if lease_store else None
 
     heartbeat=None
+    def check_space():
+        saved=cache_stats(cache_path).raw_payload_bytes
+        require_render_disk(cache_path,destination,missing_frame_bytes=max(0,raw_bytes-saved),
+            output_estimate_bytes=raw_bytes if output_estimate_bytes is None else output_estimate_bytes,
+            reserve_bytes=disk_reserve_bytes)
+    def check_output(path):
+        if max_output_bytes is not None and path.stat().st_size>max_output_bytes:
+            raise ValueError("Encoded output exceeds publication limit")
     def frames():
         nonlocal reused,rendered
         for i in range(frame_count):
+            if disk_check_interval is not None and i>0 and i%disk_check_interval==0:check_space()
             if heartbeat:heartbeat.check()
             if lease_store:lease_store.renew(lease,lease_ttl)
             data=checkpoint.get(i)
@@ -77,19 +92,23 @@ def make_checkpointed_movie(renderer,destination,cache_path,*,input_fingerprint,
             yield data
 
     try:
-        if disk_reserve_bytes is not None:
-            saved=cache_stats(cache_path).raw_payload_bytes
-            require_render_disk(cache_path,destination,missing_frame_bytes=max(0,raw_bytes-saved),
-                output_estimate_bytes=raw_bytes if output_estimate_bytes is None else output_estimate_bytes,
-                reserve_bytes=disk_reserve_bytes)
+        if disk_reserve_bytes is not None:check_space()
         if lease_store:
             dest=Path(destination).resolve()
             with LeaseHeartbeat(lease_store,lease,lease_ttl) as heartbeat, TemporaryDirectory(dir=dest.parent) as d:
                 staged=Path(d)/"movie.mp4"
                 count=encode_mp4(frames(),staged,width,height,fps)
                 heartbeat.check()
+                check_output(staged)
                 # An expired/replaced lease cannot publish the staged output.
                 lease_store.fenced_write(lease,lambda db:os.replace(staged,dest))
+        elif max_output_bytes is not None:
+            dest=Path(destination).resolve()
+            with TemporaryDirectory(dir=dest.parent) as d:
+                staged=Path(d)/"movie.mp4"
+                count=encode_mp4(frames(),staged,width,height,fps)
+                check_output(staged)
+                os.replace(staged,dest)
         else:
             count=encode_mp4(frames(),destination,width,height,fps)
         return CheckpointMovieResult(count,reused,rendered,raw_bytes)
