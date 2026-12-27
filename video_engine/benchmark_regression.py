@@ -21,14 +21,15 @@ def _index(report):
     if not results:raise ValueError("Empty benchmark")
     return results
 
-def compare_benchmark_reports(baseline,current,*,max_time_increase=.20,max_size_increase=.10,max_mse_increase=1.):
+def compare_benchmark_reports(baseline,current,*,max_time_increase=.20,max_size_increase=.10,max_mse_increase=1.,time_noise_seconds=0.):
     """Reject changes to host metadata, per-scene geometry, frame hash or trials.
 
     Time and size thresholds are fractional increases; MSE threshold is absolute
     RGB squared-error delta. Matching metadata is necessary, not a guarantee of
     identical CPU load or hardware. Each scene/profile pair is gated separately.
+    Optional absolute time noise floor ignores tiny time increases; other gates remain active.
     """
-    for v in (max_time_increase,max_size_increase,max_mse_increase):_number(v)
+    for v in (max_time_increase,max_size_increase,max_mse_increase,time_noise_seconds):_number(v)
     if not baseline.get("environment") or baseline["environment"]!=current.get("environment"):
         raise ValueError("Benchmark environment mismatch")
     a,b=_index(baseline),_index(current)
@@ -38,8 +39,8 @@ def compare_benchmark_reports(baseline,current,*,max_time_increase=.20,max_size_
         ai,t0,s0,q0=a[key];bi,t1,s1,q1=b[key]
         if ai!=bi:raise ValueError("Input identity mismatch: "+key[0])
         dt=t1/t0-1;ds=s1/s0-1;dq=q1-q0
-        reasons=tuple(name for name,delta,limit in (("time",dt,max_time_increase),("size",ds,max_size_increase),("mse",dq,max_mse_increase)) if delta>limit+1e-12)
-        rows.append({"scene":key[0],"profile":{"crf":key[1],"preset":key[2]},"time_change":dt,"size_change":ds,"mse_change":dq,"regressions":reasons,"passed":not reasons})
+        reasons=tuple(name for name,delta,limit in (("time",dt,max_time_increase),("size",ds,max_size_increase),("mse",dq,max_mse_increase)) if delta>limit+1e-12 and (name!="time" or t1-t0>time_noise_seconds+1e-12))
+        rows.append({"scene":key[0],"profile":{"crf":key[1],"preset":key[2]},"time_change":dt,"time_change_seconds":t1-t0,"size_change":ds,"mse_change":dq,"regressions":reasons,"passed":not reasons})
     return {"passed":all(row["passed"] for row in rows),"comparisons":rows}
 
 def historical_benchmark_baseline(reports):
