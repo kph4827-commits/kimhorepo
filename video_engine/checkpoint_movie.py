@@ -6,6 +6,7 @@ import json
 import math
 import os
 from tempfile import TemporaryDirectory
+from contextlib import nullcontext
 from uuid import uuid4
 from .work_lease import LeaseStore,LeaseLost,LeaseHeartbeat
 
@@ -13,6 +14,7 @@ from .frame_checkpoint import FrameCheckpoint
 from .checkpoint_storage import cache_stats
 from .render_disk_budget import require_render_disk
 from .encode import encode_mp4
+from .staged_watch import StagedOutputWatch
 
 @dataclass(frozen=True)
 class CheckpointMovieResult:
@@ -24,7 +26,7 @@ class CheckpointMovieResult:
 
 def make_checkpointed_movie(renderer,destination,cache_path,*,input_fingerprint,
                             renderer_version,width,height,fps,duration,max_raw_bytes,exclusive=False,lease_owner=None,lease_ttl=120.,
-                            disk_reserve_bytes=None,output_estimate_bytes=None,disk_check_interval=None,max_output_bytes=None):
+                            disk_reserve_bytes=None,output_estimate_bytes=None,disk_check_interval=None,max_output_bytes=None,output_poll_seconds=None):
     """Resume immutable raw RGBA frames; encode output atomically after rendering.
 
     input_fingerprint and renderer_version must change for changed assets/code.
@@ -53,6 +55,8 @@ def make_checkpointed_movie(renderer,destination,cache_path,*,input_fingerprint,
         raise ValueError("Disk check interval requires positive interval and preflight")
     if max_output_bytes is not None and (type(max_output_bytes) is not int or max_output_bytes<1):
         raise ValueError("Invalid output size limit")
+    if output_poll_seconds is not None and (max_output_bytes is None or not math.isfinite(output_poll_seconds) or not .01<=output_poll_seconds<=60):
+        raise ValueError("Output polling requires output limit and interval 0.01–60 seconds")
     if Path(destination).resolve()==Path(cache_path).resolve():
         raise ValueError("Cache and destination must be different")
     frame_count=math.ceil(duration*fps)
@@ -85,9 +89,12 @@ def make_checkpointed_movie(renderer,destination,cache_path,*,input_fingerprint,
             except FileNotFoundError:pass
         if total>max_output_bytes:
             raise ValueError("Staged encoding exceeds monitored output limit")
-    def frames(staging_directory=None):
+    def monitor(directory):
+        return StagedOutputWatch(directory,max_output_bytes,output_poll_seconds) if output_poll_seconds is not None else nullcontext()
+    def frames(staging_directory=None,watch=None):
         nonlocal reused,rendered
         for i in range(frame_count):
+            if watch is not None:watch.check()
             check_staged(staging_directory)
             if disk_check_interval is not None and i>0 and i%disk_check_interval==0:check_space()
             if heartbeat:heartbeat.check()
@@ -95,6 +102,7 @@ def make_checkpointed_movie(renderer,destination,cache_path,*,input_fingerprint,
             data=checkpoint.get(i)
             if data is None:
                 data=renderer(i,i/fps)
+                if watch is not None:watch.check()
                 if heartbeat:heartbeat.check()
                 checkpoint.put(i,data,lease=lease)
                 rendered+=1
@@ -108,7 +116,9 @@ def make_checkpointed_movie(renderer,destination,cache_path,*,input_fingerprint,
             dest=Path(destination).resolve()
             with LeaseHeartbeat(lease_store,lease,lease_ttl) as heartbeat, TemporaryDirectory(dir=dest.parent) as d:
                 staged=Path(d)/"movie.mp4"
-                count=encode_mp4(frames(d),staged,width,height,fps)
+                with monitor(d) as watch:
+                    count=encode_mp4(frames(d,watch),staged,width,height,fps)
+                    if watch is not None:watch.check()
                 heartbeat.check()
                 check_output(staged)
                 # An expired/replaced lease cannot publish the staged output.
@@ -117,7 +127,9 @@ def make_checkpointed_movie(renderer,destination,cache_path,*,input_fingerprint,
             dest=Path(destination).resolve()
             with TemporaryDirectory(dir=dest.parent) as d:
                 staged=Path(d)/"movie.mp4"
-                count=encode_mp4(frames(d),staged,width,height,fps)
+                with monitor(d) as watch:
+                    count=encode_mp4(frames(d,watch),staged,width,height,fps)
+                    if watch is not None:watch.check()
                 check_output(staged)
                 os.replace(staged,dest)
         else:
