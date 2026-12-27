@@ -20,5 +20,5 @@ def make_duel(destination,seconds=4,preset="preview",blur_samples=1):
         v=Path(d)/"video.mp4";a=Path(d)/"audio.wav"
         n=encode_mp4(render_frames(render,seconds,p.fps,p.width,p.height,128*1024**2,cpu_limit=p.workers),v,p.width,p.height,p.fps)
         write_impacts(a,hits,seconds)
-        mux_audio(v,a,destination)
+        mux_audio(v,a,destination,duration=n/p.fps)
     return n

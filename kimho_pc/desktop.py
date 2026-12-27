@@ -18,6 +18,7 @@ def setup_ffmpeg(root):
     target=root/"tools"/"ffmpeg.exe";target.parent.mkdir(parents=True,exist_ok=True)
     if not target.exists() or target.stat().st_size!=source.stat().st_size:shutil.copyfile(source,target)
     os.environ["PATH"]=str(target.parent)+os.pathsep+os.environ.get("PATH","")
+    os.environ["KIMHO_FFMPEG_EXE"]=str(target.resolve())
     return target
 
 def local_ips():
