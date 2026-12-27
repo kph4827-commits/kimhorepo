@@ -13,7 +13,7 @@ from .work_lease import LeaseStore,LeaseLost,LeaseHeartbeat
 from .frame_checkpoint import FrameCheckpoint
 from .checkpoint_storage import cache_stats
 from .render_disk_budget import require_render_disk
-from .encode import encode_mp4
+from .encode import encode_mp4,EncoderFailure
 from .staged_watch import StagedOutputWatch
 
 class RenderCancelled(RuntimeError):
@@ -38,7 +38,7 @@ class CheckpointMovieResult:
 
 def make_checkpointed_movie(renderer,destination,cache_path,*,input_fingerprint,
                             renderer_version,width,height,fps,duration,max_raw_bytes,exclusive=False,lease_owner=None,lease_ttl=120.,
-                            disk_reserve_bytes=None,output_estimate_bytes=None,disk_check_interval=None,max_output_bytes=None,output_poll_seconds=None,cancel_requested=None,progress=None):
+                            disk_reserve_bytes=None,output_estimate_bytes=None,disk_check_interval=None,max_output_bytes=None,output_poll_seconds=None,cancel_requested=None,progress=None,progress_interval=1):
     """Resume immutable raw RGBA frames; encode output atomically after rendering.
 
     input_fingerprint and renderer_version must change for changed assets/code.
@@ -73,6 +73,7 @@ def make_checkpointed_movie(renderer,destination,cache_path,*,input_fingerprint,
         raise ValueError("Invalid output size limit")
     if output_poll_seconds is not None and (max_output_bytes is None or not math.isfinite(output_poll_seconds) or not .01<=output_poll_seconds<=60):
         raise ValueError("Output polling requires output limit and interval 0.01–60 seconds")
+    if type(progress_interval) is not int or progress_interval<1:raise ValueError("Invalid progress interval")
     if progress is not None and not callable(progress):raise TypeError("Expected progress callback")
     if cancel_requested is not None and not callable(cancel_requested):raise TypeError("Expected cancellation callback")
     def check_cancel():
@@ -132,7 +133,7 @@ def make_checkpointed_movie(renderer,destination,cache_path,*,input_fingerprint,
                 rendered+=1
             else:
                 reused+=1
-            emit("frame_prepared")
+            if (reused+rendered)%progress_interval==0 or reused+rendered==frame_count:emit("frame_prepared")
             check_cancel()
             yield data
 
@@ -171,3 +172,22 @@ def make_checkpointed_movie(renderer,destination,cache_path,*,input_fingerprint,
         if lease_store:
             try:lease_store.release(lease)
             except LeaseLost:pass
+
+
+def retry_checkpointed_movie(renderer,destination,cache_path,*,max_attempts=2,retry_if,on_retry=None,**options):
+    """Replay a checkpointed encode only when caller approves EncoderFailure.
+
+    A bounded policy makes retry explicit; other errors, cancellation and lease
+    loss propagate. Each attempt acquires a fresh local exclusive lease.
+    The callback receives (failed attempt number, exception) before retry.
+    """
+    if type(max_attempts) is not int or not 1<=max_attempts<=5:raise ValueError("Invalid retry limit")
+    if not callable(retry_if) or (on_retry is not None and not callable(on_retry)):raise TypeError("Expected retry callbacks")
+    if "exclusive" in options and options["exclusive"] is not True:raise ValueError("Retry requires local exclusive lease")
+    options["exclusive"]=True
+    for attempt in range(1,max_attempts+1):
+        try:
+            return make_checkpointed_movie(renderer,destination,cache_path,**options)
+        except EncoderFailure as exc:
+            if attempt==max_attempts or not retry_if(exc):raise
+            if on_retry is not None:on_retry(attempt,exc)
