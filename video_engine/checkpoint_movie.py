@@ -44,6 +44,7 @@ class CheckpointMovieResult:
     raw_bytes: int
     attempts: tuple[RenderAttempt,...] = ()
     attempt_log_written: bool | None = None
+    attempt_run_id: str | None = None
 
 
 def make_checkpointed_movie(renderer,destination,cache_path,*,input_fingerprint,
@@ -184,27 +185,36 @@ def make_checkpointed_movie(renderer,destination,cache_path,*,input_fingerprint,
             except LeaseLost:pass
 
 
-def retry_checkpointed_movie(renderer,destination,cache_path,*,max_attempts=2,retry_if,on_retry=None,backoff_seconds=0.,attempt_log=None,**options):
+def retry_checkpointed_movie(renderer,destination,cache_path,*,max_attempts=2,retry_if,on_retry=None,backoff_seconds=0.,attempt_log=None,attempt_log_dir=None,**options):
     """Retry only caller-approved EncoderFailure with an exclusive local lease.
 
     Optional atomic sidecar records sanitized categories (no exception messages
     or paths). It is independent of video publication; a final log write failure
     is reported by attempt_log_written=False without misreporting valid video.
+    attempt_log_dir opts into unique per-run files in an existing directory;
+    no automatic deletion is performed. Fixed log paths retain latest-run behavior.
     """
     if type(max_attempts) is not int or not 1<=max_attempts<=5:raise ValueError("Invalid retry limit")
     if type(backoff_seconds) not in (int,float) or not math.isfinite(backoff_seconds) or not 0<=backoff_seconds<=5:raise ValueError("Invalid retry backoff")
     if not callable(retry_if) or (on_retry is not None and not callable(on_retry)):raise TypeError("Expected retry callbacks")
     if "exclusive" in options and options["exclusive"] is not True:raise ValueError("Retry requires local exclusive lease")
     options["exclusive"]=True
+    if attempt_log is not None and attempt_log_dir is not None:raise ValueError("Choose a fixed log or per-run log directory")
+    run_id=uuid4().hex
     records=[];cancel=options.get("cancel_requested");log=None if attempt_log is None else Path(attempt_log).resolve()
+    if attempt_log_dir is not None:
+        directory=Path(attempt_log_dir).resolve(strict=True)
+        if not directory.is_dir():raise ValueError("Expected existing attempt log directory")
+        log=directory/("render-attempt-"+run_id+".json")
     if cancel is not None and not callable(cancel):raise TypeError("Expected cancellation callback")
-    if log is not None and log in (Path(destination).resolve(),Path(cache_path).resolve()):raise ValueError("Attempt log aliases output or cache")
+    cache=Path(cache_path).resolve()
+    if log is not None and log in (Path(destination).resolve(),cache,Path(str(cache)+"-wal"),Path(str(cache)+"-shm"),Path(str(cache)+"-journal")):raise ValueError("Attempt log aliases output or cache")
     def persist(status):
         if log is None:return None
         tmp=None
         try:
             with NamedTemporaryFile(dir=log.parent,suffix=".json",delete=False,mode="w",encoding="utf-8") as f:
-                tmp=Path(f.name);json.dump({"schema_version":1,"status":status,"attempts":[asdict(r) for r in records]},f,allow_nan=False)
+                tmp=Path(f.name);json.dump({"schema_version":1,"run_id":run_id,"status":status,"attempts":[asdict(r) for r in records]},f,allow_nan=False)
             os.replace(tmp,log);return True
         finally:
             if tmp is not None:tmp.unlink(missing_ok=True)
@@ -237,7 +247,7 @@ def retry_checkpointed_movie(renderer,destination,cache_path,*,max_attempts=2,re
                 records.append(RenderAttempt(attempt,"completed",monotonic()-start))
                 try:written=persist("completed")
                 except OSError:written=False
-                return replace(result,attempts=tuple(records),attempt_log_written=written)
+                return replace(result,attempts=tuple(records),attempt_log_written=written,attempt_run_id=run_id)
     except Exception as exc:
         try:persist(category(exc))
         except OSError:exc.add_note("Attempt-log write failed")
