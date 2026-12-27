@@ -1,0 +1,43 @@
+"""Compare repeatable CPU scene benchmark reports, not isolated encoder speeds."""
+from math import isfinite
+
+def _number(value,*,positive=False):
+    if type(value) not in (int,float) or not isfinite(value) or value<0 or (positive and value==0):
+        raise ValueError("Invalid benchmark value")
+    return value
+
+def _index(report):
+    if report.get("schema_version")!=1:raise ValueError("Unknown benchmark schema")
+    results={}
+    for scene in report["scenes"]:
+        name=scene["name"]
+        if not isinstance(name,str) or not name.strip():raise ValueError("Invalid scene name")
+        for m in scene["measurements"]:
+            p=m["profile"];key=(name,p["crf"],p["preset"])
+            if key in results:raise ValueError("Duplicate scene/profile measurement")
+            identity=tuple(_number(v,positive=True) for v in (scene["width"],scene["height"],scene["fps"],m["frames"],m["repetitions"]))+(m["input_sha256"],)
+            if not isinstance(identity[-1],str) or not identity[-1]:raise ValueError("Missing input digest")
+            results[key]=(identity,_number(m["median_seconds"],positive=True),_number(m["median_output_bytes"],positive=True),_number(m["rgb_quality"]["median_mse"]))
+    if not results:raise ValueError("Empty benchmark")
+    return results
+
+def compare_benchmark_reports(baseline,current,*,max_time_increase=.20,max_size_increase=.10,max_mse_increase=1.):
+    """Reject changes to host metadata, per-scene geometry, frame hash or trials.
+
+    Time and size thresholds are fractional increases; MSE threshold is absolute
+    RGB squared-error delta. Matching metadata is necessary, not a guarantee of
+    identical CPU load or hardware. Each scene/profile pair is gated separately.
+    """
+    for v in (max_time_increase,max_size_increase,max_mse_increase):_number(v)
+    if not baseline.get("environment") or baseline["environment"]!=current.get("environment"):
+        raise ValueError("Benchmark environment mismatch")
+    a,b=_index(baseline),_index(current)
+    if a.keys()!=b.keys():raise ValueError("Scene/profile set mismatch")
+    rows=[]
+    for key in sorted(a):
+        ai,t0,s0,q0=a[key];bi,t1,s1,q1=b[key]
+        if ai!=bi:raise ValueError("Input identity mismatch: "+key[0])
+        dt=t1/t0-1;ds=s1/s0-1;dq=q1-q0
+        reasons=tuple(name for name,delta,limit in (("time",dt,max_time_increase),("size",ds,max_size_increase),("mse",dq,max_mse_increase)) if delta>limit+1e-12)
+        rows.append({"scene":key[0],"profile":{"crf":key[1],"preset":key[2]},"time_change":dt,"size_change":ds,"mse_change":dq,"regressions":reasons,"passed":not reasons})
+    return {"passed":all(row["passed"] for row in rows),"comparisons":rows}
