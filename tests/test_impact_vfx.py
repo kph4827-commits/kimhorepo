@@ -1,0 +1,24 @@
+import unittest
+from PIL import Image
+from video_engine.impact_vfx import Impact, impact_overlay
+from video_engine.footwork import footwork
+from video_engine.anime_duel import duel_frame
+
+class ImpactTests(unittest.TestCase):
+    def test_time_window_and_determinism(self):
+        base=Image.new("RGBA",(120,90),"black")
+        event=Impact(1,60,45,30,.5,seed=9)
+        self.assertEqual(impact_overlay(base,.9,[event]).tobytes(),base.tobytes())
+        a=impact_overlay(base,1.1,[event])
+        self.assertNotEqual(a.tobytes(),base.tobytes())
+        self.assertEqual(a.tobytes(),impact_overlay(base,1.1,[event]).tobytes())
+        self.assertEqual(impact_overlay(base,1.5,[event]).tobytes(),base.tobytes())
+    def test_fighter_integration(self):
+        self.assertEqual(set(footwork(.1)),{"left","right","body"})
+        base=duel_frame(.5,160,90)
+        a=impact_overlay(base,.5,[Impact(.4,80,45,25)])
+        self.assertEqual(a.size,(160,90))
+        self.assertNotEqual(a.tobytes(),base.convert("RGBA").tobytes())
+    def test_bad_values(self):
+        with self.assertRaises(ValueError): Impact(0,0,0,duration=0)
+        with self.assertRaises(ValueError): Impact(0,float("nan"),0)
