@@ -1,7 +1,7 @@
 """Repeatable local CPU encoder comparison on an identical frame stream."""
 from dataclasses import dataclass
 from hashlib import sha256
-from math import isfinite
+from math import isfinite,log10
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter
@@ -71,6 +71,13 @@ def benchmark_encoding(frame_factory,profiles,*,width,height,fps,max_frames=300,
     return tuple(results)
 
 @dataclass(frozen=True)
+class RepeatedRGBQuality:
+    median_mae: float
+    median_mse: float
+    median_mse_psnr_db: float | None
+    worst_frame_mae: float
+
+@dataclass(frozen=True)
 class RepeatedEncodingMeasurement:
     profile: CPUEncodingProfile
     frames: int
@@ -80,12 +87,13 @@ class RepeatedEncodingMeasurement:
     maximum_seconds: float
     median_output_bytes: float
     input_sha256: str
+    rgb_quality: RepeatedRGBQuality | None = None
 
     @property
     def median_frames_per_second(self):
         return self.frames/self.median_seconds
 
-def benchmark_repeated(frame_factory,profiles,*,width,height,fps,repetitions=3,max_frames=300):
+def benchmark_repeated(frame_factory,profiles,*,width,height,fps,repetitions=3,max_frames=300,measure_quality=False):
     """Rotate profile order; verify inputs across all runs and report medians.
 
     Includes frame generation and process startup; not an isolated encoder
@@ -93,6 +101,7 @@ def benchmark_repeated(frame_factory,profiles,*,width,height,fps,repetitions=3,m
     """
     from statistics import median
     profiles=tuple(profiles)
+    if type(measure_quality) is not bool:raise ValueError("Invalid quality option")
     if type(repetitions) is not int or not 2<=repetitions<=9:
         raise ValueError("Expected 2–9 repetitions")
     if not profiles or len(profiles)>12 or any(not isinstance(p,CPUEncodingProfile) for p in profiles):
@@ -103,7 +112,8 @@ def benchmark_repeated(frame_factory,profiles,*,width,height,fps,repetitions=3,m
     for i in range(repetitions):
         k=i%len(profiles)
         rotated=profiles[k:]+profiles[:k]
-        runs=benchmark_encoding(frame_factory,rotated,width=width,height=height,fps=fps,max_frames=max_frames)
+        options={"measure_quality":True} if measure_quality else {}
+        runs=benchmark_encoding(frame_factory,rotated,width=width,height=height,fps=fps,max_frames=max_frames,**options)
         for result in runs:
             current=(result.frames,result.input_sha256)
             if identity is None:identity=current
@@ -112,6 +122,13 @@ def benchmark_repeated(frame_factory,profiles,*,width,height,fps,repetitions=3,m
     reports=[]
     for profile,runs in groups.items():
         durations=[r.elapsed_seconds for r in runs]
+        quality=None
+        if measure_quality:
+            scores=[r.rgb_quality for r in runs]
+            if any(q is None for q in scores):raise RuntimeError("Missing quality measurement")
+            mse=median(q.mse for q in scores)
+            quality=RepeatedRGBQuality(median(q.mean_absolute_error for q in scores),mse,
+                10*log10(255**2/mse) if mse else None,max(q.worst_frame_mae for q in scores))
         reports.append(RepeatedEncodingMeasurement(profile,identity[0],len(runs),median(durations),
-            min(durations),max(durations),median(r.output_bytes for r in runs),identity[1]))
+            min(durations),max(durations),median(r.output_bytes for r in runs),identity[1],quality))
     return tuple(reports)
