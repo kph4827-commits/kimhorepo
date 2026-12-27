@@ -94,7 +94,7 @@ def compare_mp4(path,reference_frames,*,max_pixels=3840*2160,structural=False,bl
                       worst_ssim_frame=worst_ssim_frame)
     return result
 
-def compare_timed_mp4(path,reference,*,tolerance_ms=1.,max_frame_mae=8.,relative=True,max_pixels=3840*2160,max_frames=100000,shot_windows=None,min_frame_block_ssim=None,block=8,max_unassigned_fraction=None,require_all_shots=False,max_reference_gap_ms=None):
+def compare_timed_mp4(path,reference,*,tolerance_ms=1.,max_frame_mae=8.,relative=True,max_pixels=3840*2160,max_frames=100000,shot_windows=None,min_frame_block_ssim=None,block=8,max_unassigned_fraction=None,require_all_shots=False,max_reference_gap_ms=None,high_failure_fraction=.25):
     """Stream ordered (PTS, Pillow image) references and decoded frames/PTS.
 
     Flag timing and pixel errors separately and together. No frame matching by
@@ -102,7 +102,9 @@ def compare_timed_mp4(path,reference,*,tolerance_ms=1.,max_frame_mae=8.,relative
     Optional min_frame_block_ssim adds a local luma structure gate globally
     and to each shot; it is not standardized perceptual SSIM.
     Optional max_reference_gap_ms gates consecutive reference PTS intervals;
-    no terminal frame duration is inferred.
+    no terminal frame duration is inferred. The excess portion beyond the
+    threshold is allocated to overlapping shot windows; one interval may affect
+    multiple shots. High frame-failure fraction is configurable.
     """
     from math import isfinite
     from .frame_timing import _video_pts
@@ -111,7 +113,7 @@ def compare_timed_mp4(path,reference,*,tolerance_ms=1.,max_frame_mae=8.,relative
         raise ValueError("Invalid structural settings")
     if max_reference_gap_ms is not None and (not isfinite(max_reference_gap_ms) or max_reference_gap_ms<=0):raise ValueError("Invalid reference gap threshold")
     if shot_windows is None and (max_unassigned_fraction is not None or require_all_shots):raise ValueError("Coverage policy requires shot windows")
-    shots=ShotQualityAccumulator(shot_windows,min_block_ssim=min_frame_block_ssim,max_unassigned_fraction=max_unassigned_fraction,require_all_shots=require_all_shots) if shot_windows is not None else None
+    shots=ShotQualityAccumulator(shot_windows,min_block_ssim=min_frame_block_ssim,max_unassigned_fraction=max_unassigned_fraction,require_all_shots=require_all_shots,high_failure_fraction=high_failure_fraction) if shot_windows is not None else None
     if not all(isfinite(v) for v in (tolerance_ms,max_frame_mae)) or tolerance_ms<0 or not 0<=max_frame_mae<=255:
         raise ValueError("Invalid comparison thresholds")
     if type(relative) is not bool or type(max_frames) is not int or max_frames<1:raise ValueError("Invalid comparison settings")
@@ -134,6 +136,7 @@ def compare_timed_mp4(path,reference,*,tolerance_ms=1.,max_frame_mae=8.,relative
                 gap=(ref_pts-prev_ref)*1000;largest_gap=max(largest_gap,gap)
                 if max_reference_gap_ms is not None and gap>max_reference_gap_ms+1e-9:
                     gap_bad+=1;gap_excess+=gap-max_reference_gap_ms
+                    if shots is not None:shots.add_gap(prev_ref-first_ref,ref_pts-first_ref,max_reference_gap_ms)
             dt=abs((pts-first_actual)-(ref_pts-first_ref) if relative else pts-ref_pts)*1000
             error=np.asarray(im.convert("RGB"),dtype=np.float32)-np.asarray(actual,dtype=np.float32)
             mae=float(np.abs(error).mean(dtype=np.float64))
