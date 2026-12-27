@@ -1,5 +1,6 @@
 """Opt-in transactional rendering with verified local resume and raw-data quota."""
-from dataclasses import dataclass
+from dataclasses import dataclass,replace
+from time import monotonic,sleep
 from pathlib import Path
 from hashlib import sha256
 import json
@@ -29,11 +30,19 @@ class RenderProgress:
     def prepared(self):return self.reused+self.rendered
 
 @dataclass(frozen=True)
+class RenderAttempt:
+    attempt: int
+    status: str
+    elapsed_seconds: float
+    backoff_seconds: float = 0.
+
+@dataclass(frozen=True)
 class CheckpointMovieResult:
     frames: int
     reused: int
     rendered: int
     raw_bytes: int
+    attempts: tuple[RenderAttempt,...] = ()
 
 
 def make_checkpointed_movie(renderer,destination,cache_path,*,input_fingerprint,
@@ -174,20 +183,36 @@ def make_checkpointed_movie(renderer,destination,cache_path,*,input_fingerprint,
             except LeaseLost:pass
 
 
-def retry_checkpointed_movie(renderer,destination,cache_path,*,max_attempts=2,retry_if,on_retry=None,**options):
+def retry_checkpointed_movie(renderer,destination,cache_path,*,max_attempts=2,retry_if,on_retry=None,backoff_seconds=0.,**options):
     """Replay a checkpointed encode only when caller approves EncoderFailure.
 
     A bounded policy makes retry explicit; other errors, cancellation and lease
     loss propagate. Each attempt acquires a fresh local exclusive lease.
     The callback receives (failed attempt number, exception) before retry.
+    Optional exponential delay is capped at ten seconds and cancellable.
+    Successful return includes attempt records, not exception messages.
     """
     if type(max_attempts) is not int or not 1<=max_attempts<=5:raise ValueError("Invalid retry limit")
+    if type(backoff_seconds) not in (int,float) or not math.isfinite(backoff_seconds) or not 0<=backoff_seconds<=5:raise ValueError("Invalid retry backoff")
     if not callable(retry_if) or (on_retry is not None and not callable(on_retry)):raise TypeError("Expected retry callbacks")
     if "exclusive" in options and options["exclusive"] is not True:raise ValueError("Retry requires local exclusive lease")
     options["exclusive"]=True
+    records=[];cancel=options.get("cancel_requested")
+    if cancel is not None and not callable(cancel):raise TypeError("Expected cancellation callback")
     for attempt in range(1,max_attempts+1):
+        start=monotonic()
         try:
-            return make_checkpointed_movie(renderer,destination,cache_path,**options)
+            result=make_checkpointed_movie(renderer,destination,cache_path,**options)
         except EncoderFailure as exc:
             if attempt==max_attempts or not retry_if(exc):raise
+            delay=min(10.,backoff_seconds*2**(attempt-1))
+            records.append(RenderAttempt(attempt,"encoder_failure",monotonic()-start,delay))
             if on_retry is not None:on_retry(attempt,exc)
+            remaining=delay
+            while remaining>0:
+                if cancel is not None and cancel():raise RenderCancelled("Cancelled before retry")
+                interval=min(.05,remaining);sleep(interval);remaining-=interval
+            if cancel is not None and cancel():raise RenderCancelled("Cancelled before retry")
+        else:
+            records.append(RenderAttempt(attempt,"completed",monotonic()-start))
+            return replace(result,attempts=tuple(records))
