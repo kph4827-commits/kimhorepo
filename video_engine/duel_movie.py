@@ -10,12 +10,12 @@ from .sound_design import write_impacts
 from .audio import mux_audio
 from .impact_vfx import impact_overlay,duel_impact_events
 
-def make_duel(destination,seconds=4,preset="preview",blur_samples=1, *, extra_impacts=False, impact_seed=0):
+def make_duel(destination,seconds=4,preset="preview",blur_samples=1, *, extra_impacts=False, impact_seed=0, ik=False):
     if not 0<seconds<=60 or not 1<=blur_samples<=8:raise ValueError("Invalid settings")
     p=profile(preset)
     events=duel_impact_events(seconds,p.width,p.height,impact_seed)
     def scene(t):
-        frame=duel_frame(t,p.width,p.height)
+        frame=duel_frame(t,p.width,p.height,ik=True) if ik else duel_frame(t,p.width,p.height)
         return impact_overlay(frame,t,events) if extra_impacts else frame
     def render(i,t):
         return (scene(t) if blur_samples==1 else motion_blur(scene,t,p.fps,blur_samples)).tobytes()

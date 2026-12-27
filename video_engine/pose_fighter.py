@@ -2,8 +2,9 @@
 from PIL import Image,ImageDraw
 from .transform import sprite
 from .footwork import footwork
+from .arm_ik import solve_arm
 
-def pose_fighter(frame,x,y,t,scale=1,direction=1,reach=35,color=(45,125,210)):
+def pose_fighter(frame,x,y,t,scale=1,direction=1,reach=35,color=(45,125,210), *, ik=False):
     if scale<=0 or direction not in (-1,1):raise ValueError("Invalid fighter")
     im=Image.new("RGBA",(180,180));d=ImageDraw.Draw(im)
     ink=(22,25,38);skin=(239,190,151)
@@ -21,7 +22,13 @@ def pose_fighter(frame,x,y,t,scale=1,direction=1,reach=35,color=(45,125,210)):
     d.polygon([(cx-18,65+by),(cx+18,65+by),(cx+12,hip),(cx-12,hip)],fill=color,outline=ink,width=3)
     limb([(cx-15,72+by),(cx-32,90+by),(cx-35,68+by)],12,color)
     fist=(min(170,cx+reach),70+by)
-    limb([(cx+15,72+by),(cx+28,85+by),fist],12,color)
+    shoulder=(cx+15,72+by)
+    if ik:
+        arm=solve_arm(shoulder,fist,bend=-1)
+        fist=arm.hand
+        limb([arm.shoulder,arm.elbow,arm.hand],12,color)
+    else:
+        limb([shoulder,(cx+28,85+by),fist],12,color)
     d.ellipse((fist[0]-7,fist[1]-7,fist[0]+7,fist[1]+7),fill=skin,outline=ink,width=2)
     d.ellipse((cx-18,27+by,cx+18,65+by),fill=skin,outline=ink,width=3)
     d.polygon([(cx-20,45+by),(cx-23,23+by),(cx-9,28+by),(cx-3,12+by),(cx+7,27+by),(cx+21,18+by),(cx+20,45+by),(cx+8,34+by),(cx-5,44+by)],fill=ink)

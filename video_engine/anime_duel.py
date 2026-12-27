@@ -10,7 +10,7 @@ from .action import impact
 from .composite import supersampled
 from .camera import camera_view
 
-def duel_frame(t,width=640,height=360):
+def duel_frame(t,width=640,height=360, *, ik=False):
     def draw(w,h):
         im=night_background(w,h,t)
         s=min(w/640,h/360)
@@ -20,8 +20,8 @@ def duel_frame(t,width=640,height=360):
         d=ImageDraw.Draw(im)
         for x in (w/2-gap,w/2+gap):
             d.ellipse((x-32*s,h*.83-4*s,x+32*s,h*.83+7*s),fill=(12,18,30,255))
-        im=pose_fighter(im,w/2-gap,h*.83,phase,s,1,beat.reach,(45,125,210))
-        im=pose_fighter(im,w/2+gap,h*.83,phase+.6,s,-1,beat.reach,(210,75,55))
+        im=pose_fighter(im,w/2-gap,h*.83,phase,s,1,beat.reach,(45,125,210),ik=ik)
+        im=pose_fighter(im,w/2+gap,h*.83,phase+.6,s,-1,beat.reach,(210,75,55),ik=ik)
         strength=impact_envelope(phase,.65)
         if .55<=phase<=.9:
             im=impact(im,w/2,h*.63,(phase-.55)/.35,80*s)
