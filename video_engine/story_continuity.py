@@ -24,6 +24,7 @@ class CompiledStory:
     shots: tuple[Shot,...]
     duration: float
     final_facts: object
+    dialogue: tuple[tuple[Dialogue,...],...] = ()
 
 
 def _pairs(items, label):
@@ -52,6 +53,7 @@ def compile_story(characters, scenes, initial_facts=()):
     facts=_pairs(initial_facts,"initial")
     seen=set()
     shots=[]
+    dialogues=[]
     for scene in scenes:
         shot=scene.shot
         if shot.name in seen:
@@ -67,6 +69,7 @@ def compile_story(characters, scenes, initial_facts=()):
         facts.update(_pairs(scene.updates,"updated"))
         seen.add(shot.name)
         shots.append(shot)
+        dialogues.append(tuple(scene.dialogue))
     if not shots:
         raise ValueError("Story requires at least one scene")
-    return CompiledStory(tuple(shots),sum(s.seconds for s in shots),MappingProxyType(facts))
+    return CompiledStory(tuple(shots),sum(s.seconds for s in shots),MappingProxyType(facts),tuple(dialogues))
