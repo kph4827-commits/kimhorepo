@@ -31,7 +31,7 @@ def block_luma_ssim(reference,actual,block=8):
             total+=float(scores.sum())*bh*bw
     return max(-1.,min(1.,total/(h*w)))
 
-def source_quality_gate(report,*,min_block_ssim=.9,max_mae=8.):
+def source_quality_gate(report,*,min_block_ssim=.9,max_mae=8.,max_frame_mae=None,min_frame_block_ssim=None):
     if not isfinite(min_block_ssim) or not -1<=min_block_ssim<=1:
         raise ValueError("Invalid SSIM threshold")
     if not isfinite(max_mae) or not 0<=max_mae<=255:
@@ -39,4 +39,12 @@ def source_quality_gate(report,*,min_block_ssim=.9,max_mae=8.):
     reasons=[]
     if report["block_luma_ssim"]<min_block_ssim:reasons.append("low_block_similarity")
     if report["mae"]>max_mae:reasons.append("high_rgb_error")
+    if max_frame_mae is not None:
+        if not isfinite(max_frame_mae) or not 0<=max_frame_mae<=255:
+            raise ValueError("Invalid per-frame MAE threshold")
+        if report["worst_frame_mae"]>max_frame_mae:reasons.append("high_worst_frame_error")
+    if min_frame_block_ssim is not None:
+        if not isfinite(min_frame_block_ssim) or not -1<=min_frame_block_ssim<=1:
+            raise ValueError("Invalid per-frame SSIM threshold")
+        if report["worst_frame_block_ssim"]<min_frame_block_ssim:reasons.append("low_worst_frame_similarity")
     return {"passed":not reasons,"reasons":tuple(reasons)}

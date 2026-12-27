@@ -52,6 +52,7 @@ def compare_mp4(path,reference_frames,*,max_pixels=3840*2160,structural=False,bl
     """
     path,w,h,codec=_metadata(path,max_pixels)
     count=0;squared=absolute=similarity=0.
+    worst_mae=-1.;worst_mae_frame=0;worst_ssim=1.;worst_ssim_frame=0
     missing=object()
     with closing(_decode_rgb(path,w,h)) as decoded:
         for ref,actual in zip_longest(reference_frames,decoded,fillvalue=missing):
@@ -59,12 +60,22 @@ def compare_mp4(path,reference_frames,*,max_pixels=3840*2160,structural=False,bl
             if ref.size!=(w,h):raise ValueError("Reference size mismatch")
             error=np.asarray(ref.convert("RGB"),dtype=np.float32)-np.asarray(actual,dtype=np.float32)
             squared+=float(np.square(error).sum(dtype=np.float64))
-            absolute+=float(np.abs(error).sum(dtype=np.float64))
-            if structural:similarity+=block_luma_ssim(ref,actual,block)
+            frame_abs=float(np.abs(error).sum(dtype=np.float64))
+            absolute+=frame_abs
+            frame_mae=frame_abs/(w*h*3)
+            if frame_mae>worst_mae:
+                worst_mae,worst_mae_frame=frame_mae,count
+            if structural:
+                score=block_luma_ssim(ref,actual,block)
+                similarity+=score
+                if score<worst_ssim:worst_ssim,worst_ssim_frame=score,count
             count+=1
     if count<1:raise ValueError("No frames")
     values=count*w*h*3;mse=squared/values
     result={"width":w,"height":h,"codec":codec,"frames":count,"mse":mse,"mae":absolute/values,
             "psnr_db":10*log10(255**2/mse) if mse else None,"exact":mse==0}
-    if structural:result["block_luma_ssim"]=similarity/count
+    result.update(worst_frame_mae=worst_mae,worst_mae_frame=worst_mae_frame)
+    if structural:
+        result.update(block_luma_ssim=similarity/count,worst_frame_block_ssim=worst_ssim,
+                      worst_ssim_frame=worst_ssim_frame)
     return result
