@@ -51,10 +51,12 @@ class DuelPair:
     right: DuelPattern
     root_beats: tuple[RootBeat,...] = ()
     plant_feet: bool = False
+    root_damping: float = 0.
     def __post_init__(self):
         if not isinstance(self.left,DuelPattern) or not isinstance(self.right,DuelPattern):
             raise ValueError("Expected two custom duel patterns")
         if type(self.plant_feet) is not bool:raise ValueError("Invalid foot-plant option")
+        if type(self.root_damping) not in (int,float) or not isfinite(self.root_damping) or not 0<=self.root_damping<=.8 or (self.root_damping and not self.plant_feet):raise ValueError("Invalid root damping")
         beats=tuple(self.root_beats);object.__setattr__(self,"root_beats",beats)
         if beats:
             if not 2<=len(beats)<=64 or any(not isinstance(b,RootBeat) or not all(isfinite(v) for v in (b.time,b.left,b.right)) or max(abs(b.left),abs(b.right))>60 for b in beats):
@@ -101,7 +103,7 @@ def duel_layout(t,width,height,*,style="classic"):
     gap=(125-(reach-25)*2.2)*s
     return phase,s,gap,reach
 
-def duel_roots(t,width,height,*,style="classic"):
+def _raw_duel_roots(t,width,height,*,style="classic"):
     """Shared root positions for render and collision; constrain center spacing.
 
     Screen-space offsets are not a full foot-plant or articulated collision solver.
@@ -119,6 +121,23 @@ def duel_roots(t,width,height,*,style="classic"):
         middle=max(lo+spacing/2,min(hi-spacing/2,(x0+x1)/2))
         half=max(spacing/2,min((x1-x0)/2,middle-lo,hi-middle))
         x0,x1=middle-half,middle+half
+    return x0,x1
+
+@lru_cache(maxsize=32)
+def _closest_roots(width,height,style):
+    # Reference root anchor at sampled closest approach; deterministic and cached.
+    return min((_raw_duel_roots(i/120,width,height,style=style) for i in range(240)),key=lambda pair:pair[1]-pair[0])
+
+def duel_roots(t,width,height,*,style="classic"):
+    """Share optional root-excursion damping across render and hit detection.
+
+    Blend toward the sampled closest-approach stance while retaining positive
+    spacing. Opt-in only; changes choreography/contact timing, not true IK locking.
+    """
+    x0,x1=_raw_duel_roots(t,width,height,style=style)
+    if isinstance(style,DuelPair) and style.root_damping:
+        a,b=_closest_roots(width,height,style);d=style.root_damping
+        x0=x0+(a-x0)*d;x1=x1+(b-x1)*d
     return x0,x1
 
 def contact_at(t,width,height,ik=False,*,style="classic"):
