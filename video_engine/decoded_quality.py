@@ -9,7 +9,7 @@ import numpy as np
 from PIL import Image
 from .temporal_quality import TemporalAccumulator
 from .structural_quality import block_luma_ssim
-from .frame_timing import inspect_frame_timing,inspect_vfr_timing
+from .frame_timing import inspect_frame_timing,inspect_vfr_timing,inspect_timestamp_alignment
 from .av_alignment import inspect_av_alignment
 
 def _metadata(path,max_pixels):
@@ -39,7 +39,7 @@ def _decode_rgb(path,w,h):
             if proc.poll() is None:proc.kill()
             raise
 
-def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2160,expected_fps=None,tolerance_ms=1.,av_tolerance_ms=None,require_audio=True,vfr_gap_limits=None):
+def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2160,expected_fps=None,tolerance_ms=1.,av_tolerance_ms=None,require_audio=True,vfr_gap_limits=None,reference_timestamps=None,relative_timestamps=True):
     if expected_fps is not None and vfr_gap_limits is not None:raise ValueError("Choose CFR or VFR timing policy")
     path,w,h,codec=_metadata(path,max_pixels)
     acc=TemporalAccumulator(static_threshold=static_threshold,cut_threshold=cut_threshold)
@@ -52,6 +52,8 @@ def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2
     if vfr_gap_limits is not None:
         lo,hi=vfr_gap_limits
         result["timing"]=inspect_vfr_timing(path,min_gap_ms=lo,max_gap_ms=hi,expected_frames=result["quality"]["frames"])
+    if reference_timestamps is not None:
+        result["timestamp_alignment"]=inspect_timestamp_alignment(path,reference_timestamps,tolerance_ms=tolerance_ms,relative=relative_timestamps)
     if av_tolerance_ms is not None:
         result["av_alignment"]=inspect_av_alignment(path,tolerance_ms=av_tolerance_ms,require_audio=require_audio)
     return result

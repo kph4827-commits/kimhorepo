@@ -101,3 +101,50 @@ def vfr_timing_report(timestamps,*,min_gap_ms=1.,max_gap_ms=250.,expected_frames
 def inspect_vfr_timing(path,**settings):
     path=Path(path).resolve(strict=True)
     with closing(_video_pts(path)) as stamps:return vfr_timing_report(stamps,**settings)
+
+def timestamp_alignment_report(reference,actual,*,tolerance_ms=1.,relative=True,max_frames=100000):
+    """Compare ordered reference and decoded timestamps, without resampling.
+
+    Relative mode subtracts each first PTS; absolute mode checks start offsets.
+    Count and monotonicity errors fail independently of paired timing errors.
+    Does not assert that image contents or audio match.
+    """
+    from itertools import zip_longest
+    if not isfinite(tolerance_ms) or tolerance_ms<0 or type(relative) is not bool:
+        raise ValueError("Invalid alignment policy")
+    if type(max_frames) is not int or max_frames<1:raise ValueError("Invalid frame limit")
+    missing=object();nref=nactual=compared=bad=ref_reverse=actual_reverse=0
+    ref_first=actual_first=ref_previous=actual_previous=None
+    max_error=total=0.;worst=None
+    for i,(r,a) in enumerate(zip_longest(reference,actual,fillvalue=missing)):
+        if i>=max_frames:raise ValueError("Timestamp alignment limit exceeded")
+        if r is not missing:
+            if not isfinite(r):raise ValueError("Invalid reference timestamp")
+            if ref_first is None:ref_first=r
+            elif r<=ref_previous:ref_reverse+=1
+            ref_previous=r;nref+=1
+        if a is not missing:
+            if not isfinite(a):raise ValueError("Invalid decoded timestamp")
+            if actual_first is None:actual_first=a
+            elif a<=actual_previous:actual_reverse+=1
+            actual_previous=a;nactual+=1
+        if r is missing or a is missing:continue
+        error=abs((a-actual_first)-(r-ref_first) if relative else a-r)*1000
+        compared+=1;total+=error
+        if worst is None or error>max_error:worst=i;max_error=error
+        if error>tolerance_ms:bad+=1
+    if not nref or not nactual:raise ValueError("Both streams must contain timestamps")
+    reasons=[]
+    if nref!=nactual:reasons.append("frame_count_mismatch")
+    if ref_reverse:reasons.append("reference_nonincreasing")
+    if actual_reverse:reasons.append("decoded_nonincreasing")
+    if bad:reasons.append("timestamp_mismatch")
+    return {"reference_frames":nref,"decoded_frames":nactual,"compared":compared,
+            "relative":relative,"start_offset_ms":(actual_first-ref_first)*1000,
+            "bad_frames":bad,"max_error_ms":max_error,"mean_error_ms":total/compared,
+            "worst_frame":worst,"passed":not reasons,"reasons":tuple(reasons)}
+
+def inspect_timestamp_alignment(path,reference,**settings):
+    path=Path(path).resolve(strict=True)
+    with closing(_video_pts(path)) as stamps:
+        return timestamp_alignment_report(reference,stamps,**settings)
