@@ -4,10 +4,12 @@ from .camera import camera_view
 from .effects import crossfade, vignette
 from .composite import grade
 from .pipeline import render_frames
+from .render_budgeted import render_budgeted
 from .encode import encode_mp4
 from .timing import smoothstep
 
-def make_movie(images, destination, width=1280, height=720, fps=30, seconds=3, transition=0.5, memory_bytes=128*1024**2):
+def make_movie(images, destination, width=1280, height=720, fps=30, seconds=3, transition=0.5, memory_bytes=128*1024**2, *, budgeted=False, cpu_limit=2, scratch_buffers=12):
+    """Optional budgeted mode estimates intermediate image buffers, not total RSS."""
     images=tuple(im.convert("RGBA") for im in images)
     if not images or seconds<=0 or not 0<=transition<seconds:
         raise ValueError("Invalid project")
@@ -21,5 +23,9 @@ def make_movie(images, destination, width=1280, height=720, fps=30, seconds=3, t
         if transition and i+1<len(images) and local>seconds-transition:
             frame=crossfade(frame,shot(i+1,0),smoothstep((local-seconds+transition)/transition))
         return grade(vignette(frame)).tobytes()
-    frames=render_frames(render,len(images)*seconds,fps,width,height,memory_bytes,cpu_limit=2)
+    if budgeted:
+        frames=render_budgeted(render,len(images)*seconds,fps,width,height,memory_bytes,
+                               cpu_limit=cpu_limit,scratch_buffers=scratch_buffers)
+    else:
+        frames=render_frames(render,len(images)*seconds,fps,width,height,memory_bytes,cpu_limit=cpu_limit)
     return encode_mp4(frames,destination,width,height,fps)
