@@ -20,7 +20,7 @@ class StoryMovieResult:
 def export_story_movie(story,renderers,destination,*,width,height,fps,
                        memory_bytes=128*1024**2,transition_seconds=0.,
                        caption_font=None,caption_font_size=24,caption_font_index=0,
-                       dialogue_audio=None,audio_sample_rate=16000,dialogue_resample=False,dialogue_target_rms_dbfs=None,dialogue_fade_ms=0.,dialogue_release_ms=None):
+                       dialogue_audio=None,audio_sample_rate=16000,dialogue_resample=False,dialogue_target_rms_dbfs=None,dialogue_fade_ms=0.,dialogue_release_ms=None,dialogue_cue_fades=None):
     """Map each shot name to callable (local_time,width,height)->Pillow image.
 
     The author supplies scene renderers; no text-to-video model is implied.
@@ -81,7 +81,7 @@ def export_story_movie(story,renderers,destination,*,width,height,fps,
             raise ValueError("Voice source equals movie destination")
         with TemporaryDirectory(dir=Path(destination).resolve().parent) as d:
             audio=Path(d)/"dialogue.wav";video=Path(d)/"video.mp4"
-            write_dialogue_track(story,dialogue_audio,audio,sample_rate=audio_sample_rate,resample=dialogue_resample,target_rms_dbfs=dialogue_target_rms_dbfs,voice_fade_ms=dialogue_fade_ms,voice_release_ms=dialogue_release_ms)
+            write_dialogue_track(story,dialogue_audio,audio,sample_rate=audio_sample_rate,resample=dialogue_resample,target_rms_dbfs=dialogue_target_rms_dbfs,voice_fade_ms=dialogue_fade_ms,voice_release_ms=dialogue_release_ms,cue_fades=dialogue_cue_fades)
             n=encode_mp4(frames,video,width,height,fps)
             mux_audio(video,audio,destination)
     return StoryMovieResult(n,tuple(counts.items()))
