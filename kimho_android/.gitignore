@@ -1,0 +1,14 @@
+.gradle/
+.idea/
+**/build/
+local.properties
+*.apk
+*.jks
+*.keystore
+*.pem
+*.key
+*.crt
+*.gguf
+__pycache__/
+*.pyc
+private/
