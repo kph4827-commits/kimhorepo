@@ -17,31 +17,41 @@ def _index(report):
             if key in results:raise ValueError("Duplicate scene/profile measurement")
             identity=tuple(_number(v,positive=True) for v in (scene["width"],scene["height"],scene["fps"],m["frames"],m["repetitions"]))+(m["input_sha256"],)
             if not isinstance(identity[-1],str) or not identity[-1]:raise ValueError("Missing input digest")
-            results[key]=(identity,_number(m["median_seconds"],positive=True),_number(m["median_output_bytes"],positive=True),_number(m["rgb_quality"]["median_mse"]))
+            mad=m.get("median_absolute_deviation_seconds")
+            results[key]=(identity,_number(m["median_seconds"],positive=True),_number(m["median_output_bytes"],positive=True),_number(m["rgb_quality"]["median_mse"]),None if mad is None else _number(mad))
     if not results:raise ValueError("Empty benchmark")
     return results
 
-def compare_benchmark_reports(baseline,current,*,max_time_increase=.20,max_size_increase=.10,max_mse_increase=1.,time_noise_seconds=0.):
+def compare_benchmark_reports(baseline,current,*,max_time_increase=.20,max_size_increase=.10,max_mse_increase=1.,time_noise_seconds=0.,max_relative_mad=None):
     """Reject changes to host metadata, per-scene geometry, frame hash or trials.
 
     Time and size thresholds are fractional increases; MSE threshold is absolute
     RGB squared-error delta. Matching metadata is necessary, not a guarantee of
     identical CPU load or hardware. Each scene/profile pair is gated separately.
     Optional absolute time noise floor ignores tiny time increases; other gates remain active.
+    Optional maximum relative MAD makes timing inconclusive for missing or noisy
+    measurements; size and MSE gates remain decisive. Historical medians lack
+    a pooled MAD and are intentionally inconclusive under this policy.
     """
     for v in (max_time_increase,max_size_increase,max_mse_increase,time_noise_seconds):_number(v)
+    if max_relative_mad is not None:_number(max_relative_mad)
     if not baseline.get("environment") or baseline["environment"]!=current.get("environment"):
         raise ValueError("Benchmark environment mismatch")
     a,b=_index(baseline),_index(current)
     if a.keys()!=b.keys():raise ValueError("Scene/profile set mismatch")
     rows=[]
     for key in sorted(a):
-        ai,t0,s0,q0=a[key];bi,t1,s1,q1=b[key]
+        ai,t0,s0,q0,m0=a[key];bi,t1,s1,q1,m1=b[key]
         if ai!=bi:raise ValueError("Input identity mismatch: "+key[0])
         dt=t1/t0-1;ds=s1/s0-1;dq=q1-q0
         reasons=tuple(name for name,delta,limit in (("time",dt,max_time_increase),("size",ds,max_size_increase),("mse",dq,max_mse_increase)) if delta>limit+1e-12 and (name!="time" or t1-t0>time_noise_seconds+1e-12))
-        rows.append({"scene":key[0],"profile":{"crf":key[1],"preset":key[2]},"time_change":dt,"time_change_seconds":t1-t0,"size_change":ds,"mse_change":dq,"regressions":reasons,"passed":not reasons})
-    return {"passed":all(row["passed"] for row in rows),"comparisons":rows}
+        timing_unverified=max_relative_mad is not None and (m0 is None or m1 is None or m0/t0>max_relative_mad or m1/t1>max_relative_mad)
+        # Do not assert a time regression from an explicitly noisy comparison.
+        # Independent size/quality regressions remain decisive.
+        if timing_unverified:reasons=tuple(r for r in reasons if r!="time")
+        status="regression" if reasons else "inconclusive" if timing_unverified else "pass"
+        rows.append({"baseline_relative_mad":None if m0 is None else m0/t0,"current_relative_mad":None if m1 is None else m1/t1,"status":status,"timing_inconclusive":timing_unverified,"scene":key[0],"profile":{"crf":key[1],"preset":key[2]},"time_change":dt,"time_change_seconds":t1-t0,"size_change":ds,"mse_change":dq,"regressions":reasons,"passed":status=="pass"})
+    return {"passed":all(row["passed"] for row in rows),"comparisons":rows,"inconclusive":any(row["status"]=="inconclusive" for row in rows)}
 
 def historical_benchmark_baseline(reports):
     """Median of compatible historical run medians, with explicit sample count.
