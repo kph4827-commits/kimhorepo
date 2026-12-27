@@ -18,7 +18,11 @@ def encode_mp4(frames, destination, width, height, fps=30):
                 "-pixel_format","rgba","-video_size",f"{width}x{height}",
                 "-framerate",str(fps),"-i","pipe:0","-an","-c:v","libx264",
                 "-pix_fmt","yuv420p","-movflags","+faststart",tmp]
-        with subprocess.Popen(args, stdin=subprocess.PIPE) as process:
+        # Explicit handles also work when launched by a Windows GUI executable.
+        with tempfile.TemporaryFile() as errors, subprocess.Popen(
+            args, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=errors,
+            creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0)
+        ) as process:
             try:
                 count = 0
                 for frame in frames:
@@ -28,7 +32,9 @@ def encode_mp4(frames, destination, width, height, fps=30):
                     count += 1
                 process.stdin.close()
                 if process.wait() != 0 or not count:
-                    raise RuntimeError("Encoding failed or empty video")
+                    errors.seek(0)
+                    detail=errors.read(8192).decode("utf-8",errors="replace").strip()
+                    raise RuntimeError(f"Encoding failed or empty video: {detail}")
             except BaseException:
                 if process.poll() is None:
                     process.kill()

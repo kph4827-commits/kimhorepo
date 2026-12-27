@@ -197,20 +197,52 @@ class Desktop:
         self.bridge.stop();self.runtime.stop();self.render.close();self.ui.destroy()
 
 def self_test():
-    from video_engine.duel_movie import make_duel
+    import traceback
+    from kimho_android.bridge.server import render_duel
+    print("Starting packaged MP4 self-test",flush=True)
     with tempfile.TemporaryDirectory() as d:
         path=setup_ffmpeg(Path(d))
-        subprocess.run([str(path),"-version"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
-        queue=RenderQueue(Path(d)/"out")
-        job=queue.submit(2)
-        for _ in range(600):
-            if queue.status(job["id"])["state"] in ("done","failed"):break
-            time.sleep(.25)
-        queue.close()
-        result=queue.status(job["id"])
-        if result["state"]!="done":raise RuntimeError(str(result))
-        if queue.video(job["id"])[4:8]!=b"ftyp":raise RuntimeError("Invalid video")
+        print("Checking bundled FFmpeg",flush=True)
+        subprocess.run([str(path),"-version"],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,check=True,timeout=15,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+        def checked_render(target,seconds):
+            try:
+                return render_duel(target,seconds)
+            except Exception:
+                traceback.print_exc()
+                raise
+        print("Rendering 2-second MP4",flush=True)
+        queue=RenderQueue(Path(d)/"out",render=checked_render)
+        try:
+            job=queue.submit(2)
+            for _ in range(600):
+                result=queue.status(job["id"])
+                if result["state"] in ("done","failed"):break
+                time.sleep(.25)
+            result=queue.status(job["id"])
+            print("Render result:",result,flush=True)
+            if result["state"]!="done":raise RuntimeError(str(result))
+            if queue.video(job["id"])[4:8]!=b"ftyp":raise RuntimeError("Invalid video")
+        finally:
+            queue.close()
+    print("Packaged MP4 self-test passed",flush=True)
+
+def self_test_main():
+    # PyInstaller --windowed programs have no console streams. Capture diagnostics
+    # and handle failures without an interactive error dialog in unattended CI.
+    import traceback
+    log_path=Path(os.environ.get("KIMHO_SELF_TEST_LOG",str(Path.cwd()/"kimho-self-test.log")))
+    with log_path.open("w",encoding="utf-8",buffering=1) as log, open(os.devnull,"r") as empty:
+        old_streams=sys.stdin,sys.stdout,sys.stderr
+        sys.stdin,sys.stdout,sys.stderr=empty,log,log
+        try:
+            self_test()
+            return 0
+        except Exception:
+            traceback.print_exc(file=log)
+            return 1
+        finally:
+            sys.stdin,sys.stdout,sys.stderr=old_streams
 
 if __name__=="__main__":
-    if "--self-test" in sys.argv:self_test()
+    if "--self-test" in sys.argv:sys.exit(self_test_main())
     else:Desktop(tk.Tk()).ui.mainloop()
