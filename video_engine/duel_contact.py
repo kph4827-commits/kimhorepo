@@ -16,28 +16,40 @@ class Contact:
     def kind(self):
         return "heavy" if self.strength>=.65 else "glancing"
 
-def duel_layout(t,width,height):
+# Original scripted patterns share a two-second cycle. The contact detector
+# and renderer both consume the same beat sequence.
+_PATTERNS={
+ "classic":(Beat(0,25,0,1),Beat(.4,20,0,1),Beat(.65,60,0,0),Beat(1.3,25,0,1),Beat(2,25,0,1)),
+ "quick":(Beat(0,25,0,1),Beat(.22,20,0,1),Beat(.48,62,0,0),Beat(.85,25,0,1),
+          Beat(1.05,20,0,1),Beat(1.35,61,0,0),Beat(1.72,25,0,1),Beat(2,25,0,1)),
+ "charged":(Beat(0,25,0,1),Beat(.72,18,0,1),Beat(1.03,66,0,0),Beat(1.55,25,0,1),Beat(2,25,0,1))
+}
+def duel_styles():
+    return tuple(_PATTERNS)
+
+def duel_layout(t,width,height,*,style="classic"):
     if not isfinite(t) or min(width,height)<=0:raise ValueError("Invalid duel layout")
     s=min(width/640,height/360)
     phase=t%2
-    beat=sample_beats([Beat(0,25,0,1),Beat(.4,20,0,1),Beat(.65,60,0,0),Beat(1.3,25,0,1),Beat(2,25,0,1)],phase)
+    if style not in _PATTERNS:raise ValueError("Unknown duel style")
+    beat=sample_beats(_PATTERNS[style],phase)
     gap=(125-(beat.reach-25)*2.2)*s
     return phase,s,gap,beat.reach
 
-def contact_at(t,width,height,ik=False):
-    phase,s,gap,reach=duel_layout(t,width,height)
+def contact_at(t,width,height,ik=False,*,style="classic"):
+    phase,s,gap,reach=duel_layout(t,width,height,style=style)
     a=fighter_fist_center(width/2-gap,height*.83,phase,s,1,reach,ik)
     b=fighter_fist_center(width/2+gap,height*.83,phase+.6,s,-1,reach,ik)
     if hypot(a[0]-b[0],a[1]-b[1])>14*s:return None
     return Contact(phase,(a[0]+b[0])/2,(a[1]+b[1])/2)
 
 @lru_cache(maxsize=32)
-def first_contact(width,height,ik=False,samples_per_second=120):
+def first_contact(width,height,ik=False,samples_per_second=120,*,style="classic"):
     """Sample one scripted two-second cycle, returning first overlap candidate."""
     if type(samples_per_second) is not int or not 1<=samples_per_second<=1000:
         raise ValueError("Invalid sample rate")
     for i in range(2*samples_per_second):
-        result=contact_at(i/samples_per_second,width,height,ik)
+        result=contact_at(i/samples_per_second,width,height,ik,style=style)
         if result is not None:return result
     return None
 
@@ -59,8 +71,8 @@ def swept_circle_contact(a0,b0,a1,b1,radius_sum):
     f=(-b-sqrt(disc))/(2*a)
     return f if 0<=f<=1 else None
 
-def fist_pair_at(t,width,height,ik=False):
-    phase,s,gap,reach=duel_layout(t,width,height)
+def fist_pair_at(t,width,height,ik=False,*,style="classic"):
+    phase,s,gap,reach=duel_layout(t,width,height,style=style)
     a=fighter_fist_center(width/2-gap,height*.83,phase,s,1,reach,ik)
     b=fighter_fist_center(width/2+gap,height*.83,phase+.6,s,-1,reach,ik)
     return a,b,14*s
@@ -102,19 +114,19 @@ def contact_entries(samples,radius):
     return tuple(result)
 
 @lru_cache(maxsize=32)
-def duel_contacts(width,height,ik=False,samples_per_second=120):
+def duel_contacts(width,height,ik=False,samples_per_second=120,*,style="classic"):
     """All overlap entries within a single scripted cycle."""
     if type(samples_per_second) is not int or not 1<=samples_per_second<=1000:
         raise ValueError("Invalid sample rate")
-    _,_,radius=fist_pair_at(0,width,height,ik)
+    _,_,radius=fist_pair_at(0,width,height,ik,style=style)
     def samples():
         for i in range(2*samples_per_second):
             t=i/samples_per_second
-            a,b,_=fist_pair_at(t,width,height,ik)
+            a,b,_=fist_pair_at(t,width,height,ik,style=style)
             yield t,a,b
     return contact_entries(samples(),radius)
 
 @lru_cache(maxsize=32)
-def first_swept_contact(width,height,ik=False,samples_per_second=120):
-    events=duel_contacts(width,height,ik,samples_per_second)
+def first_swept_contact(width,height,ik=False,samples_per_second=120,*,style="classic"):
+    events=duel_contacts(width,height,ik,samples_per_second,style=style)
     return events[0] if events else None

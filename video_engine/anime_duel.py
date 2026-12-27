@@ -11,10 +11,11 @@ from .action import impact
 from .composite import supersampled
 from .camera import camera_view
 
-def duel_frame(t,width=640,height=360, *, ik=False, contact_vfx=False):
+def duel_frame(t,width=640,height=360, *, ik=False, contact_vfx=False,style="classic"):
+    if style!="classic" and not contact_vfx:raise ValueError("Nonclassic styles require contact VFX")
     def draw(w,h):
         im=night_background(w,h,t)
-        phase,s,gap,reach=duel_layout(t,w,h)
+        phase,s,gap,reach=duel_layout(t,w,h,style=style)
         d=ImageDraw.Draw(im)
         for x in (w/2-gap,w/2+gap):
             d.ellipse((x-32*s,h*.83-4*s,x+32*s,h*.83+7*s),fill=(12,18,30,255))
@@ -22,7 +23,7 @@ def duel_frame(t,width=640,height=360, *, ik=False, contact_vfx=False):
         im=pose_fighter(im,w/2+gap,h*.83,phase+.6,s,-1,reach,(210,75,55),ik=ik)
         strength=impact_envelope(phase,.65)
         if contact_vfx:
-            contacts=duel_contacts(w,h,ik)
+            contacts=duel_contacts(w,h,ik,style=style)
             strength=contact_camera_motion(phase,contacts,scale=s)[0]
             for event in contacts:
                 if event.phase<=phase<=event.phase+.35:
@@ -33,7 +34,7 @@ def duel_frame(t,width=640,height=360, *, ik=False, contact_vfx=False):
     frame=supersampled(draw,width,height,2)
     phase=t%2
     if contact_vfx:
-        pulse,dx,dy=contact_camera_motion(phase,duel_contacts(width*2,height*2,ik),
+        pulse,dx,dy=contact_camera_motion(phase,duel_contacts(width*2,height*2,ik,style=style),
                                           scale=min(width/640,height/360))
     else:
         pulse=impact_envelope(phase,.65)

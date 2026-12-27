@@ -11,18 +11,19 @@ from .audio import mux_audio
 from .impact_vfx import impact_overlay,duel_impact_events
 from .duel_contact import duel_contacts
 
-def make_duel(destination,seconds=4,preset="preview",blur_samples=1, *, extra_impacts=False, impact_seed=0, ik=False,contact_vfx=False):
+def make_duel(destination,seconds=4,preset="preview",blur_samples=1, *, extra_impacts=False, impact_seed=0, ik=False,contact_vfx=False,style="classic"):
     if not 0<seconds<=60 or not 1<=blur_samples<=8:raise ValueError("Invalid settings")
     if extra_impacts and contact_vfx:raise ValueError("Choose one impact mode")
+    if style!="classic" and not contact_vfx:raise ValueError("Nonclassic styles require contact VFX")
     p=profile(preset)
     events=duel_impact_events(seconds,p.width,p.height,impact_seed)
     def scene(t):
-        frame=duel_frame(t,p.width,p.height,ik=ik,contact_vfx=contact_vfx)
+        frame=duel_frame(t,p.width,p.height,ik=ik,contact_vfx=contact_vfx,style=style)
         return impact_overlay(frame,t,events) if extra_impacts else frame
     def render(i,t):
         return (scene(t) if blur_samples==1 else motion_blur(scene,t,p.fps,blur_samples)).tobytes()
     if contact_vfx:
-        contacts=duel_contacts(p.width*2,p.height*2,ik)
+        contacts=duel_contacts(p.width*2,p.height*2,ik,style=style)
         timed=[(i*2+event.phase,event.strength) for i in range(int(seconds/2)+1) for event in contacts if i*2+event.phase<seconds]
         hits=[t for t,_ in timed]
         gains=[.25+.75*strength for _,strength in timed]
