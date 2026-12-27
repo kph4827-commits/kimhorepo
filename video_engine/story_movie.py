@@ -13,29 +13,53 @@ class StoryMovieResult:
     shots: tuple[tuple[str,int],...]
 
 def export_story_movie(story,renderers,destination,*,width,height,fps,
-                       memory_bytes=128*1024**2):
+                       memory_bytes=128*1024**2,transition_seconds=0.):
     """Map each shot name to callable (local_time,width,height)->Pillow image.
 
     The author supplies scene renderers; no text-to-video model is implied.
     Short shots may receive zero frames at the requested FPS; counts report it.
+    Optional incoming fade/wipe uses the prior shot's final still, not overlap duration.
     """
     if not isinstance(story,CompiledStory):raise TypeError("Expected CompiledStory")
     if not all(type(v) is int and v>0 and v%2==0 for v in (width,height)):
         raise ValueError("Expected positive even dimensions")
     if not isfinite(fps) or fps<=0:raise ValueError("Invalid FPS")
+    if not isfinite(transition_seconds) or transition_seconds<0:raise ValueError("Invalid transition duration")
     mapping=dict(renderers)
     counts={s.name:0 for s in story.shots}
     if len(counts)!=len(story.shots) or not counts:raise ValueError("Invalid story shots")
     for name in counts:
         if not callable(mapping.get(name)):raise ValueError(f"Missing renderer: {name}")
-    def render(i,t):
-        shot,local=shot_at(story.shots,t)
-        if shot is None:raise ValueError(f"Frame {i} outside story")
+    previous={s.name:story.shots[i-1] for i,s in enumerate(story.shots) if i>0}
+    last_stills={}
+    def draw(shot,local):
         im=mapping[shot.name](local,width,height)
         if not isinstance(im,Image.Image) or im.size!=(width,height):
             raise ValueError(f"Invalid frame for {shot.name}")
+        return im.convert("RGBA")
+    def render(i,t):
+        shot,local=shot_at(story.shots,t)
+        if shot is None:raise ValueError(f"Frame {i} outside story")
+        im=draw(shot,local)
+        duration=min(transition_seconds,shot.seconds)
+        prev=previous.get(shot.name)
+        if duration>0 and prev is not None and shot.transition in ("fade","wipe") and local<duration:
+            # Only keep the preceding still for the active transition.
+            if prev.name not in last_stills:
+                from math import nextafter
+                last_stills.clear()
+                last_stills[prev.name]=draw(prev,nextafter(prev.seconds,0.))
+            old=last_stills[prev.name]
+            alpha=max(0.,min(1.,local/duration))
+            if shot.transition=="fade":im=Image.blend(old,im,alpha)
+            else:
+                edge=round(width*alpha)
+                composite=old.copy()
+                if edge:composite.paste(im.crop((0,0,edge,height)),(0,0))
+                im=composite
+        else:last_stills.clear()
         counts[shot.name]+=1
-        return im.convert("RGBA").tobytes()
+        return im.tobytes()
     frames=render_frames(render,story.duration,fps,width,height,memory_bytes,cpu_limit=1)
     n=encode_mp4(frames,destination,width,height,fps)
     return StoryMovieResult(n,tuple(counts.items()))
