@@ -9,6 +9,7 @@ import numpy as np
 from PIL import Image
 from .temporal_quality import TemporalAccumulator
 from .structural_quality import block_luma_ssim
+from .frame_timing import inspect_frame_timing
 
 def _metadata(path,max_pixels):
     path=Path(path).resolve(strict=True)
@@ -37,12 +38,16 @@ def _decode_rgb(path,w,h):
             if proc.poll() is None:proc.kill()
             raise
 
-def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2160):
+def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2160,expected_fps=None,tolerance_ms=1.):
     path,w,h,codec=_metadata(path,max_pixels)
     acc=TemporalAccumulator(static_threshold=static_threshold,cut_threshold=cut_threshold)
     with closing(_decode_rgb(path,w,h)) as frames:
         for frame in frames:acc.add(frame)
-    return {"width":w,"height":h,"codec":codec,"quality":acc.report()}
+    result={"width":w,"height":h,"codec":codec,"quality":acc.report()}
+    if expected_fps is not None:
+        result["timing"]=inspect_frame_timing(path,expected_fps=expected_fps,tolerance_ms=tolerance_ms,
+                                               expected_frames=result["quality"]["frames"])
+    return result
 
 def compare_mp4(path,reference_frames,*,max_pixels=3840*2160,structural=False,block=8):
     """Compare decoded RGB to exact, ordered reference images. One frame at a time.
