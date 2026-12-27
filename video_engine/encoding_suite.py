@@ -15,6 +15,9 @@ class BenchmarkScene:
 class SceneBenchmark:
     name: str
     measurements: tuple
+    width: int | None = None
+    height: int | None = None
+    fps: float | None = None
 
 @dataclass(frozen=True)
 class ProfileSummary:
@@ -40,7 +43,7 @@ def benchmark_scene_suite(scenes,profiles,*,repetitions=3,max_frames=300):
     for scene in scenes:
         measurements=benchmark_repeated(scene.frame_factory,profiles,width=scene.width,height=scene.height,
              fps=scene.fps,repetitions=repetitions,max_frames=max_frames,measure_quality=True)
-        rows.append(SceneBenchmark(scene.name,measurements))
+        rows.append(SceneBenchmark(scene.name,measurements,scene.width,scene.height,scene.fps))
     summary=[]
     for i,p in enumerate(profiles):
         n=0;seconds=size=square=0.;pixels=0
