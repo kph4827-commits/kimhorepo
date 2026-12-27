@@ -20,6 +20,15 @@ class RenderCancelled(RuntimeError):
     """Cooperative cancellation; previous output and saved frames are retained."""
 
 @dataclass(frozen=True)
+class RenderProgress:
+    stage: str
+    reused: int
+    rendered: int
+    total: int
+    @property
+    def prepared(self):return self.reused+self.rendered
+
+@dataclass(frozen=True)
 class CheckpointMovieResult:
     frames: int
     reused: int
@@ -29,7 +38,7 @@ class CheckpointMovieResult:
 
 def make_checkpointed_movie(renderer,destination,cache_path,*,input_fingerprint,
                             renderer_version,width,height,fps,duration,max_raw_bytes,exclusive=False,lease_owner=None,lease_ttl=120.,
-                            disk_reserve_bytes=None,output_estimate_bytes=None,disk_check_interval=None,max_output_bytes=None,output_poll_seconds=None,cancel_requested=None):
+                            disk_reserve_bytes=None,output_estimate_bytes=None,disk_check_interval=None,max_output_bytes=None,output_poll_seconds=None,cancel_requested=None,progress=None):
     """Resume immutable raw RGBA frames; encode output atomically after rendering.
 
     input_fingerprint and renderer_version must change for changed assets/code.
@@ -39,6 +48,8 @@ def make_checkpointed_movie(renderer,destination,cache_path,*,input_fingerprint,
     Periodic disk checks are conservative estimates. max_output_bytes limits
     publication and checks staged files between frames. FFmpeg buffering and
     final flush can exceed the monitored size before the next check.
+    Optional progress callback emits prepared-frame counts and ready_to_publish.
+    This is not encoder completion; callback exceptions abort before publishing.
     Cancellation is cooperative between frames and before publication; a
     running renderer or encoder flush is not forcibly interrupted.
     """
@@ -62,6 +73,7 @@ def make_checkpointed_movie(renderer,destination,cache_path,*,input_fingerprint,
         raise ValueError("Invalid output size limit")
     if output_poll_seconds is not None and (max_output_bytes is None or not math.isfinite(output_poll_seconds) or not .01<=output_poll_seconds<=60):
         raise ValueError("Output polling requires output limit and interval 0.01–60 seconds")
+    if progress is not None and not callable(progress):raise TypeError("Expected progress callback")
     if cancel_requested is not None and not callable(cancel_requested):raise TypeError("Expected cancellation callback")
     def check_cancel():
         if cancel_requested is not None and cancel_requested():raise RenderCancelled("Render cancelled; checkpoint retained")
@@ -81,6 +93,8 @@ def make_checkpointed_movie(renderer,destination,cache_path,*,input_fingerprint,
     lease=lease_store.acquire(key,lease_owner or uuid4().hex,lease_ttl) if lease_store else None
 
     heartbeat=None
+    def emit(stage):
+        if progress is not None:progress(RenderProgress(stage,reused,rendered,frame_count))
     def check_space():
         saved=cache_stats(cache_path).raw_payload_bytes
         require_render_disk(cache_path,destination,missing_frame_bytes=max(0,raw_bytes-saved),
@@ -116,13 +130,15 @@ def make_checkpointed_movie(renderer,destination,cache_path,*,input_fingerprint,
                 if heartbeat:heartbeat.check()
                 checkpoint.put(i,data,lease=lease)
                 rendered+=1
-                check_cancel()
             else:
                 reused+=1
+            emit("frame_prepared")
+            check_cancel()
             yield data
 
     try:
         check_cancel()
+        emit("started")
         if disk_reserve_bytes is not None:check_space()
         if lease_store:
             dest=Path(destination).resolve()
@@ -133,10 +149,11 @@ def make_checkpointed_movie(renderer,destination,cache_path,*,input_fingerprint,
                     if watch is not None:watch.check()
                 heartbeat.check()
                 check_output(staged)
+                emit("ready_to_publish")
                 check_cancel()
                 # An expired/replaced lease cannot publish the staged output.
                 lease_store.fenced_write(lease,lambda db:(check_cancel(),os.replace(staged,dest)))
-        elif max_output_bytes is not None or cancel_requested is not None:
+        elif max_output_bytes is not None or cancel_requested is not None or progress is not None:
             dest=Path(destination).resolve()
             with TemporaryDirectory(dir=dest.parent) as d:
                 staged=Path(d)/"movie.mp4"
@@ -144,6 +161,7 @@ def make_checkpointed_movie(renderer,destination,cache_path,*,input_fingerprint,
                     count=encode_mp4(frames(d,watch),staged,width,height,fps)
                     if watch is not None:watch.check()
                 check_output(staged)
+                emit("ready_to_publish")
                 check_cancel()
                 os.replace(staged,dest)
         else:
