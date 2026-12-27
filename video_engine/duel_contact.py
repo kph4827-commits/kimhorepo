@@ -10,6 +10,11 @@ class Contact:
     phase: float
     x: float
     y: float
+    strength: float = 0.0
+
+    @property
+    def kind(self):
+        return "heavy" if self.strength>=.65 else "glancing"
 
 def duel_layout(t,width,height):
     if not isfinite(t) or min(width,height)<=0:raise ValueError("Invalid duel layout")
@@ -82,7 +87,17 @@ def contact_entries(samples,radius):
                 if f is not None:
                     x=(pa[0]+pb[0]+f*(a[0]-pa[0]+b[0]-pb[0]))/2
                     y=(pa[1]+pb[1]+f*(a[1]-pa[1]+b[1]-pb[1]))/2
-                    result.append(Contact(pt+f*(t-pt),x,y))
+                    # Closing motion along the contact normal, normalized by
+                    # contact radius and time, is scale-invariant. This is a
+                    # stylized effect control, not force or injury prediction.
+                    rx=(pa[0]-pb[0])+f*((a[0]-b[0])-(pa[0]-pb[0]))
+                    ry=(pa[1]-pb[1])+f*((a[1]-b[1])-(pa[1]-pb[1]))
+                    vx=((a[0]-b[0])-(pa[0]-pb[0]))/(t-pt)
+                    vy=((a[1]-b[1])-(pa[1]-pb[1]))/(t-pt)
+                    normal=hypot(rx,ry)
+                    closing=max(0.,-(rx*vx+ry*vy)/normal) if normal else 0.
+                    strength=min(1.,closing/(radius*20.))
+                    result.append(Contact(pt+f*(t-pt),x,y,strength))
         previous=t,a,b,inside
     return tuple(result)
 

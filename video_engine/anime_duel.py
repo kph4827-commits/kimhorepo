@@ -23,7 +23,7 @@ def duel_frame(t,width=640,height=360, *, ik=False, contact_vfx=False):
         if contact_vfx:
             for event in duel_contacts(w,h,ik):
                 if event.phase<=phase<=event.phase+.35:
-                    im=impact(im,event.x,event.y,(phase-event.phase)/.35,80*s)
+                    im=impact(im,event.x,event.y,(phase-event.phase)/.35,(40+65*event.strength)*s)
         elif .55<=phase<=.9:
             im=impact(im,w/2,h*.63,(phase-.55)/.35,80*s)
         return spotlight(im,(w/2,h*.63),100*s,strength=strength*.5)

@@ -23,12 +23,16 @@ def make_duel(destination,seconds=4,preset="preview",blur_samples=1, *, extra_im
         return (scene(t) if blur_samples==1 else motion_blur(scene,t,p.fps,blur_samples)).tobytes()
     if contact_vfx:
         contacts=duel_contacts(p.width*2,p.height*2,ik)
-        hits=[i*2+event.phase for i in range(int(seconds/2)+1) for event in contacts if i*2+event.phase<seconds]
+        timed=[(i*2+event.phase,event.strength) for i in range(int(seconds/2)+1) for event in contacts if i*2+event.phase<seconds]
+        hits=[t for t,_ in timed]
+        gains=[.25+.75*strength for _,strength in timed]
     else:
         hits=[event.time for event in events]
+        gains=None
     with TemporaryDirectory() as d:
         v=Path(d)/"video.mp4";a=Path(d)/"audio.wav"
         n=encode_mp4(render_frames(render,seconds,p.fps,p.width,p.height,128*1024**2,cpu_limit=p.workers),v,p.width,p.height,p.fps)
-        write_impacts(a,hits,seconds)
+        if gains is None:write_impacts(a,hits,seconds)
+        else:write_impacts(a,hits,seconds,gains=gains)
         mux_audio(v,a,destination)
     return n
