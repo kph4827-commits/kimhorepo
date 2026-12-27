@@ -4,15 +4,17 @@ from .camera import camera_view
 from .effects import crossfade, vignette, vignette_tiled
 from .composite import grade
 from .pipeline import render_frames
-from .render_budgeted import render_budgeted
+from .render_budgeted import render_budgeted,auto_tile_rows
 from .encode import encode_mp4
 from .timing import smoothstep
 
-def make_movie(images, destination, width=1280, height=720, fps=30, seconds=3, transition=0.5, memory_bytes=128*1024**2, *, budgeted=False, cpu_limit=2, scratch_buffers=12, tile_rows=None):
+def make_movie(images, destination, width=1280, height=720, fps=30, seconds=3, transition=0.5, memory_bytes=128*1024**2, *, budgeted=False, cpu_limit=2, scratch_buffers=12, tile_rows=None, tile_workspace_bytes=8*1024**2):
     """Optional budgeted mode estimates intermediate image buffers, not total RSS."""
     images=tuple(im.convert("RGBA") for im in images)
     if not images or seconds<=0 or not 0<=transition<seconds:
         raise ValueError("Invalid project")
+    if tile_rows == "auto":
+        tile_rows=auto_tile_rows(width,height,workspace_bytes=tile_workspace_bytes)
     def shot(i,t):
         p=max(0,min(1,t/seconds))
         return camera_view(images[i],width,height,1+0.12*smoothstep(p))

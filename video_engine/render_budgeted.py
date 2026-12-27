@@ -51,3 +51,17 @@ def render_budgeted(renderer, duration, fps, width, height, memory_bytes, **opti
 
     yield from render_ordered(checked, frame_times(duration, fps),
                               workers=plan.workers, max_pending=plan.pending)
+
+
+def auto_tile_rows(width,height,*,workspace_bytes=8*1024**2,max_rows=256):
+    """Choose a stripe height from an estimated vignette-only workspace.
+
+    Uses 32 bytes/pixel for float RGB, float64 gain and temporaries. This is
+    not a bound on Pillow, NumPy allocator, other effects or process RSS.
+    """
+    for v in (width,height,workspace_bytes,max_rows):
+        if type(v) is not int or v<1:raise ValueError("Positive integer options required")
+    row_bytes=width*32
+    if workspace_bytes<row_bytes:
+        raise MemoryError("Tile workspace cannot hold one estimated stripe row")
+    return min(height,max_rows,workspace_bytes//row_bytes)

@@ -54,7 +54,7 @@ def main():
     parser.add_argument("--frames",type=int,default=2)
     parser.add_argument("--fps",type=int,default=2)
     parser.add_argument("--memory-mib",type=int,default=768)
-    parser.add_argument("--tile-rows",type=int)
+    parser.add_argument("--tile-rows",type=lambda x:x if x=="auto" else int(x))
     parser.add_argument("--workers",type=int,default=1)
     args=parser.parse_args()
     print(json.dumps(benchmark(args.width,args.height,args.frames,args.fps,args.memory_mib,args.tile_rows,args.workers),indent=2))
