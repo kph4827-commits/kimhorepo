@@ -42,6 +42,9 @@ class ShotQualityAccumulator:
                 total_ssim=row.pop("sum_ssim");row["mean_block_ssim"]=total_ssim/row["frames"] if row["frames"] else None
                 if not row["frames"]:row["min_block_ssim"]=None
                 elif row["structural_bad_frames"]:row["passed"]=False
+            fraction=row["failed_frames"]/row["frames"] if row["frames"] else None
+            row["failed_fraction"]=fraction
+            row["severity"]="unverified" if fraction is None else "pass" if fraction==0 else "high" if fraction>=.25 else "low"
             rows.append(row)
         assigned=sum(row["frames"] for row in rows);total=assigned+self.unassigned
         fraction=self.unassigned/total if total else None
