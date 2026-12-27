@@ -107,6 +107,10 @@ class RenderQueue:
         with self.lock:
             self.jobs[ident].update(update)
 
+    def snapshot(self):
+        with self.lock:
+            return [dict(j) for j in self.jobs.values()]
+
     def status(self, ident):
         with self.lock:
             if ident not in self.jobs: raise KeyError(ident)
@@ -142,10 +146,11 @@ def relay_chat(body, port):
 
 class Gateway(ThreadingHTTPServer):
     daemon_threads=True
-    def __init__(self,address,auth,queue,model_port,chat=relay_chat):
+    def __init__(self,address,auth,queue,model_port,chat=relay_chat,history=None):
         super().__init__(address,Handler)
         self.auth,self.queue,self.model_port,self.chat=auth,queue,model_port,chat
         self.chat_gate=threading.BoundedSemaphore(1)
+        self.history=history
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -174,6 +179,9 @@ class Handler(BaseHTTPRequestHandler):
             if not self.server.auth.verify(method,self.path,self.headers,body): return self.reply(401,{"error":"device authentication failed"})
             if method=="GET" and self.path=="/v1/status":
                 return self.reply(200,{"service":"Kimho Bridge","version":"0.1.0","device":"paired","renderer":"kimhorepo.duel_movie"})
+            if method=="GET" and self.path=="/v1/history":
+                if self.server.history is None:return self.reply(404,{"error":"shared history inactive"})
+                return self.reply(200,{"messages":self.server.history()})
             if method=="POST" and self.path=="/v1/chat":
                 if not self.server.chat_gate.acquire(False): return self.reply(409,{"error":"model busy"})
                 try: return self.reply(200,self.server.chat(json.loads(body),self.server.model_port))

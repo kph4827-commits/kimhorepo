@@ -1,0 +1,115 @@
+"""Verified first-run Windows CPU model/runtime provisioning. No API key or cloud chat."""
+from __future__ import annotations
+import hashlib, os, shutil, socket, subprocess, time, urllib.request, zipfile
+from pathlib import Path, PurePosixPath
+from urllib.parse import urlsplit
+
+MODEL_URL="https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/resolve/8e42d41f70cb6c571f58c3f31bd9287b372d97cc/Qwen3-0.6B-Q4_K_M.gguf"
+MODEL_SHA="b0638f08417a2d3c8652760462eb5407c6e30173cf9608ad0820757a281eea0e"
+MODEL_SIZE=396704416
+ENGINE_URL="https://github.com/ggml-org/llama.cpp/releases/download/b13638/llama-b13638-bin-win-cpu-x64.zip"
+ENGINE_SHA="a95433848762a7c73f20f34df741c4b537e4b4b64b7807c09fd927f0ff731079"
+ENGINE_SIZE=27764963
+
+def sha(path):
+    h=hashlib.sha256()
+    with open(path,"rb") as f:
+        for b in iter(lambda:f.read(1024*1024),b""):h.update(b)
+    return h.hexdigest()
+
+def valid(path,size,digest):
+    return path.is_file() and path.stat().st_size==size and sha(path)==digest
+
+def allowed(url):
+    u=urlsplit(url);host=(u.hostname or "").lower()
+    return u.scheme=="https" and u.username is None and u.password is None and u.port in (None,443) and (
+        host in ("github.com","huggingface.co","hf.co") or host.endswith((".githubusercontent.com",".huggingface.co",".hf.co")))
+
+class VerifiedRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self,req,fp,code,msg,headers,newurl):
+        if not allowed(newurl):raise ValueError("Blocked unsafe download redirect")
+        return super().redirect_request(req,fp,code,msg,headers,newurl)
+
+def download(url,target,size,digest,progress):
+    if valid(target,size,digest):progress(size,size);return
+    if not allowed(url):raise ValueError("Unapproved source")
+    target.parent.mkdir(parents=True,exist_ok=True)
+    part=target.with_suffix(target.suffix+".part")
+    offset=part.stat().st_size if part.exists() else 0
+    if offset>=size:
+        if valid(part,size,digest):os.replace(part,target);progress(size,size);return
+        part.unlink(missing_ok=True);offset=0
+    if shutil.disk_usage(target.parent).free<size-offset+64*1024*1024:raise OSError("디스크 여유 공간 부족")
+    headers={"User-Agent":"KimhoAI-PC/0.1","Accept-Encoding":"identity"}
+    if offset:headers["Range"]=f"bytes={offset}-"
+    opener=urllib.request.build_opener(VerifiedRedirect())
+    with opener.open(urllib.request.Request(url,headers=headers),timeout=45) as response:
+        if response.status==200:offset=0
+        elif response.status!=206 or response.headers.get("Content-Range")!=f"bytes {offset}-{size-1}/{size}":raise ValueError("Invalid resume response")
+        if response.headers.get("Content-Length") and int(response.headers["Content-Length"])!=size-offset:raise ValueError("Size mismatch")
+        with part.open("ab" if offset else "wb") as out:
+            count=offset
+            progress(count,size)
+            while data:=response.read(256*1024):
+                count+=len(data)
+                if count>size:raise ValueError("Download too large")
+                out.write(data);progress(count,size)
+            out.flush();os.fsync(out.fileno())
+    if part.stat().st_size!=size:raise OSError("Download interrupted; retry to resume")
+    if not valid(part,size,digest):part.unlink(missing_ok=True);raise ValueError("SHA-256 mismatch")
+    os.replace(part,target)
+
+def extract_engine(archive,destination):
+    # Extraction into an empty temporary directory; reject traversal and unbounded expansion.
+    staging=destination.with_name(destination.name+".tmp")
+    shutil.rmtree(staging,ignore_errors=True);staging.mkdir(parents=True)
+    try:
+        with zipfile.ZipFile(archive) as z:
+            if sum(x.file_size for x in z.infolist())>512*1024*1024:raise ValueError("Archive too large")
+            for item in z.infolist():
+                path=PurePosixPath(item.filename.replace("\\","/"))
+                if path.is_absolute() or ".." in path.parts or ":" in str(path):raise ValueError("Invalid ZIP path")
+                if item.is_dir():continue
+                file=staging.joinpath(*path.parts);file.parent.mkdir(parents=True,exist_ok=True)
+                with z.open(item) as source,file.open("wb") as out:shutil.copyfileobj(source,out)
+        if len(list(staging.rglob("llama-server.exe")))!=1:raise ValueError("Server not present")
+        shutil.rmtree(destination,ignore_errors=True);staging.rename(destination)
+    finally:shutil.rmtree(staging,ignore_errors=True)
+    return next(destination.rglob("llama-server.exe"))
+
+class LocalRuntime:
+    def __init__(self,root):
+        self.root=Path(root);self.process=None;self.port=None
+    def prepare(self,progress):
+        if os.name!="nt":raise RuntimeError("This portable runtime targets Windows 64-bit.")
+        self.root.mkdir(parents=True,exist_ok=True)
+        archive=self.root/"llama-b13638.zip";model=self.root/"qwen3-06b-q4km.gguf"
+        download(ENGINE_URL,archive,ENGINE_SIZE,ENGINE_SHA,lambda n,t:progress("AI 실행 엔진",n,t))
+        # Re-extract from verified zip on every start; mutable executable is never blindly trusted.
+        exe=extract_engine(archive,self.root/"llama-b13638")
+        download(MODEL_URL,model,MODEL_SIZE,MODEL_SHA,lambda n,t:progress("AI 모델",n,t))
+        return exe,model
+    def start(self,progress):
+        self.stop();exe,model=self.prepare(progress)
+        with socket.socket() as s:s.bind(("127.0.0.1",0));port=s.getsockname()[1]
+        flags=getattr(subprocess,"CREATE_NO_WINDOW",0)
+        self.process=subprocess.Popen([str(exe),"-m",str(model),"--alias","local","--host","127.0.0.1","--port",str(port),"-c","2048","-t",str(max(2,min(os.cpu_count() or 4,6)))],
+            cwd=str(exe.parent),stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,creationflags=flags)
+        self.port=port
+        try:
+            opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            for _ in range(120):
+                if self.process.poll() is not None:raise RuntimeError("llama-server terminated; check PC CPU/runtime compatibility")
+                try:
+                    with opener.open(f"http://127.0.0.1:{port}/health",timeout=1) as r:
+                        if r.status==200:return port
+                except OSError:pass
+                time.sleep(.5)
+            raise RuntimeError("AI model startup timed out")
+        except Exception:self.stop();raise
+    def stop(self):
+        p=self.process;self.process=None;self.port=None
+        if p is not None and p.poll() is None:
+            p.terminate()
+            try:p.wait(timeout=5)
+            except subprocess.TimeoutExpired:p.kill();p.wait(timeout=5)

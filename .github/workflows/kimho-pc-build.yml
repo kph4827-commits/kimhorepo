@@ -1,0 +1,44 @@
+name: Kimho AI PC Windows
+on:
+  push:
+    branches: ['mobile/kimho-ai-s24-*']
+    paths: ['kimho_pc/**', '.github/workflows/kimho-pc-build.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows-x64:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - name: Checkout SHA-256 repository
+        shell: pwsh
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/$env:GITHUB_REPOSITORY.git"
+          git -c protocol.version=2 fetch --depth=1 --no-tags origin "$env:GITHUB_REF"
+          git checkout --detach FETCH_HEAD
+          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA) { throw "commit mismatch" }
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          architecture: x64
+      - name: Install free dependencies
+        run: python -m pip install -r kimho_pc/requirements.txt
+      - name: Run pairing and shared conversation tests
+        run: python -m unittest discover -s kimho_pc/tests -v
+      - name: Windows executable build
+        shell: pwsh
+        run: |
+          python -m PyInstaller --noconfirm --clean --onefile --windowed --name Kimho_AI_PC --paths . --collect-submodules video_engine --collect-all imageio_ffmpeg kimho_pc/desktop.py
+      - name: Verify packaged MP4 renderer
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "$PWD/dist/Kimho_AI_PC.exe" -ArgumentList "--self-test" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "packaged self-test failed: $($p.ExitCode)" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kimho-ai-pc-windows
+          path: dist/Kimho_AI_PC.exe
+          if-no-files-found: error
+          retention-days: 7

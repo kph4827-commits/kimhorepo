@@ -1,0 +1,216 @@
+"""Kimho AI Windows companion. Start offline inference and pair one S24."""
+from __future__ import annotations
+import os, sys, queue, threading, time, socket, shutil, tempfile, subprocess
+from pathlib import Path
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from kimho_pc.runtime import LocalRuntime
+from kimho_pc.shared import SharedChat, PairingBridge, private_ipv4
+from kimho_android.bridge.server import RenderQueue
+import tkinter as tk
+from tkinter import ttk, messagebox, filedialog
+
+VERSION="0.1.0"
+ROOT=Path(os.environ.get("LOCALAPPDATA",str(Path.home())))/"KimhoAI"
+BG="#f4f8f7";INK="#153b40";ACCENT="#006c65"
+def setup_ffmpeg(root):
+    import imageio_ffmpeg
+    source=Path(imageio_ffmpeg.get_ffmpeg_exe())
+    target=root/"tools"/"ffmpeg.exe";target.parent.mkdir(parents=True,exist_ok=True)
+    if not target.exists() or target.stat().st_size!=source.stat().st_size:shutil.copyfile(source,target)
+    os.environ["PATH"]=str(target.parent)+os.pathsep+os.environ.get("PATH","")
+    return target
+
+def local_ips():
+    candidates=[]
+    try:candidates.extend(x[4][0] for x in socket.getaddrinfo(socket.gethostname(),None,socket.AF_INET))
+    except OSError:pass
+    # UDP connect selects the usual LAN route without sending application data.
+    try:
+        with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as s:
+            s.connect(("192.168.0.1",9));candidates.insert(0,s.getsockname()[0])
+    except OSError:pass
+    result=[]
+    for value in candidates:
+        try:
+            if not private_ipv4(value).is_loopback and value not in result:result.append(value)
+        except ValueError:pass
+    return result
+
+class Desktop:
+    def __init__(self,ui):
+        self.ui=ui;ROOT.mkdir(parents=True,exist_ok=True);self.runtime=LocalRuntime(ROOT/"models")
+        self.shared=SharedChat();self.bridge=PairingBridge();self.events=queue.Queue();self.render=RenderQueue(ROOT/"renders")
+        self.starting=False;self.sending=False;self.pairing=False;self.last_history=None;self.last_jobs=None
+        self.status=tk.StringVar(value="AI 준비 필요 · 최초 1회 무료 모델 다운로드")
+        self.link=tk.StringVar(value="연결 전");self.url=tk.StringVar();self.pin=tk.StringVar();self.pair_key=tk.StringVar()
+        ips=local_ips();self.host=tk.StringVar(value=ips[0] if ips else "")
+        ui.title("Kimho AI PC "+VERSION);ui.geometry("880x680");ui.minsize(700,560);ui.configure(bg=BG)
+        style=ttk.Style(ui);style.theme_use("clam");style.configure(".",font=("맑은 고딕",10),background=BG,foreground=INK)
+        style.configure("TButton",padding=8);style.configure("Primary.TButton",background=ACCENT,foreground="white");style.map("Primary.TButton",background=[("active","#145c57")])
+        head=ttk.Frame(ui,padding=(22,17));head.pack(fill="x")
+        ttk.Label(head,text="Kimho AI PC",font=("맑은 고딕",22,"bold")).pack(anchor="w")
+        ttk.Label(head,textvariable=self.status,wraplength=810).pack(anchor="w",pady=(4,4))
+        self.start_button=ttk.Button(head,text="PC AI 시작 / 모델 준비",style="Primary.TButton",command=self.start_ai);self.start_button.pack(side="left")
+        self.bar=ttk.Progressbar(head,maximum=100,length=400);self.bar.pack(side="left",fill="x",expand=True,padx=12)
+        tabs=ttk.Notebook(ui);tabs.pack(fill="both",expand=True,padx=22,pady=(0,18))
+        chat=ttk.Frame(tabs,padding=14);pair=ttk.Frame(tabs,padding=14);video=ttk.Frame(tabs,padding=14)
+        tabs.add(chat,text="AI 대화");tabs.add(pair,text="S24 연결");tabs.add(video,text="영상 제작")
+        ttk.Label(chat,text="PC 및 등록된 휴대폰의 PC 모드 대화 · 현재 세션",font=("맑은 고딕",11,"bold")).pack(anchor="w",pady=(0,7))
+        self.transcript=tk.Text(chat,wrap="word",state="disabled",background="white",foreground=INK,relief="flat",padx=16,pady=12,font=("맑은 고딕",11));self.transcript.pack(fill="both",expand=True)
+        self.transcript.tag_config("user",foreground=ACCENT,font=("맑은 고딕",11,"bold"))
+        self.draft=tk.Text(chat,height=3,wrap="word",background="white",foreground=INK,relief="solid",borderwidth=1,font=("맑은 고딕",11),padx=8,pady=6);self.draft.pack(fill="x",pady=8)
+        buttons=ttk.Frame(chat);buttons.pack(fill="x")
+        self.send_button=ttk.Button(buttons,text="전송",style="Primary.TButton",command=self.send);self.send_button.pack(side="right")
+        ttk.Button(buttons,text="공유 대화 지우기",command=self.clear).pack(side="left")
+        self.draft.bind("<Control-Return>",lambda _:self.send())
+        ttk.Label(pair,text="갤럭시 S24와 같은 Wi-Fi에서 연결",font=("맑은 고딕",15,"bold")).pack(anchor="w",pady=(0,8))
+        ttk.Label(pair,text="1. 휴대폰 Kimho AI Local → 설정 → 기기 공개키 복사.\n2. 신뢰하는 방법으로 공개키를 PC에 옮겨 붙여넣으세요.\n3. 연결 시작 후 주소와 인증서 지문을 휴대폰 설정에 입력하고 PC AI를 선택하세요.",wraplength=750,justify="left").pack(anchor="w",pady=8)
+        ttk.Label(pair,text="PC LAN IPv4").pack(anchor="w")
+        ttk.Combobox(pair,textvariable=self.host,values=ips).pack(fill="x",pady=(2,12))
+        ttk.Label(pair,text="S24 기기 공개키").pack(anchor="w")
+        ttk.Entry(pair,textvariable=self.pair_key).pack(fill="x",pady=(2,8))
+        row=ttk.Frame(pair);row.pack(fill="x")
+        self.pair_button=ttk.Button(row,text="연결 시작",style="Primary.TButton",command=self.start_pair);self.pair_button.pack(side="left")
+        ttk.Button(row,text="연결 종료",command=self.stop_pair).pack(side="left",padx=6)
+        ttk.Label(pair,textvariable=self.link,wraplength=760).pack(anchor="w",pady=12)
+        for title,var in [("PC HTTPS 주소",self.url),("인증서 SHA-256 지문",self.pin)]:
+            ttk.Label(pair,text=title).pack(anchor="w");r=ttk.Frame(pair);r.pack(fill="x",pady=(2,8))
+            ttk.Entry(r,textvariable=var,state="readonly").pack(side="left",fill="x",expand=True)
+            ttk.Button(r,text="복사",command=lambda v=var:self.copy(v.get())).pack(side="right",padx=(6,0))
+        ttk.Label(pair,text="PC 모드는 등록된 공개키로 서명한 요청만 승인합니다. Windows 방화벽에서 개인 네트워크만 허용하세요. 기존 휴대폰 로컬 대화 기록은 자동 병합하지 않습니다.",wraplength=730).pack(anchor="w",pady=6)
+        ttk.Label(video,text="kimhorepo 격투 영상 엔진",font=("맑은 고딕",15,"bold")).pack(anchor="w")
+        ttk.Label(video,text="PC와 휴대폰에서 요청한 미리보기 영상 작업을 관리합니다.").pack(anchor="w",pady=8)
+        r=ttk.Frame(video);r.pack(fill="x")
+        for sec in (2,4,8):ttk.Button(r,text=f"{sec}초 생성",command=lambda n=sec:self.new_video(n)).pack(side="left",padx=(0,6))
+        self.tree=ttk.Treeview(video,columns=("id","seconds","state"),show="headings",height=8,selectmode="browse")
+        for key,title,width in [("id","작업 ID",300),("seconds","초",60),("state","상태",150)]:self.tree.heading(key,text=title);self.tree.column(key,width=width)
+        self.tree.pack(fill="both",expand=True,pady=12)
+        row=ttk.Frame(video);row.pack(fill="x")
+        ttk.Button(row,text="영상 재생",command=self.open_video).pack(side="left")
+        ttk.Button(row,text="MP4 다른 이름으로 저장",command=self.save_video).pack(side="left",padx=8)
+        try:setup_ffmpeg(ROOT)
+        except Exception as e:messagebox.showwarning("영상 엔진",f"FFmpeg 준비 실패. 영상 기능이 제한됩니다.\n{e}")
+        self.ui.protocol("WM_DELETE_WINDOW",self.close);self.poll()
+    def copy(self,value):
+        if value:self.ui.clipboard_clear();self.ui.clipboard_append(value);self.ui.update()
+    def run(self,fn,callback):
+        def work():
+            try:self.events.put((callback,fn(),None))
+            except Exception as e:self.events.put((callback,None,str(e)))
+        threading.Thread(target=work,daemon=True).start()
+    def start_ai(self):
+        if self.starting or self.runtime.port:return
+        if not messagebox.askokcancel("PC AI 준비","처음 시작할 때 공식 무료 엔진 및 모델 약 425MB를 내려받습니다. 이후 로컬에서 작동합니다. 계속할까요?"):return
+        self.starting=True;self.start_button.configure(state="disabled")
+        last=[0.0]
+        def progress(name,n,total):
+            now=time.monotonic()
+            if now-last[0]<.15 and n!=total:return
+            last[0]=now;self.events.put(("progress",name,n,total))
+        def done(port,err):
+            self.starting=False
+            if err:self.status.set("AI 준비 실패: "+err);self.start_button.configure(state="normal")
+            else:self.status.set("PC AI 준비 완료 · 오프라인 대화 가능");self.start_button.configure(text="PC AI 실행 중",state="disabled");self.bar["value"]=100
+        self.run(lambda:self.runtime.start(progress),done)
+    def send(self):
+        if not self.runtime.port:messagebox.showinfo("안내","먼저 PC AI를 시작하세요.");return
+        if self.sending:return
+        prompt=self.draft.get("1.0","end").strip()
+        if not prompt:return
+        if len(prompt)>1000:messagebox.showinfo("안내","질문은 1000자까지 입력하세요.");return
+        self.sending=True;self.send_button.configure(state="disabled");self.status.set("AI 응답 생성 중")
+        def done(result,err):
+            self.sending=False;self.send_button.configure(state="normal")
+            if err:self.status.set("응답 오류: "+err)
+            else:
+                if self.draft.get("1.0","end").strip()==prompt:self.draft.delete("1.0","end")
+                self.status.set("PC AI 준비 완료")
+        self.run(lambda:self.shared.request({"messages":[{"role":"user","content":prompt}]},self.runtime.port),done)
+    def clear(self):
+        if messagebox.askyesno("대화 삭제","PC 공유 세션을 지울까요? 휴대폰에 저장된 기록은 삭제되지 않습니다."):
+            self.run(self.shared.clear,lambda _,err:self.status.set(err or "PC 공유 세션 삭제 완료"))
+    def start_pair(self):
+        if not self.runtime.port:messagebox.showinfo("안내","먼저 PC AI를 시작하세요.");return
+        if self.pairing:return
+        host=self.host.get().strip();key=self.pair_key.get().strip()
+        if not host or not key:messagebox.showinfo("안내","PC IPv4와 휴대폰 공개키를 입력하세요.");return
+        self.pairing=True;self.pair_button.configure(state="disabled")
+        def done(result,err):
+            self.pairing=False;self.pair_button.configure(state="normal")
+            if err:self.link.set("연결 실패: "+err);self.url.set("");self.pin.set("")
+            else:self.url.set(result[0]);self.pin.set(result[1]);self.link.set("연결 대기 중 · 휴대폰에서 PC 연결 확인");self.pair_key.set("")
+        self.run(lambda:self.bridge.start(ROOT/"pairing",host,key,self.render,self.runtime.port,self.shared),done)
+    def stop_pair(self):
+        if self.pairing:return
+        self.pairing=True
+        def done(_,err):
+            self.pairing=False;self.link.set(err or "연결 종료");self.url.set("");self.pin.set("")
+        self.run(self.bridge.stop,done)
+    def new_video(self,seconds):
+        try:self.render.submit(seconds)
+        except Exception as e:messagebox.showinfo("영상 작업",str(e))
+    def selected_video(self):
+        rows=self.tree.selection()
+        if not rows:return None
+        ident=rows[0]
+        try:
+            if self.render.status(ident)["state"]=="done":return ROOT/"renders"/(ident+".mp4")
+        except KeyError:pass
+        messagebox.showinfo("영상","완료된 작업을 선택하세요.");return None
+    def open_video(self):
+        path=self.selected_video()
+        if path:
+            try:os.startfile(str(path))
+            except OSError as e:messagebox.showerror("재생 실패",str(e))
+    def save_video(self):
+        path=self.selected_video()
+        if path:
+            dest=filedialog.asksaveasfilename(defaultextension=".mp4",filetypes=[("MP4","*.mp4")],initialfile="Kimho_AI_video.mp4")
+            if dest:
+                try:shutil.copyfile(path,dest)
+                except OSError as e:messagebox.showerror("저장 실패",str(e))
+    def poll(self):
+        while True:
+            try:event=self.events.get_nowait()
+            except queue.Empty:break
+            if event[0]=="progress":
+                _,name,n,total=event;self.status.set(f"{name} 확인 · {n/1e6:.1f}/{total/1e6:.1f} MB");self.bar["value"]=100*n/total
+            else:event[0](event[1],event[2])
+        hist=self.shared.snapshot()
+        if hist!=self.last_history:
+            self.last_history=hist;self.transcript.configure(state="normal");self.transcript.delete("1.0","end")
+            if not hist:self.transcript.insert("end","무엇을 도와드릴까요?\nPC AI를 시작하고 질문하세요.\n")
+            for msg in hist:
+                self.transcript.insert("end",("나" if msg["role"]=="user" else "Kimho AI")+"\n",("user",))
+                self.transcript.insert("end",msg["content"]+"\n\n")
+            self.transcript.configure(state="disabled");self.transcript.see("end")
+        jobs=self.render.snapshot()
+        if jobs!=self.last_jobs:
+            select=self.tree.selection();self.tree.delete(*self.tree.get_children())
+            for j in reversed(jobs):self.tree.insert("","end",iid=j["id"],values=(j["id"],j["seconds"],j["state"]))
+            if select and self.tree.exists(select[0]):self.tree.selection_set(select[0])
+            self.last_jobs=jobs
+        self.ui.after(300,self.poll)
+    def close(self):
+        if self.starting or self.pairing or self.sending or any(j["state"] in ("queued","running") for j in self.render.snapshot()):
+            messagebox.showinfo("종료","현재 실행 중인 작업을 마친 뒤 종료하세요.");return
+        self.bridge.stop();self.runtime.stop();self.render.close();self.ui.destroy()
+
+def self_test():
+    from video_engine.duel_movie import make_duel
+    with tempfile.TemporaryDirectory() as d:
+        path=setup_ffmpeg(Path(d))
+        subprocess.run([str(path),"-version"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+        queue=RenderQueue(Path(d)/"out")
+        job=queue.submit(2)
+        for _ in range(600):
+            if queue.status(job["id"])["state"] in ("done","failed"):break
+            time.sleep(.25)
+        queue.close()
+        result=queue.status(job["id"])
+        if result["state"]!="done":raise RuntimeError(str(result))
+        if queue.video(job["id"])[4:8]!=b"ftyp":raise RuntimeError("Invalid video")
+
+if __name__=="__main__":
+    if "--self-test" in sys.argv:self_test()
+    else:Desktop(tk.Tk()).ui.mainloop()

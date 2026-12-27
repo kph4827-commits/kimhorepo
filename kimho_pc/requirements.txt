@@ -1,0 +1,4 @@
+-r ../requirements-video.txt
+-r ../kimho_android/bridge/requirements.txt
+imageio-ffmpeg>=0.6,<0.7
+pyinstaller>=6.11,<7
