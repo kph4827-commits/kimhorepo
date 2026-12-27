@@ -17,15 +17,18 @@ class VoiceTrackResult:
     voiced_samples: int
     gains: tuple[float,...] = ()
 
-def write_dialogue_track(story,clips,destination,*,sample_rate=16000,resample=False,target_rms_dbfs=None,peak_dbfs=-1.,max_gain_db=12.,voice_fade_ms=0.):
+def write_dialogue_track(story,clips,destination,*,sample_rate=16000,resample=False,target_rms_dbfs=None,peak_dbfs=-1.,max_gain_db=12.,voice_fade_ms=0.,voice_release_ms=None):
     """One local mono 16-bit WAV per caption, keyed by zero-based cue index.
 
     Place clips at cue starts, reject clips exceeding cue windows, and pad
     intentional gaps with silence. Optional local FFmpeg normalization accepts
     stereo or different-rate PCM16 WAV inputs. No TTS or speech recognition.
     A caller must supply the actual voices and corresponding timings.
+    voice_release_ms overrides the symmetric fade duration at the trailing edge;
+    both edge durations independently cap at half the clip length.
     """
     if not isfinite(voice_fade_ms) or not 0<=voice_fade_ms<=100:raise ValueError("Invalid voice fade duration")
+    if voice_release_ms is not None and (not isfinite(voice_release_ms) or not 0<=voice_release_ms<=100):raise ValueError("Invalid voice release duration")
     if target_rms_dbfs is not None and (not all(isfinite(v) for v in (target_rms_dbfs,peak_dbfs,max_gain_db)) or not (-60<=target_rms_dbfs<=0 and -30<=peak_dbfs<=0 and 0<=max_gain_db<=40)):
         raise ValueError("Invalid voice gain thresholds")
     if type(resample) is not bool:raise ValueError("Invalid resampling option")
@@ -57,7 +60,7 @@ def write_dialogue_track(story,clips,destination,*,sample_rate=16000,resample=Fa
                     subprocess.run(["ffmpeg","-nostdin","-v","error","-y","-i",str(src),"-map","0:a:0",
                         "-ac","1","-ar",str(sample_rate),"-c:a","pcm_s16le",str(output)],check=True,timeout=120)
                     normalized[i]=output
-            return write_dialogue_track(story,normalized,dest,sample_rate=sample_rate,target_rms_dbfs=target_rms_dbfs,peak_dbfs=peak_dbfs,max_gain_db=max_gain_db,voice_fade_ms=voice_fade_ms)
+            return write_dialogue_track(story,normalized,dest,sample_rate=sample_rate,target_rms_dbfs=target_rms_dbfs,peak_dbfs=peak_dbfs,max_gain_db=max_gain_db,voice_fade_ms=voice_fade_ms,voice_release_ms=voice_release_ms)
 
     for i,cue in enumerate(cues):
         src=Path(mapping[i]).resolve(strict=True)
@@ -90,7 +93,7 @@ def write_dialogue_track(story,clips,destination,*,sample_rate=16000,resample=Fa
                     while remaining:
                         n=min(remaining,8192);data=f.readframes(n)
                         if len(data)!=n*2:raise ValueError("Truncated voice clip")
-                        out.writeframesraw(apply_voice_envelope(data,gain,offset=frames-remaining,total_samples=frames,fade_samples=round(voice_fade_ms*sample_rate/1000)));remaining-=n
+                        out.writeframesraw(apply_voice_envelope(data,gain,offset=frames-remaining,total_samples=frames,fade_samples=round(voice_fade_ms*sample_rate/1000),release_samples=None if voice_release_ms is None else round(voice_release_ms*sample_rate/1000)));remaining-=n
                 cursor=start+frames;voiced+=frames
             silence(out,total-cursor)
         os.replace(tmp,dest)
