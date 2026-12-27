@@ -1,7 +1,8 @@
 """Build a timed dialogue track from explicitly supplied PCM voice clips."""
 from dataclasses import dataclass,asdict
 import json
-from math import isfinite
+from math import isfinite,log10
+import numpy as np
 from pathlib import Path
 from tempfile import NamedTemporaryFile,TemporaryDirectory
 import os
@@ -20,6 +21,8 @@ class VoiceCueResult:
     attack_samples: int
     release_samples: int
     target_rms_dbfs: float | None = None
+    output_rms_dbfs: float | None = None
+    output_peak_dbfs: float | None = None
 
 @dataclass(frozen=True)
 class VoiceTrackResult:
@@ -29,8 +32,9 @@ class VoiceTrackResult:
     voiced_samples: int
     gains: tuple[float,...] = ()
     cues: tuple[VoiceCueResult,...] = ()
+    output_levels_measured: bool = False
 
-def write_dialogue_track(story,clips,destination,*,sample_rate=16000,resample=False,target_rms_dbfs=None,peak_dbfs=-1.,max_gain_db=12.,voice_fade_ms=0.,voice_release_ms=None,cue_fades=None,cue_gain_caps_db=None,cue_target_rms_dbfs=None):
+def write_dialogue_track(story,clips,destination,*,sample_rate=16000,resample=False,target_rms_dbfs=None,peak_dbfs=-1.,max_gain_db=12.,voice_fade_ms=0.,voice_release_ms=None,cue_fades=None,cue_gain_caps_db=None,cue_target_rms_dbfs=None,measure_output_levels=False):
     """One local mono 16-bit WAV per caption, keyed by zero-based cue index.
 
     Place clips at cue starts, reject clips exceeding cue windows, and pad
@@ -42,12 +46,15 @@ def write_dialogue_track(story,clips,destination,*,sample_rate=16000,resample=Fa
     cue_gain_caps_db may only lower the global normalization gain cap.
     cue_target_rms_dbfs overrides the global target per cue (sample RMS, not LUFS).
     Returned cue manifest uses normalized sample coordinates, not source paths.
+    Optional output levels measure post-fade PCM16, relative to 32768; silent
+    levels are null and the result records whether measurement was enabled.
     """
     if not isfinite(voice_fade_ms) or not 0<=voice_fade_ms<=100:raise ValueError("Invalid voice fade duration")
     if voice_release_ms is not None and (not isfinite(voice_release_ms) or not 0<=voice_release_ms<=100):raise ValueError("Invalid voice release duration")
     if type(max_gain_db) not in (int,float) or not isfinite(max_gain_db) or not 0<=max_gain_db<=40:raise ValueError("Invalid voice gain cap")
     if target_rms_dbfs is not None and (not all(isfinite(v) for v in (target_rms_dbfs,peak_dbfs,max_gain_db)) or not (-60<=target_rms_dbfs<=0 and -30<=peak_dbfs<=0 and 0<=max_gain_db<=40)):
         raise ValueError("Invalid voice gain thresholds")
+    if type(measure_output_levels) is not bool:raise ValueError("Invalid output level option")
     if type(resample) is not bool:raise ValueError("Invalid resampling option")
     if type(sample_rate) is not int or not 8000<=sample_rate<=48000:raise ValueError("Invalid sample rate")
     if not isfinite(story.duration) or not 0<story.duration<=3600:raise ValueError("Unsupported story duration")
@@ -90,7 +97,7 @@ def write_dialogue_track(story,clips,destination,*,sample_rate=16000,resample=Fa
                     subprocess.run(["ffmpeg","-nostdin","-v","error","-y","-i",str(src),"-map","0:a:0",
                         "-ac","1","-ar",str(sample_rate),"-c:a","pcm_s16le",str(output)],check=True,timeout=120)
                     normalized[i]=output
-            return write_dialogue_track(story,normalized,dest,sample_rate=sample_rate,target_rms_dbfs=target_rms_dbfs,peak_dbfs=peak_dbfs,max_gain_db=max_gain_db,voice_fade_ms=voice_fade_ms,voice_release_ms=voice_release_ms,cue_fades=overrides,cue_gain_caps_db=caps,cue_target_rms_dbfs=targets)
+            return write_dialogue_track(story,normalized,dest,sample_rate=sample_rate,target_rms_dbfs=target_rms_dbfs,peak_dbfs=peak_dbfs,max_gain_db=max_gain_db,voice_fade_ms=voice_fade_ms,voice_release_ms=voice_release_ms,cue_fades=overrides,cue_gain_caps_db=caps,cue_target_rms_dbfs=targets,measure_output_levels=measure_output_levels)
 
     for i,cue in enumerate(cues):
         src=Path(mapping[i]).resolve(strict=True)
@@ -121,18 +128,24 @@ def write_dialogue_track(story,clips,destination,*,sample_rate=16000,resample=Fa
                     gain=1. if target is None else voice_gain(f,frames,target_rms_dbfs=target,peak_dbfs=peak_dbfs,max_gain_db=cap)
                     gains.append(gain)
                     attack_samples=min(round(attack*sample_rate/1000),frames//2);release_samples=min(round((attack if release is None else release)*sample_rate/1000),frames//2)
-                    manifest.append(VoiceCueResult(i,start,start+frames,gain,cap,attack_samples,release_samples,target))
-                    remaining=frames
+                    remaining=frames;energy=peak=0.
                     while remaining:
                         n=min(remaining,8192);data=f.readframes(n)
                         if len(data)!=n*2:raise ValueError("Truncated voice clip")
-                        out.writeframesraw(apply_voice_envelope(data,gain,offset=frames-remaining,total_samples=frames,fade_samples=round(attack*sample_rate/1000),release_samples=None if release is None else round(release*sample_rate/1000)));remaining-=n
+                        processed=apply_voice_envelope(data,gain,offset=frames-remaining,total_samples=frames,fade_samples=round(attack*sample_rate/1000),release_samples=None if release is None else round(release*sample_rate/1000))
+                        if measure_output_levels:
+                            samples=np.frombuffer(processed,dtype="<i2").astype(np.float64)
+                            energy+=float(np.square(samples).sum());peak=max(peak,float(np.abs(samples).max()))
+                        out.writeframesraw(processed);remaining-=n
+                    rms_db=20*log10((energy/frames)**.5/32768) if measure_output_levels and energy else None
+                    peak_db=20*log10(peak/32768) if measure_output_levels and peak else None
+                    manifest.append(VoiceCueResult(i,start,start+frames,gain,cap,attack_samples,release_samples,target,rms_db,peak_db))
                 cursor=start+frames;voiced+=frames
             silence(out,total-cursor)
         os.replace(tmp,dest)
     finally:
         if tmp is not None:tmp.unlink(missing_ok=True)
-    return VoiceTrackResult(sample_rate,total,len(plans),voiced,tuple(gains),tuple(manifest))
+    return VoiceTrackResult(sample_rate,total,len(plans),voiced,tuple(gains),tuple(manifest),measure_output_levels)
 
 def write_voice_manifest(result,destination):
     """Atomically serialize only numeric cue processing metadata, no media/paths."""

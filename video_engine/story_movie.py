@@ -9,18 +9,19 @@ from .encode import encode_mp4
 from PIL import Image
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from .story_voice import write_dialogue_track
+from .story_voice import write_dialogue_track,VoiceTrackResult
 from .audio import mux_audio
 
 @dataclass(frozen=True)
 class StoryMovieResult:
     frames: int
     shots: tuple[tuple[str,int],...]
+    voice_track: VoiceTrackResult | None = None
 
 def export_story_movie(story,renderers,destination,*,width,height,fps,
                        memory_bytes=128*1024**2,transition_seconds=0.,
                        caption_font=None,caption_font_size=24,caption_font_index=0,
-                       dialogue_audio=None,audio_sample_rate=16000,dialogue_resample=False,dialogue_target_rms_dbfs=None,dialogue_fade_ms=0.,dialogue_release_ms=None,dialogue_cue_fades=None,dialogue_cue_gain_caps_db=None,dialogue_cue_target_rms_dbfs=None):
+                       dialogue_audio=None,audio_sample_rate=16000,dialogue_resample=False,dialogue_target_rms_dbfs=None,dialogue_fade_ms=0.,dialogue_release_ms=None,dialogue_cue_fades=None,dialogue_cue_gain_caps_db=None,dialogue_cue_target_rms_dbfs=None,dialogue_measure_output_levels=False):
     """Map each shot name to callable (local_time,width,height)->Pillow image.
 
     The author supplies scene renderers; no text-to-video model is implied.
@@ -73,6 +74,7 @@ def export_story_movie(story,renderers,destination,*,width,height,fps,
         counts[shot.name]+=1
         return im.tobytes()
     frames=render_frames(render,story.duration,fps,width,height,memory_bytes,cpu_limit=1)
+    voice_result=None
     if dialogue_audio is None:
         n=encode_mp4(frames,destination,width,height,fps)
     else:
@@ -81,7 +83,7 @@ def export_story_movie(story,renderers,destination,*,width,height,fps,
             raise ValueError("Voice source equals movie destination")
         with TemporaryDirectory(dir=Path(destination).resolve().parent) as d:
             audio=Path(d)/"dialogue.wav";video=Path(d)/"video.mp4"
-            write_dialogue_track(story,dialogue_audio,audio,sample_rate=audio_sample_rate,resample=dialogue_resample,target_rms_dbfs=dialogue_target_rms_dbfs,voice_fade_ms=dialogue_fade_ms,voice_release_ms=dialogue_release_ms,cue_fades=dialogue_cue_fades,cue_gain_caps_db=dialogue_cue_gain_caps_db,cue_target_rms_dbfs=dialogue_cue_target_rms_dbfs)
+            voice_result=write_dialogue_track(story,dialogue_audio,audio,sample_rate=audio_sample_rate,resample=dialogue_resample,target_rms_dbfs=dialogue_target_rms_dbfs,voice_fade_ms=dialogue_fade_ms,voice_release_ms=dialogue_release_ms,cue_fades=dialogue_cue_fades,cue_gain_caps_db=dialogue_cue_gain_caps_db,cue_target_rms_dbfs=dialogue_cue_target_rms_dbfs,measure_output_levels=dialogue_measure_output_levels)
             n=encode_mp4(frames,video,width,height,fps)
             mux_audio(video,audio,destination)
-    return StoryMovieResult(n,tuple(counts.items()))
+    return StoryMovieResult(n,tuple(counts.items()),voice_result)
