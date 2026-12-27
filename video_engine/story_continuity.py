@@ -1,6 +1,7 @@
 """Explicit continuity tracking and compilation to the existing storyboard."""
 from dataclasses import dataclass
 from types import MappingProxyType
+from math import isfinite
 from .storyboard import Shot
 
 
@@ -8,6 +9,8 @@ from .storyboard import Shot
 class Dialogue:
     speaker: str
     text: str
+    start_seconds: float | None = None
+    end_seconds: float | None = None
 
 
 @dataclass(frozen=True)
@@ -38,6 +41,26 @@ def _pairs(items, label):
     return result
 
 
+def dialogue_timing(lines,duration):
+    """Return explicit shot-local intervals or None for estimated dialogue.
+
+    A shot must use one mode consistently. Intervals are authored, not inferred
+    from speech; intentional silence between lines is preserved.
+    """
+    lines=tuple(lines)
+    if not any(line.start_seconds is not None or line.end_seconds is not None for line in lines):
+        return None
+    previous=0.;result=[]
+    for line in lines:
+        a,b=line.start_seconds,line.end_seconds
+        if any(type(v) not in (int,float) or not isfinite(v) for v in (a,b)):
+            raise ValueError("Mixed or invalid explicit dialogue timing")
+        if not previous<=a<b<=duration:
+            raise ValueError("Dialogue timing overlaps or exceeds shot")
+        previous=b;result.append((a,b))
+    return tuple(result)
+
+
 def compile_story(characters, scenes, initial_facts=()):
     """Reject unknown cast, repeated scenes, invalid speakers and missing facts.
 
@@ -63,6 +86,7 @@ def compile_story(characters, scenes, initial_facts=()):
         for line in scene.dialogue:
             if line.speaker not in scene.cast or not isinstance(line.text,str) or not line.text.strip():
                 raise ValueError(f"Invalid dialogue: {shot.name}")
+        dialogue_timing(scene.dialogue,shot.seconds)
         for key,value in _pairs(scene.requires,"required").items():
             if facts.get(key)!=value:
                 raise ValueError(f"Continuity mismatch in {shot.name}: {key}")

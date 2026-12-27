@@ -1,7 +1,7 @@
 """Route-accurate SRT captions from original, author-provided scene dialogue."""
 from dataclasses import dataclass
 from pathlib import Path
-from .story_continuity import CompiledStory
+from .story_continuity import CompiledStory,dialogue_timing
 
 @dataclass(frozen=True)
 class Caption:
@@ -20,10 +20,19 @@ def story_captions(story):
     if len(dialogue)!=len(story.shots):raise ValueError("Dialogue/shot mismatch")
     elapsed=0.;result=[]
     for shot,lines in zip(story.shots,dialogue):
+        shot_start=elapsed
         start=round(elapsed*1000);elapsed+=shot.seconds;end=round(elapsed*1000)
         if not lines:continue
         if end-start<len(lines):raise ValueError("Shot too short for captions")
         texts=[" ".join(line.speaker.split())+": "+" ".join(line.text.split()) for line in lines]
+        explicit=dialogue_timing(lines,shot.seconds)
+        if explicit is not None:
+            prev=start
+            for (a,b),text in zip(explicit,texts):
+                first=round((shot_start+a)*1000);last=round((shot_start+b)*1000)
+                if not prev<=first<last<=end:raise ValueError("Dialogue interval too short at millisecond precision")
+                result.append(Caption(first,last,text));prev=last
+            continue
         weights=[max(1,len(t)) for t in texts];total=sum(weights)
         remaining=end-start-len(lines);used=0;prev=start
         for i,(text,weight) in enumerate(zip(texts,weights),1):
