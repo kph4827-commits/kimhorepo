@@ -18,19 +18,19 @@ public final class MainActivity extends Activity {
     private static final int BG=0xFFF4F8F7, INK=0xFF153B40, MUTED=0xFF5A7374, ACCENT=0xFF006C65;
     private LinearLayout root, content; private String page="chat", notice="";
     private boolean unlocked=false,authInFlight=false,busy=false,pcMode=false,historyOk=false;
-    private Vault vault; private Api api; private JSONArray history=new JSONArray();
+    private Vault vault; private Api api; private ModelStore models; private LocalAi localAi; private TextView noticeView; private JSONArray history=new JSONArray();
     private SharedPreferences prefs; private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private VideoView activePlayer; private File videoFile; private String jobId=""; private EditText draft; private String draftText="";
     @Override public void onCreate(Bundle b){
         super.onCreate(b);getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        prefs=getSharedPreferences("settings",MODE_PRIVATE);vault=new Vault(this);api=new Api(vault);
+        prefs=getSharedPreferences("settings",MODE_PRIVATE);vault=new Vault(this);api=new Api(vault);models=new ModelStore(getFilesDir());localAi=new LocalAi(models,getCacheDir());
         pcMode=prefs.getBoolean("pcMode",false);jobId=prefs.getString("jobId","");
         videoFile=new File(getFilesDir(),"last-preview.mp4");
         lockScreen("휴대폰 인증 후 사용하세요.");
     }
     @Override protected void onStart(){super.onStart();if(!unlocked&&!authInFlight) authenticate();}
     @Override protected void onStop(){super.onStop();if(activePlayer!=null){activePlayer.stopPlayback();activePlayer=null;}unlocked=false;lockScreen("보호된 Kimho AI");}
-    @Override protected void onDestroy(){worker.shutdownNow();super.onDestroy();}
+    @Override protected void onDestroy(){worker.execute(()->{try{localAi.close();}catch(Exception ignored){}});worker.shutdown();super.onDestroy();}
     private int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
     private GradientDrawable bg(int color,int radius){GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(dp(radius));return d;}
     private TextView label(String value,int size,int color,boolean bold){
@@ -58,7 +58,7 @@ public final class MainActivity extends Activity {
         setContentView(root);root.requestApplyInsets();
     }
     private void lockScreen(String msg){
-        shell();root.setGravity(Gravity.CENTER);root.addView(label("Kimho AI",32,INK,true));gap(root,10);root.addView(label(msg,16,MUTED,false));
+        shell();root.setGravity(Gravity.CENTER);root.addView(label("Kimho AI Local",32,INK,true));gap(root,10);root.addView(label(msg,16,MUTED,false));
         gap(root,24);root.addView(button("기기 인증",true,this::authenticate));
     }
     private void authenticate(){
@@ -81,16 +81,23 @@ public final class MainActivity extends Activity {
     private void navigate(String p){rememberDraft();page=p;render();}
     private void render(){
         if(!unlocked)return;if(activePlayer!=null){activePlayer.stopPlayback();activePlayer=null;}rememberDraft();shell();
-        LinearLayout top=row();LinearLayout brand=column();brand.addView(label("Kimho AI",26,INK,true));brand.addView(label("개인 AI 워크스페이스",12,MUTED,false));
-        top.addView(brand,new LinearLayout.LayoutParams(0,-2,1));TextView mode=label(pcMode?"PC 연결 모드":"기기 로컬 모드",12,ACCENT,true);top.addView(mode);root.addView(top);
+        LinearLayout top=row();LinearLayout brand=column();brand.addView(label("Kimho AI Local",26,INK,true));brand.addView(label("개인 AI 워크스페이스",12,MUTED,false));
+        top.addView(brand,new LinearLayout.LayoutParams(0,-2,1));TextView mode=label(pcMode?"PC 연결 모드":(models.available()?"기기 AI 준비됨":"기기 AI 준비 필요"),12,ACCENT,true);top.addView(mode);root.addView(top);
         gap(root,14);LinearLayout tabs=row();weighted(tabs,button("대화","chat".equals(page),()->navigate("chat")));weighted(tabs,button("영상","video".equals(page),()->navigate("video")));weighted(tabs,button("설정","settings".equals(page),()->navigate("settings")));root.addView(tabs);
-        if(!notice.isEmpty()){gap(root,8);root.addView(label(notice,13,MUTED,false));}
+        noticeView=label(notice,13,MUTED,false);if(!notice.isEmpty()){gap(root,8);root.addView(noticeView);}
         gap(root,12);content=column();root.addView(content,new LinearLayout.LayoutParams(-1,0,1));
         if("chat".equals(page))showChat();else if("video".equals(page))showVideo();else showSettings();
     }
     private void showChat(){
         ScrollView sc=new ScrollView(this);LinearLayout list=column();sc.addView(list);content.addView(sc,new LinearLayout.LayoutParams(-1,0,1));
-        if(history.length()==0){gap(list,30);list.addView(label("무엇을 도와드릴까요?",25,INK,true));list.addView(label("한국어로 질문하거나 이야기를 구상하세요. 로컬 AI는 휴대폰의 llama-server가 필요합니다.",15,MUTED,false));}
+        if(!pcMode&&!models.available()){
+            LinearLayout setup=column();setup.setBackground(bg(Color.WHITE,16));setup.setPadding(dp(16),dp(14),dp(16),dp(14));
+            setup.addView(label("휴대폰 AI 시작하기",22,INK,true));
+            setup.addView(label("최초 1회 약 614MB 모델을 받으면 PC·Termux·유료 API가 필요하지 않습니다. Wi-Fi와 1GB 이상 여유 공간을 권장합니다.",14,MUTED,false));
+            if(models.partialBytes()>0)setup.addView(label("이어받기: "+models.partialBytes()*100/ModelStore.SIZE+"%",13,ACCENT,true));
+            Button get=button(busy?"준비 중…":"AI 모델 받기 · 무료",true,this::confirmModel);get.setEnabled(!busy);setup.addView(get);list.addView(setup);gap(list,14);
+        }
+        if(history.length()==0){gap(list,20);list.addView(label("무엇을 도와드릴까요?",25,INK,true));list.addView(label("질문과 대화는 휴대폰 안에서 처리됩니다. PC 모드는 설정에서 선택할 수 있습니다.",15,MUTED,false));}
         for(int i=0;i<history.length();i++){
             JSONObject m=history.optJSONObject(i);if(m==null)continue;boolean user="user".equals(m.optString("role"));
             LinearLayout bubble=column();bubble.setBackground(bg(user?0xFFD8EDE7:Color.WHITE,16));bubble.setPadding(dp(13),dp(9),dp(13),dp(9));
@@ -99,40 +106,57 @@ public final class MainActivity extends Activity {
         }
         sc.post(()->sc.fullScroll(View.FOCUS_DOWN));gap(content,10);
         draft=field(draftText,"질문을 입력하세요");draft.setMaxLines(4);content.addView(draft);
-        gap(content,7);Button send=button(busy?"처리 중…":"메시지 전송",true,this::send);send.setEnabled(!busy&&historyOk);content.addView(send);
+        gap(content,7);Button send=button(busy?"처리 중…":"메시지 전송",true,this::send);send.setEnabled(!busy&&historyOk&&(pcMode||models.available()));content.addView(send);
     }
     private void append(String role,String value)throws JSONException{
         history.put(new JSONObject().put("role",role).put("content",value));
         while(history.length()>60)history.remove(0);
     }
     private void send(){
-        if(busy||!historyOk||draft==null)return;
+        if(busy||!historyOk||draft==null)return;if(!pcMode&&!models.available()){confirmModel();return;}
         String prompt=draft.getText().toString().trim();if(prompt.isEmpty())return;
-        if(prompt.length()>4000){notice="한 번에 4,000자까지 입력할 수 있습니다.";render();return;}
+        int limit=pcMode?4000:1000;if(prompt.length()>limit){notice="한 번에 "+limit+"자까지 입력할 수 있습니다.";render();return;}
         try{
             append("user",prompt);vault.save(history);
             JSONArray messages=new JSONArray().put(new JSONObject().put("role","system").put("content","당신은 한국어 개인 도우미 Kimho AI입니다. 모르는 사실은 모른다고 답하세요."));
             for(int i=Math.max(0,history.length()-12);i<history.length();i++)messages.put(history.getJSONObject(i));
             draft.setText("");draftText="";
-            boolean usePc=pcMode;String base=usePc?pcBase():localBase(),pin=pin();
-            runTask("AI 응답 생성 중",()->api.chat(usePc,base,pin,messages),result->{append("assistant",result);vault.save(history);notice="응답 저장 완료";});
+            boolean usePc=pcMode;String base=usePc?pcBase():"",pin=pin();
+            runTask("AI 응답 생성 중",()->usePc?api.chat(true,base,pin,messages):localAi.answer(messages),result->{append("assistant",result);vault.save(history);notice="응답 저장 완료";});
         }catch(Exception e){notice="저장 오류: "+safeError(e);render();}
     }
     private String pcBase(){return prefs.getString("pcBase","");}
-    private String localBase(){return prefs.getString("localBase","http://127.0.0.1:8080");}
+    private void confirmModel(){
+        if(busy)return;
+        new AlertDialog.Builder(this).setTitle("휴대폰 AI 모델 준비")
+            .setMessage("Qwen3 0.6B 무료 공개 모델 약 614MB를 공식 모델 저장소에서 내려받습니다. 다운로드 후 오프라인 사용을 지원합니다. Wi-Fi 이용을 권장합니다.")
+            .setNegativeButton("취소",null).setPositiveButton("준비하기",(d,w)->prepareModel()).show();
+    }
+    private void prepareModel(){
+        runTask("모델 준비 중 · 0%",()->{
+            localAi.close();
+            models.prepare((received,total)->runOnUiThread(()->{
+                if(isDestroyed())return;notice="모델 준비 중 · "+received*100/total+"% ("+received/1_000_000+" / "+total/1_000_000+" MB)";
+                if(unlocked&&noticeView!=null)noticeView.setText(notice);
+            }));
+            return "AI 모델 검증 완료. 이제 휴대폰에서 바로 대화할 수 있습니다.";
+        },r->notice=r);
+    }
     private String pin(){return prefs.getString("pin","");}
     private void showSettings(){
         ScrollView sc=new ScrollView(this);LinearLayout form=column();sc.addView(form);content.addView(sc);
         form.addView(label("AI 실행 방식",20,INK,true));LinearLayout modes=row();
-        weighted(modes,button("로컬 AI",!pcMode,()->{pcMode=false;prefs.edit().putBoolean("pcMode",false).apply();notice="로컬 모델 서버 사용";render();}));
+        weighted(modes,button("로컬 AI",!pcMode,()->{pcMode=false;prefs.edit().putBoolean("pcMode",false).apply();notice="휴대폰 자체 AI 사용";render();}));
         weighted(modes,button("PC AI",pcMode,()->{pcMode=true;prefs.edit().putBoolean("pcMode",true).apply();notice="PC 연결 모드";render();}));form.addView(modes);gap(form,14);
-        form.addView(label("휴대폰 llama-server",15,INK,true));EditText local=field(localBase(),"http://127.0.0.1:8080");local.setSingleLine();form.addView(local);gap(form,12);
+        form.addView(label("휴대폰 자체 AI · Qwen3 0.6B",15,INK,true));
+        form.addView(label(models.available()?"모델 설치 완료 · 인터넷을 끄고 대화할 수 있습니다.":"최초 1회 614MB 다운로드 필요",13,MUTED,false));
+        Button install=button(models.available()?"모델 무결성 확인":"AI 모델 다운로드",false,this::confirmModel);install.setEnabled(!busy);form.addView(install);gap(form,12);
         form.addView(label("PC 브리지 HTTPS 주소",15,INK,true));EditText pc=field(pcBase(),"https://192.168.0.10:8443");pc.setSingleLine();form.addView(pc);gap(form,12);
         form.addView(label("PC 인증서 SHA-256 지문",15,INK,true));EditText fingerprint=field(pin(),"64자리 16진수 지문");form.addView(fingerprint);gap(form,12);
         form.addView(button("연결 정보 저장",true,()->{
-            try{String l=local.getText().toString().trim(),p=pc.getText().toString().trim(),f=fingerprint.getText().toString().trim();Api.localUrl(l);
+            try{String p=pc.getText().toString().trim(),f=fingerprint.getText().toString().trim();
                 if(!p.isEmpty()||!f.isEmpty()){Api.pcUrl(p);f=Api.normalizePin(f);}
-                prefs.edit().putString("localBase",l).putString("pcBase",p).putString("pin",f).apply();notice="설정 저장 완료";render();}
+                prefs.edit().putString("pcBase",p).putString("pin",f).apply();notice="설정 저장 완료";render();}
             catch(Exception e){notice=safeError(e);render();}
         }));gap(form,12);
         form.addView(button("기기 공개키 복사 (PC 등록용)",false,()->{
@@ -177,7 +201,7 @@ public final class MainActivity extends Activity {
         if(busy)return;busy=true;notice=status;render();
         worker.execute(()->{
             try{String result=job.execute();runOnUiThread(()->{if(isDestroyed())return;busy=false;try{done.accept(result);}catch(Exception e){notice=safeError(e);}if(unlocked)render();});}
-            catch(Exception e){String err=safeError(e);runOnUiThread(()->{if(isDestroyed())return;busy=false;notice="처리 실패: "+err;if(unlocked)render();});}
+            catch(Exception|LinkageError e){String err=e.getMessage()==null?e.getClass().getSimpleName():e.getMessage();runOnUiThread(()->{if(isDestroyed())return;busy=false;notice="처리 실패: "+err;if(unlocked)render();});}
         });
     }
     private static String safeError(Exception e){String m=e.getMessage();return m==null?e.getClass().getSimpleName():m;}

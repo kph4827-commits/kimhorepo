@@ -9,7 +9,7 @@ permissions:
 jobs:
   debug-apk:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - name: Checkout SHA-256 repository
         shell: bash
@@ -25,7 +25,7 @@ jobs:
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.9'
+          gradle-version: '8.13'
       - name: Install Android SDK
         shell: bash
         run: |
@@ -43,7 +43,8 @@ jobs:
         run: gradle --no-daemon :app:assembleDebug
       - uses: actions/upload-artifact@v4
         with:
-          name: kimho-ai-s24-debug
+          name: kimho-ai-s24-local-debug
           path: kimho_android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 7
+

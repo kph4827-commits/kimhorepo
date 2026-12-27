@@ -1,3 +1,7 @@
+# Current release: [Kimho AI Local 0.2.0](LOCAL_SETUP.md)
+
+The original 0.1 PC bridge instructions follow. Local chat in 0.2 no longer requires llama-server on the phone.
+
 # Kimho AI 0.1.0 — Galaxy S24
 
 Personal Android app source with a distinct native interface. No paid AI API, no telemetry,
