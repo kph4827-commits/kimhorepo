@@ -64,3 +64,49 @@ def benchmark_encoding(frame_factory,profiles,*,width,height,fps,max_frames=300)
             results.append(EncodingMeasurement(profile,n,path.stat().st_size,elapsed,identity[1]))
             path.unlink()
     return tuple(results)
+
+@dataclass(frozen=True)
+class RepeatedEncodingMeasurement:
+    profile: CPUEncodingProfile
+    frames: int
+    repetitions: int
+    median_seconds: float
+    minimum_seconds: float
+    maximum_seconds: float
+    median_output_bytes: float
+    input_sha256: str
+
+    @property
+    def median_frames_per_second(self):
+        return self.frames/self.median_seconds
+
+def benchmark_repeated(frame_factory,profiles,*,width,height,fps,repetitions=3,max_frames=300):
+    """Rotate profile order; verify inputs across all runs and report medians.
+
+    Includes frame generation and process startup; not an isolated encoder
+    throughput test. Avoid conclusions from one host or a single scene.
+    """
+    from statistics import median
+    profiles=tuple(profiles)
+    if type(repetitions) is not int or not 2<=repetitions<=9:
+        raise ValueError("Expected 2–9 repetitions")
+    if not profiles or len(profiles)>12 or any(not isinstance(p,CPUEncodingProfile) for p in profiles):
+        raise ValueError("Provide 1–12 CPU profiles")
+    if len(set(profiles))!=len(profiles):raise ValueError("Duplicate profile")
+    groups={p:[] for p in profiles}
+    identity=None
+    for i in range(repetitions):
+        k=i%len(profiles)
+        rotated=profiles[k:]+profiles[:k]
+        runs=benchmark_encoding(frame_factory,rotated,width=width,height=height,fps=fps,max_frames=max_frames)
+        for result in runs:
+            current=(result.frames,result.input_sha256)
+            if identity is None:identity=current
+            elif current!=identity:raise ValueError("Benchmark input changed between repetitions")
+            groups[result.profile].append(result)
+    reports=[]
+    for profile,runs in groups.items():
+        durations=[r.elapsed_seconds for r in runs]
+        reports.append(RepeatedEncodingMeasurement(profile,identity[0],len(runs),median(durations),
+            min(durations),max(durations),median(r.output_bytes for r in runs),identity[1]))
+    return tuple(reports)
