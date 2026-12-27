@@ -38,13 +38,27 @@ class DuelPattern:
             raise ValueError("Loop endpoint state mismatch")
 
 @dataclass(frozen=True)
+class RootBeat:
+    """Independent horizontal root displacement in 640px reference units."""
+    time: float
+    left: float
+    right: float
+
+@dataclass(frozen=True)
 class DuelPair:
     """Independent immutable left/right choreography on the same two-second clock."""
     left: DuelPattern
     right: DuelPattern
+    root_beats: tuple[RootBeat,...] = ()
     def __post_init__(self):
         if not isinstance(self.left,DuelPattern) or not isinstance(self.right,DuelPattern):
             raise ValueError("Expected two custom duel patterns")
+        beats=tuple(self.root_beats);object.__setattr__(self,"root_beats",beats)
+        if beats:
+            if not 2<=len(beats)<=64 or any(not isinstance(b,RootBeat) or not all(isfinite(v) for v in (b.time,b.left,b.right)) or max(abs(b.left),abs(b.right))>60 for b in beats):
+                raise ValueError("Invalid root movement beats")
+            if beats[0].time!=0 or beats[-1].time!=2 or any(a.time>=b.time for a,b in zip(beats,beats[1:])) or (beats[0].left,beats[0].right)!=(beats[-1].left,beats[-1].right):
+                raise ValueError("Root movement must loop over two seconds")
 
 # Original scripted patterns share a two-second cycle. The contact detector
 # and renderer both consume the same beat sequence.
@@ -85,11 +99,32 @@ def duel_layout(t,width,height,*,style="classic"):
     gap=(125-(reach-25)*2.2)*s
     return phase,s,gap,reach
 
+def duel_roots(t,width,height,*,style="classic"):
+    """Shared root positions for render and collision; constrain center spacing.
+
+    Screen-space offsets are not a full foot-plant or articulated collision solver.
+    Existing root trajectories are unchanged without explicit root beats.
+    """
+    phase,s,gap,_=duel_layout(t,width,height,style=style)
+    x0,x1=width/2-gap,width/2+gap
+    if isinstance(style,DuelPair) and style.root_beats:
+        for a,b in zip(style.root_beats,style.root_beats[1:]):
+            if phase<=b.time:
+                u=(phase-a.time)/(b.time-a.time);u=u*u*(3-2*u)
+                x0+=s*(a.left+(b.left-a.left)*u);x1+=s*(a.right+(b.right-a.right)*u)
+                break
+        lo,hi=32*s,width-32*s;spacing=52*s
+        middle=max(lo+spacing/2,min(hi-spacing/2,(x0+x1)/2))
+        half=max(spacing/2,min((x1-x0)/2,middle-lo,hi-middle))
+        x0,x1=middle-half,middle+half
+    return x0,x1
+
 def contact_at(t,width,height,ik=False,*,style="classic"):
     phase,s,gap,reach=duel_layout(t,width,height,style=style)
     (left,lc),(right,rc)=duel_pose_states(t,style)
-    a=fighter_fist_center(width/2-gap,height*.83,phase,s,1,left,ik,**lc)
-    b=fighter_fist_center(width/2+gap,height*.83,phase+.6,s,-1,right,ik,**rc)
+    x0,x1=duel_roots(t,width,height,style=style)
+    a=fighter_fist_center(x0,height*.83,phase,s,1,left,ik,**lc)
+    b=fighter_fist_center(x1,height*.83,phase+.6,s,-1,right,ik,**rc)
     if hypot(a[0]-b[0],a[1]-b[1])>14*s:return None
     return Contact(phase,(a[0]+b[0])/2,(a[1]+b[1])/2)
 
@@ -124,8 +159,9 @@ def swept_circle_contact(a0,b0,a1,b1,radius_sum):
 def fist_pair_at(t,width,height,ik=False,*,style="classic"):
     phase,s,gap,reach=duel_layout(t,width,height,style=style)
     (left,lc),(right,rc)=duel_pose_states(t,style)
-    a=fighter_fist_center(width/2-gap,height*.83,phase,s,1,left,ik,**lc)
-    b=fighter_fist_center(width/2+gap,height*.83,phase+.6,s,-1,right,ik,**rc)
+    x0,x1=duel_roots(t,width,height,style=style)
+    a=fighter_fist_center(x0,height*.83,phase,s,1,left,ik,**lc)
+    b=fighter_fist_center(x1,height*.83,phase+.6,s,-1,right,ik,**rc)
     return a,b,14*s
 
 def contact_entries(samples,radius):
