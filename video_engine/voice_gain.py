@@ -28,3 +28,19 @@ def apply_voice_gain(raw,gain):
     if gain==1:return raw
     data=np.frombuffer(raw,dtype="<i2").astype(np.float64)
     return np.clip(np.rint(data*gain),-32768,32767).astype("<i2").tobytes()
+
+def apply_voice_envelope(raw,gain,*,offset,total_samples,fade_samples):
+    """Apply gain and symmetric linear edge fade using absolute sample indices.
+
+    Clamp requested duration to half the clip, preserve sample count, and apply
+    a zero first/last sample when at least two samples are present.
+    """
+    if type(offset) is not int or type(total_samples) is not int or type(fade_samples) is not int or offset<0 or total_samples<1 or fade_samples<0:
+        raise ValueError("Invalid fade settings")
+    if len(raw)%2 or offset+len(raw)//2>total_samples:raise ValueError("Invalid PCM range")
+    fade=min(fade_samples,total_samples//2)
+    if not fade:return apply_voice_gain(raw,gain)
+    data=np.frombuffer(raw,dtype="<i2").astype(np.float64)
+    positions=np.arange(offset,offset+len(data),dtype=np.float64)
+    envelope=np.minimum(1.,np.minimum(positions,total_samples-1-positions)/fade)
+    return np.clip(np.rint(data*gain*np.maximum(0.,envelope)),-32768,32767).astype("<i2").tobytes()
