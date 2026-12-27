@@ -61,3 +61,20 @@ class StoryGraph:
             if label not in options:raise ValueError(f"Choice required at {key}")
             key=options[label]
         return StoryRoute(tuple(keys),compile_story(characters,scenes,initial_facts),tuple(emotions))
+
+    def validate_all_routes(self,characters,initial_facts=(),max_routes=128):
+        """Compile every terminal path up to a caller-set bound; no silent pruning."""
+        if type(max_routes) is not int or max_routes<1:raise ValueError("Invalid route bound")
+        characters=tuple(characters);initial_facts=tuple(initial_facts)
+        stack=[(self.start,())];routes=[]
+        while stack:
+            key,labels=stack.pop()
+            choices=self.nodes[key].choices
+            if not choices:
+                if len(routes)>=max_routes:raise ValueError("Story route limit exceeded")
+                routes.append(self.resolve(characters,labels,initial_facts))
+            elif len(choices)==1:
+                stack.append((choices[0][1],labels))
+            else:
+                for label,target in reversed(choices):stack.append((target,labels+(label,)))
+        return tuple(routes)
