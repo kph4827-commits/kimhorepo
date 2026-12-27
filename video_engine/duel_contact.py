@@ -37,6 +37,15 @@ class DuelPattern:
         if (beats[0].reach,beats[0].lean,beats[0].guard)!=(beats[-1].reach,beats[-1].lean,beats[-1].guard):
             raise ValueError("Loop endpoint state mismatch")
 
+@dataclass(frozen=True)
+class DuelPair:
+    """Independent immutable left/right choreography on the same two-second clock."""
+    left: DuelPattern
+    right: DuelPattern
+    def __post_init__(self):
+        if not isinstance(self.left,DuelPattern) or not isinstance(self.right,DuelPattern):
+            raise ValueError("Expected two custom duel patterns")
+
 # Original scripted patterns share a two-second cycle. The contact detector
 # and renderer both consume the same beat sequence.
 _PATTERNS={
@@ -54,23 +63,33 @@ def duel_pose_controls(t,style):
         return {"lean":b.lean,"guard":b.guard}
     return {"lean":0.,"guard":0.}
 
-def duel_layout(t,width,height,*,style="classic"):
-    if not isfinite(t) or min(width,height)<=0:raise ValueError("Invalid duel layout")
-    s=min(width/640,height/360)
+def duel_pose_states(t,style):
+    """Return left/right (reach, control dictionary) used by render and collision."""
     phase=t%2
+    if isinstance(style,DuelPair):
+        a=sample_beats(style.left.beats,phase);b=sample_beats(style.right.beats,phase)
+        return ((a.reach,{"lean":a.lean,"guard":a.guard}),(b.reach,{"lean":b.lean,"guard":b.guard}))
     if isinstance(style,DuelPattern):beats=style.beats
     else:
         if style not in _PATTERNS:raise ValueError("Unknown duel style")
         beats=_PATTERNS[style]
-    beat=sample_beats(beats,phase)
-    gap=(125-(beat.reach-25)*2.2)*s
-    return phase,s,gap,beat.reach
+    beat=sample_beats(beats,phase);controls=duel_pose_controls(t,style)
+    return ((beat.reach,controls),(beat.reach,controls))
+
+def duel_layout(t,width,height,*,style="classic"):
+    if not isfinite(t) or min(width,height)<=0:raise ValueError("Invalid duel layout")
+    s=min(width/640,height/360)
+    phase=t%2
+    (left,_),(right,_)=duel_pose_states(t,style)
+    reach=(left+right)/2
+    gap=(125-(reach-25)*2.2)*s
+    return phase,s,gap,reach
 
 def contact_at(t,width,height,ik=False,*,style="classic"):
     phase,s,gap,reach=duel_layout(t,width,height,style=style)
-    controls=duel_pose_controls(t,style)
-    a=fighter_fist_center(width/2-gap,height*.83,phase,s,1,reach,ik,**controls)
-    b=fighter_fist_center(width/2+gap,height*.83,phase+.6,s,-1,reach,ik,**controls)
+    (left,lc),(right,rc)=duel_pose_states(t,style)
+    a=fighter_fist_center(width/2-gap,height*.83,phase,s,1,left,ik,**lc)
+    b=fighter_fist_center(width/2+gap,height*.83,phase+.6,s,-1,right,ik,**rc)
     if hypot(a[0]-b[0],a[1]-b[1])>14*s:return None
     return Contact(phase,(a[0]+b[0])/2,(a[1]+b[1])/2)
 
@@ -104,9 +123,9 @@ def swept_circle_contact(a0,b0,a1,b1,radius_sum):
 
 def fist_pair_at(t,width,height,ik=False,*,style="classic"):
     phase,s,gap,reach=duel_layout(t,width,height,style=style)
-    controls=duel_pose_controls(t,style)
-    a=fighter_fist_center(width/2-gap,height*.83,phase,s,1,reach,ik,**controls)
-    b=fighter_fist_center(width/2+gap,height*.83,phase+.6,s,-1,reach,ik,**controls)
+    (left,lc),(right,rc)=duel_pose_states(t,style)
+    a=fighter_fist_center(width/2-gap,height*.83,phase,s,1,left,ik,**lc)
+    b=fighter_fist_center(width/2+gap,height*.83,phase+.6,s,-1,right,ik,**rc)
     return a,b,14*s
 
 def contact_entries(samples,radius):
