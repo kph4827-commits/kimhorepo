@@ -50,9 +50,11 @@ class DuelPair:
     left: DuelPattern
     right: DuelPattern
     root_beats: tuple[RootBeat,...] = ()
+    plant_feet: bool = False
     def __post_init__(self):
         if not isinstance(self.left,DuelPattern) or not isinstance(self.right,DuelPattern):
             raise ValueError("Expected two custom duel patterns")
+        if type(self.plant_feet) is not bool:raise ValueError("Invalid foot-plant option")
         beats=tuple(self.root_beats);object.__setattr__(self,"root_beats",beats)
         if beats:
             if not 2<=len(beats)<=64 or any(not isinstance(b,RootBeat) or not all(isfinite(v) for v in (b.time,b.left,b.right)) or max(abs(b.left),abs(b.right))>60 for b in beats):

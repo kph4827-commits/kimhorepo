@@ -33,7 +33,7 @@ def fighter_fist_center(x,y,t,scale=1,direction=1,reach=35,ik=False,*,lean=0.,gu
     left=round(x-side/2);top=round(y-70*scale-side/2)
     return (left+fx*factor,top+fy*factor)
 
-def pose_fighter(frame,x,y,t,scale=1,direction=1,reach=35,color=(45,125,210), *, ik=False,lean=0.,guard=0.):
+def pose_fighter(frame,x,y,t,scale=1,direction=1,reach=35,color=(45,125,210), *, ik=False,lean=0.,guard=0.,feet=None):
     if scale<=0 or direction not in (-1,1):raise ValueError("Invalid fighter")
     im=Image.new("RGBA",(180,180));d=ImageDraw.Draw(im)
     ink=(22,25,38);skin=(239,190,151)
@@ -45,7 +45,7 @@ def pose_fighter(frame,x,y,t,scale=1,direction=1,reach=35,color=(45,125,210), *,
         d.line(points,fill=ink,width=w+4,joint="curve")
         d.line(points,fill=c,width=w,joint="curve")
     for sign,key in [(-1,"left"),(1,"right")]:
-        dx,dy=gait[key]
+        dx,dy=gait[key] if feet is None else feet[key]
         foot=(90+sign*23+dx,160+dy)
         if ik:
             leg=solve_leg((cx,hip),foot,bend=sign,ground_y=160)
