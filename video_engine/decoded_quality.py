@@ -93,3 +93,40 @@ def compare_mp4(path,reference_frames,*,max_pixels=3840*2160,structural=False,bl
         result.update(block_luma_ssim=similarity/count,worst_frame_block_ssim=worst_ssim,
                       worst_ssim_frame=worst_ssim_frame)
     return result
+
+def compare_timed_mp4(path,reference,*,tolerance_ms=1.,max_frame_mae=8.,relative=True,max_pixels=3840*2160,max_frames=100000):
+    """Stream ordered (PTS, Pillow image) references and decoded frames/PTS.
+
+    Flag timing and pixel errors separately and together. No frame matching by
+    nearest time or interpolation; missing frames fail rather than shifting.
+    """
+    from math import isfinite
+    from .frame_timing import _video_pts
+    if not all(isfinite(v) for v in (tolerance_ms,max_frame_mae)) or tolerance_ms<0 or not 0<=max_frame_mae<=255:
+        raise ValueError("Invalid comparison thresholds")
+    if type(relative) is not bool or type(max_frames) is not int or max_frames<1:raise ValueError("Invalid comparison settings")
+    path,w,h,codec=_metadata(path,max_pixels)
+    count=timing_bad=pixel_bad=joint_bad=0;max_time=max_mae=0.;total_mae=0.
+    first_ref=first_actual=prev_ref=prev_actual=None
+    missing=object()
+    with closing(_decode_rgb(path,w,h)) as decoded,closing(_video_pts(path)) as timestamps:
+        for ref,actual,pts in zip_longest(reference,decoded,timestamps,fillvalue=missing):
+            if count>=max_frames:raise ValueError("Timed comparison frame limit exceeded")
+            if ref is missing or actual is missing or pts is missing:
+                raise ValueError("Reference/image/timestamp count mismatch")
+            ref_pts,im=ref
+            if not isfinite(ref_pts) or not isfinite(pts):raise ValueError("Invalid timestamp")
+            if count and (ref_pts<=prev_ref or pts<=prev_actual):raise ValueError("Nonincreasing timestamps")
+            if im.size!=(w,h):raise ValueError("Reference size mismatch")
+            if not count:first_ref,first_actual=ref_pts,pts
+            dt=abs((pts-first_actual)-(ref_pts-first_ref) if relative else pts-ref_pts)*1000
+            error=np.asarray(im.convert("RGB"),dtype=np.float32)-np.asarray(actual,dtype=np.float32)
+            mae=float(np.abs(error).mean(dtype=np.float64))
+            tbad=dt>tolerance_ms;pbad=mae>max_frame_mae
+            timing_bad+=tbad;pixel_bad+=pbad;joint_bad+=tbad and pbad
+            max_time=max(max_time,dt);max_mae=max(max_mae,mae);total_mae+=mae
+            prev_ref,prev_actual=ref_pts,pts;count+=1
+    if not count:raise ValueError("No frames")
+    return {"frames":count,"codec":codec,"timing_bad_frames":timing_bad,"pixel_bad_frames":pixel_bad,
+            "joint_bad_frames":joint_bad,"max_timing_error_ms":max_time,"max_frame_mae":max_mae,
+            "mean_mae":total_mae/count,"passed":not(timing_bad or pixel_bad)}
