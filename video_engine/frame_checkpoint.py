@@ -6,6 +6,7 @@ transactional writes on a local filesystem; this is not a PC/mobile network lock
 from contextlib import closing
 import hashlib
 import sqlite3
+from .work_lease import verify_lease
 
 
 class FrameCheckpoint:
@@ -48,13 +49,17 @@ class FrameCheckpoint:
             raise ValueError(f"Corrupt checkpoint frame {index}")
         return data
 
-    def put(self,index,data):
+    def put(self,index,data,*,lease=None):
         self._index(index)
         if not isinstance(data,bytes) or len(data)!=self.size:
             raise ValueError("Invalid raw frame")
         digest=self._digest(data)
         with closing(self._connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
+            if lease is not None:
+                if lease.scope!=self.identity[0]:
+                    raise ValueError("Lease scope must match checkpoint job key")
+                verify_lease(db,lease)
             row=db.execute("SELECT sha,data FROM frame WHERE idx=?",(index,)).fetchone()
             if row is None:
                 db.execute("INSERT INTO frame VALUES(?,?,?)",(index,data,digest))
