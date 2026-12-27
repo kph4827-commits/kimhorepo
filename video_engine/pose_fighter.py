@@ -3,6 +3,7 @@ from PIL import Image,ImageDraw
 from .transform import sprite
 from .footwork import footwork
 from .arm_ik import solve_arm
+from .leg_ik import solve_leg
 
 def pose_fighter(frame,x,y,t,scale=1,direction=1,reach=35,color=(45,125,210), *, ik=False):
     if scale<=0 or direction not in (-1,1):raise ValueError("Invalid fighter")
@@ -17,7 +18,12 @@ def pose_fighter(frame,x,y,t,scale=1,direction=1,reach=35,color=(45,125,210), *,
     for sign,key in [(-1,"left"),(1,"right")]:
         dx,dy=gait[key]
         foot=(90+sign*23+dx,160+dy)
-        limb([(cx,hip),(cx+sign*16+dx*.4,136+dy*.5),foot],15,color)
+        if ik:
+            leg=solve_leg((cx,hip),foot,bend=sign,ground_y=160)
+            foot=leg.ankle
+            limb([leg.hip,leg.knee,leg.ankle],15,color)
+        else:
+            limb([(cx,hip),(cx+sign*16+dx*.4,136+dy*.5),foot],15,color)
         d.ellipse((foot[0]-9,foot[1]-4,foot[0]+9,foot[1]+5),fill=ink)
     d.polygon([(cx-18,65+by),(cx+18,65+by),(cx+12,hip),(cx-12,hip)],fill=color,outline=ink,width=3)
     limb([(cx-15,72+by),(cx-32,90+by),(cx-35,68+by)],12,color)
