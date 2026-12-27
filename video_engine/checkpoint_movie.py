@@ -32,7 +32,8 @@ def make_checkpointed_movie(renderer,destination,cache_path,*,input_fingerprint,
     With exclusive=True, the same local DB guards frame writes and final publish.
     All competing callers must opt in; this is not a distributed lock.
     Periodic disk checks are conservative estimates. max_output_bytes limits
-    publication only, not temporary disk consumption by FFmpeg.
+    publication and checks staged files between frames. FFmpeg buffering and
+    final flush can exceed the monitored size before the next check.
     """
     if any(type(v) is not int or v<=0 or v%2 for v in (width,height)):
         raise ValueError("Expected positive even dimensions")
@@ -75,9 +76,19 @@ def make_checkpointed_movie(renderer,destination,cache_path,*,input_fingerprint,
     def check_output(path):
         if max_output_bytes is not None and path.stat().st_size>max_output_bytes:
             raise ValueError("Encoded output exceeds publication limit")
-    def frames():
+    def check_staged(directory):
+        if max_output_bytes is None or directory is None:return
+        # This is our private TemporaryDirectory, not the user's output folder.
+        total=0
+        for file in Path(directory).glob("*.mp4"):
+            try:total+=file.stat().st_size
+            except FileNotFoundError:pass
+        if total>max_output_bytes:
+            raise ValueError("Staged encoding exceeds monitored output limit")
+    def frames(staging_directory=None):
         nonlocal reused,rendered
         for i in range(frame_count):
+            check_staged(staging_directory)
             if disk_check_interval is not None and i>0 and i%disk_check_interval==0:check_space()
             if heartbeat:heartbeat.check()
             if lease_store:lease_store.renew(lease,lease_ttl)
@@ -97,7 +108,7 @@ def make_checkpointed_movie(renderer,destination,cache_path,*,input_fingerprint,
             dest=Path(destination).resolve()
             with LeaseHeartbeat(lease_store,lease,lease_ttl) as heartbeat, TemporaryDirectory(dir=dest.parent) as d:
                 staged=Path(d)/"movie.mp4"
-                count=encode_mp4(frames(),staged,width,height,fps)
+                count=encode_mp4(frames(d),staged,width,height,fps)
                 heartbeat.check()
                 check_output(staged)
                 # An expired/replaced lease cannot publish the staged output.
@@ -106,7 +117,7 @@ def make_checkpointed_movie(renderer,destination,cache_path,*,input_fingerprint,
             dest=Path(destination).resolve()
             with TemporaryDirectory(dir=dest.parent) as d:
                 staged=Path(d)/"movie.mp4"
-                count=encode_mp4(frames(),staged,width,height,fps)
+                count=encode_mp4(frames(d),staged,width,height,fps)
                 check_output(staged)
                 os.replace(staged,dest)
         else:
