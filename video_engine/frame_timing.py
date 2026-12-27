@@ -62,3 +62,42 @@ def inspect_frame_timing(path,**settings):
     path=Path(path).resolve(strict=True)
     with closing(_video_pts(path)) as stamps:
         return timing_report(stamps,**settings)
+
+def vfr_timing_report(timestamps,*,min_gap_ms=1.,max_gap_ms=250.,expected_frames=None,max_frames=100000):
+    """VFR-specific policy: monotonic PTS and interval bounds, no CFR drift.
+
+    Thresholds are caller-calibrated for the intended content, not universal.
+    A one-frame video has no measurable gaps.
+    """
+    if not all(isfinite(v) for v in (min_gap_ms,max_gap_ms)) or not 0<min_gap_ms<=max_gap_ms:
+        raise ValueError("Invalid VFR gap bounds")
+    if type(max_frames) is not int or max_frames<1:raise ValueError("Invalid frame limit")
+    if expected_frames is not None and (type(expected_frames) is not int or not 1<=expected_frames<=max_frames):
+        raise ValueError("Invalid expected frame count")
+    first=previous=None;count=reverse=short=long=0;smallest=largest=None
+    for pts in timestamps:
+        if count>=max_frames:raise ValueError("Frame timing limit exceeded")
+        if not isfinite(pts):raise ValueError("Missing or invalid frame timestamp")
+        if first is None:first=pts
+        else:
+            gap=(pts-previous)*1000
+            if gap<=0:reverse+=1
+            else:
+                smallest=gap if smallest is None else min(smallest,gap)
+                largest=gap if largest is None else max(largest,gap)
+                if gap<min_gap_ms-1e-6:short+=1
+                if gap>max_gap_ms+1e-6:long+=1
+        previous=pts;count+=1
+    if not count:raise ValueError("No frame timestamps")
+    reasons=[]
+    if reverse:reasons.append("nonincreasing_pts")
+    if short:reasons.append("short_frame_gap")
+    if long:reasons.append("long_frame_gap")
+    if expected_frames is not None and count!=expected_frames:reasons.append("frame_count_mismatch")
+    return {"mode":"vfr","frames":count,"first_pts_seconds":first,"last_pts_seconds":previous,
+            "min_gap_ms":smallest,"max_gap_ms":largest,"nonincreasing":reverse,
+            "short_gaps":short,"long_gaps":long,"passed":not reasons,"reasons":tuple(reasons)}
+
+def inspect_vfr_timing(path,**settings):
+    path=Path(path).resolve(strict=True)
+    with closing(_video_pts(path)) as stamps:return vfr_timing_report(stamps,**settings)
