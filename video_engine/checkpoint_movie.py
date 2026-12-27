@@ -10,6 +10,8 @@ from uuid import uuid4
 from .work_lease import LeaseStore,LeaseLost,LeaseHeartbeat
 
 from .frame_checkpoint import FrameCheckpoint
+from .checkpoint_storage import cache_stats
+from .render_disk_budget import require_render_disk
 from .encode import encode_mp4
 
 @dataclass(frozen=True)
@@ -21,7 +23,8 @@ class CheckpointMovieResult:
 
 
 def make_checkpointed_movie(renderer,destination,cache_path,*,input_fingerprint,
-                            renderer_version,width,height,fps,duration,max_raw_bytes,exclusive=False,lease_owner=None,lease_ttl=120.):
+                            renderer_version,width,height,fps,duration,max_raw_bytes,exclusive=False,lease_owner=None,lease_ttl=120.,
+                            disk_reserve_bytes=None,output_estimate_bytes=None):
     """Resume immutable raw RGBA frames; encode output atomically after rendering.
 
     input_fingerprint and renderer_version must change for changed assets/code.
@@ -37,6 +40,12 @@ def make_checkpointed_movie(renderer,destination,cache_path,*,input_fingerprint,
         raise ValueError("Input fingerprint and renderer version required")
     if type(max_raw_bytes) is not int or max_raw_bytes<1:
         raise ValueError("Invalid raw quota")
+    if disk_reserve_bytes is not None and (type(disk_reserve_bytes) is not int or disk_reserve_bytes<0):
+        raise ValueError("Invalid disk reserve")
+    if output_estimate_bytes is not None and (type(output_estimate_bytes) is not int or output_estimate_bytes<0):
+        raise ValueError("Invalid output estimate")
+    if output_estimate_bytes is not None and disk_reserve_bytes is None:
+        raise ValueError("Output estimate requires disk preflight")
     if Path(destination).resolve()==Path(cache_path).resolve():
         raise ValueError("Cache and destination must be different")
     frame_count=math.ceil(duration*fps)
@@ -68,6 +77,11 @@ def make_checkpointed_movie(renderer,destination,cache_path,*,input_fingerprint,
             yield data
 
     try:
+        if disk_reserve_bytes is not None:
+            saved=cache_stats(cache_path).raw_payload_bytes
+            require_render_disk(cache_path,destination,missing_frame_bytes=max(0,raw_bytes-saved),
+                output_estimate_bytes=raw_bytes if output_estimate_bytes is None else output_estimate_bytes,
+                reserve_bytes=disk_reserve_bytes)
         if lease_store:
             dest=Path(destination).resolve()
             with LeaseHeartbeat(lease_store,lease,lease_ttl) as heartbeat, TemporaryDirectory(dir=dest.parent) as d:
