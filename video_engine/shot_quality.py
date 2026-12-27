@@ -34,20 +34,30 @@ class ShotQualityAccumulator:
         r["max_frame_mae"]=max(r["max_frame_mae"],mae);r["sum_mae"]+=mae
         if self.min_block_ssim is not None:
             r["structural_bad_frames"]+=ssim<self.min_block_ssim;r["min_block_ssim"]=min(r["min_block_ssim"],ssim);r["sum_ssim"]+=ssim
-    def add_gap(self,start,end,threshold_ms):
+    def add_gap(self,start,end,threshold_ms,*,detail_limit=0):
         """Allocate the excess part of an ordered reference gap to shot windows."""
         if not all(isfinite(v) for v in (start,end,threshold_ms)) or start<0 or end<=start or threshold_ms<=0:raise ValueError("Invalid reference gap")
         start+=threshold_ms/1000
-        if start>=end:return
+        if start>=end:return {"segments":[],"omitted_segments":0}
         while self.gap_index<len(self.rows) and self.rows[self.gap_index]["end_seconds"]<=start:self.gap_index+=1
-        assigned=0.
+        if type(detail_limit) is not int or not 0<=detail_limit<=64:raise ValueError("Invalid gap detail limit")
+        assigned=0.;cursor=start;segments=[];count=0
+        def segment(a,b,name):
+            nonlocal count
+            if b-a<=1e-12:return
+            count+=1
+            if len(segments)<detail_limit:segments.append({"start_seconds":a,"end_seconds":b,"shot":name})
         for i in range(self.gap_index,len(self.rows)):
             r=self.rows[i]
             if r["start_seconds"]>=end:break
             overlap=max(0.,min(end,r["end_seconds"])-max(start,r["start_seconds"]))*1000
             if overlap>1e-9:
+                a=max(start,r["start_seconds"]);b=min(end,r["end_seconds"])
+                segment(cursor,a,None);segment(a,b,r["name"]);cursor=b
                 r["gap_intervals"]+=1;r["gap_excess_ms"]+=overlap;assigned+=overlap
+        segment(cursor,end,None)
         self.unassigned_gap_ms+=max(0.,(end-start)*1000-assigned)
+        return {"segments":segments,"omitted_segments":count-len(segments)}
 
     def report(self):
         rows=[]

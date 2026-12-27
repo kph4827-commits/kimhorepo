@@ -94,7 +94,7 @@ def compare_mp4(path,reference_frames,*,max_pixels=3840*2160,structural=False,bl
                       worst_ssim_frame=worst_ssim_frame)
     return result
 
-def compare_timed_mp4(path,reference,*,tolerance_ms=1.,max_frame_mae=8.,relative=True,max_pixels=3840*2160,max_frames=100000,shot_windows=None,min_frame_block_ssim=None,block=8,max_unassigned_fraction=None,require_all_shots=False,max_reference_gap_ms=None,high_failure_fraction=.25):
+def compare_timed_mp4(path,reference,*,tolerance_ms=1.,max_frame_mae=8.,relative=True,max_pixels=3840*2160,max_frames=100000,shot_windows=None,min_frame_block_ssim=None,block=8,max_unassigned_fraction=None,require_all_shots=False,max_reference_gap_ms=None,high_failure_fraction=.25,max_gap_events=100):
     """Stream ordered (PTS, Pillow image) references and decoded frames/PTS.
 
     Flag timing and pixel errors separately and together. No frame matching by
@@ -111,6 +111,7 @@ def compare_timed_mp4(path,reference,*,tolerance_ms=1.,max_frame_mae=8.,relative
     from .shot_quality import ShotQualityAccumulator
     if min_frame_block_ssim is not None and (not isfinite(min_frame_block_ssim) or not -1<=min_frame_block_ssim<=1 or type(block) is not int or block<1):
         raise ValueError("Invalid structural settings")
+    if type(max_gap_events) is not int or not 0<=max_gap_events<=1000:raise ValueError("Invalid gap event limit")
     if max_reference_gap_ms is not None and (not isfinite(max_reference_gap_ms) or max_reference_gap_ms<=0):raise ValueError("Invalid reference gap threshold")
     if shot_windows is None and (max_unassigned_fraction is not None or require_all_shots):raise ValueError("Coverage policy requires shot windows")
     shots=ShotQualityAccumulator(shot_windows,min_block_ssim=min_frame_block_ssim,max_unassigned_fraction=max_unassigned_fraction,require_all_shots=require_all_shots,high_failure_fraction=high_failure_fraction) if shot_windows is not None else None
@@ -120,7 +121,7 @@ def compare_timed_mp4(path,reference,*,tolerance_ms=1.,max_frame_mae=8.,relative
     path,w,h,codec=_metadata(path,max_pixels)
     count=timing_bad=pixel_bad=joint_bad=structural_bad=0;max_time=max_mae=0.;total_mae=total_ssim=0.;min_ssim=1.
     first_ref=first_actual=prev_ref=prev_actual=None
-    largest_gap=0.;gap_bad=0;gap_excess=0.
+    largest_gap=0.;gap_bad=0;gap_excess=0.;gap_events=[]
     missing=object()
     with closing(_decode_rgb(path,w,h)) as decoded,closing(_video_pts(path)) as timestamps:
         for ref,actual,pts in zip_longest(reference,decoded,timestamps,fillvalue=missing):
@@ -136,7 +137,11 @@ def compare_timed_mp4(path,reference,*,tolerance_ms=1.,max_frame_mae=8.,relative
                 gap=(ref_pts-prev_ref)*1000;largest_gap=max(largest_gap,gap)
                 if max_reference_gap_ms is not None and gap>max_reference_gap_ms+1e-9:
                     gap_bad+=1;gap_excess+=gap-max_reference_gap_ms
-                    if shots is not None:shots.add_gap(prev_ref-first_ref,ref_pts-first_ref,max_reference_gap_ms)
+                    start=prev_ref-first_ref;end=ref_pts-first_ref;keep=len(gap_events)<max_gap_events
+                    detail=shots.add_gap(start,end,max_reference_gap_ms,detail_limit=32 if keep else 0) if shots is not None else None
+                    if keep:
+                        gap_events.append({"start_seconds":start,"end_seconds":end,"excess_start_seconds":start+max_reference_gap_ms/1000,
+                            "excess_ms":gap-max_reference_gap_ms,"shot_segments":detail})
             dt=abs((pts-first_actual)-(ref_pts-first_ref) if relative else pts-ref_pts)*1000
             error=np.asarray(im.convert("RGB"),dtype=np.float32)-np.asarray(actual,dtype=np.float32)
             mae=float(np.abs(error).mean(dtype=np.float64))
@@ -154,7 +159,7 @@ def compare_timed_mp4(path,reference,*,tolerance_ms=1.,max_frame_mae=8.,relative
             "joint_bad_frames":joint_bad,"max_timing_error_ms":max_time,"max_frame_mae":max_mae,
             "mean_mae":total_mae/count,"passed":not(timing_bad or pixel_bad)}
     if min_frame_block_ssim is not None:result.update(structural_bad_frames=structural_bad,mean_block_ssim=total_ssim/count,min_block_ssim=min_ssim,passed=result["passed"] and not structural_bad)
-    result["reference_gaps"]={"intervals":count-1,"largest_gap_ms":largest_gap if count>1 else None,"threshold_ms":max_reference_gap_ms,"excess_intervals":gap_bad,"total_excess_ms":gap_excess}
+    result["reference_gaps"]={"intervals":count-1,"largest_gap_ms":largest_gap if count>1 else None,"threshold_ms":max_reference_gap_ms,"excess_intervals":gap_bad,"total_excess_ms":gap_excess,"events":gap_events,"omitted_events":gap_bad-len(gap_events)}
     if gap_bad:result["passed"]=False
     if shots is not None:
         result.update(shots.report());result["passed"]=result["passed"] and result["shot_coverage"]["coverage_passed"]
