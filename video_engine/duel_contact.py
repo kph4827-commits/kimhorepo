@@ -20,8 +20,8 @@ class Contact:
 class DuelPattern:
     """Caller-authored reusable two-second reach pattern.
 
-    End state must equal the initial state for looping. Lean/guard are
-    validated but the current duel renderer only uses reach.
+    End state must equal the initial state for looping. Custom lean and guard
+    control the upper body and fist geometry; named presets retain legacy poses.
     """
     beats: tuple[Beat,...]
     def __post_init__(self):
@@ -48,6 +48,12 @@ _PATTERNS={
 def duel_styles():
     return tuple(_PATTERNS)
 
+def duel_pose_controls(t,style):
+    if isinstance(style,DuelPattern):
+        b=sample_beats(style.beats,t%2)
+        return {"lean":b.lean,"guard":b.guard}
+    return {"lean":0.,"guard":0.}
+
 def duel_layout(t,width,height,*,style="classic"):
     if not isfinite(t) or min(width,height)<=0:raise ValueError("Invalid duel layout")
     s=min(width/640,height/360)
@@ -62,8 +68,9 @@ def duel_layout(t,width,height,*,style="classic"):
 
 def contact_at(t,width,height,ik=False,*,style="classic"):
     phase,s,gap,reach=duel_layout(t,width,height,style=style)
-    a=fighter_fist_center(width/2-gap,height*.83,phase,s,1,reach,ik)
-    b=fighter_fist_center(width/2+gap,height*.83,phase+.6,s,-1,reach,ik)
+    controls=duel_pose_controls(t,style)
+    a=fighter_fist_center(width/2-gap,height*.83,phase,s,1,reach,ik,**controls)
+    b=fighter_fist_center(width/2+gap,height*.83,phase+.6,s,-1,reach,ik,**controls)
     if hypot(a[0]-b[0],a[1]-b[1])>14*s:return None
     return Contact(phase,(a[0]+b[0])/2,(a[1]+b[1])/2)
 
@@ -97,8 +104,9 @@ def swept_circle_contact(a0,b0,a1,b1,radius_sum):
 
 def fist_pair_at(t,width,height,ik=False,*,style="classic"):
     phase,s,gap,reach=duel_layout(t,width,height,style=style)
-    a=fighter_fist_center(width/2-gap,height*.83,phase,s,1,reach,ik)
-    b=fighter_fist_center(width/2+gap,height*.83,phase+.6,s,-1,reach,ik)
+    controls=duel_pose_controls(t,style)
+    a=fighter_fist_center(width/2-gap,height*.83,phase,s,1,reach,ik,**controls)
+    b=fighter_fist_center(width/2+gap,height*.83,phase+.6,s,-1,reach,ik,**controls)
     return a,b,14*s
 
 def contact_entries(samples,radius):
