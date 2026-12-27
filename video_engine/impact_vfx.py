@@ -53,3 +53,17 @@ def impact_overlay(frame, t, events):
                       width=rng.randint(1,3))
         base = Image.alpha_composite(base,layer)
     return base
+
+
+def duel_impact_events(seconds, width, height, seed=0):
+    """Generate an on-screen VFX track at the original duel's .65 s beat.
+
+    The track is resolution-scaled and is shared with export audio timing.
+    """
+    if not isfinite(seconds) or not 0 < seconds <= 60:
+        raise ValueError("Invalid duel duration")
+    if any(type(v) is not int or v < 1 for v in (width,height)) or type(seed) is not int:
+        raise ValueError("Invalid resolution or seed")
+    scale=min(width/640,height/360)
+    return tuple(Impact(i*2+.65,width*.5,height*.63,70*scale,.32,seed+i)
+                 for i in range(int(seconds/2)+1) if i*2+.65<seconds)
