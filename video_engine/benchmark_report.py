@@ -16,13 +16,13 @@ def benchmark_environment():
             "logical_cpu_count":os.cpu_count(),"python_version":platform.python_version(),
             "ffmpeg":ffmpeg}
 
-def benchmark_load_sample():
+def benchmark_load_sample(stage="report_write"):
     """Diagnostic instantaneous host load; deliberately excluded from identity."""
     try:load=list(os.getloadavg())
     except (AttributeError,OSError):load=None
-    return {"load_average_1_5_15m":load,"sampled_at":"report_write"}
+    return {"load_average_1_5_15m":load,"sampled_at":stage}
 
-def write_benchmark_report(rows,summary,destination,*,environment=None):
+def write_benchmark_report(rows,summary,destination,*,environment=None,run_load=None):
     """Atomically write versioned JSON with per-scene/profiles and host data.
 
     Source frame factories and assets are not serialized, only result metadata.
@@ -34,6 +34,7 @@ def write_benchmark_report(rows,summary,destination,*,environment=None):
     payload={"schema_version":1,"environment":benchmark_environment() if environment is None else dict(environment),
              "host_load":benchmark_load_sample(),"scenes":[asdict(r) for r in rows],"profiles":[asdict(p) for p in summary],
              "notes":"Wall-time includes rendering and encoder startup. RGB pixel error is not perceptual quality."}
+    if run_load is not None:payload["run_load"]=run_load
     encoded=json.dumps(payload,ensure_ascii=False,indent=2,allow_nan=False)+"\n"
     tmp=None
     try:
@@ -43,3 +44,16 @@ def write_benchmark_report(rows,summary,destination,*,environment=None):
     finally:
         if tmp is not None:tmp.unlink(missing_ok=True)
     return json.loads(encoded)
+
+def run_benchmark_report(scenes,profiles,destination,*,repetitions=3,max_frames=300):
+    """Run measured scene suite and bracket it with diagnostic host load samples.
+
+    Reject environment identity change across the run. Report-write load remains
+    separate; before/after load averages are not isolated encoder utilization.
+    """
+    from .encoding_suite import benchmark_scene_suite
+    env=benchmark_environment();before=benchmark_load_sample("before_suite")
+    rows,summary=benchmark_scene_suite(scenes,profiles,repetitions=repetitions,max_frames=max_frames)
+    after=benchmark_load_sample("after_suite")
+    if benchmark_environment()!=env:raise ValueError("Benchmark environment changed during suite")
+    return write_benchmark_report(rows,summary,destination,environment=env,run_load={"before":before,"after":after})

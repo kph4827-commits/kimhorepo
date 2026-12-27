@@ -88,6 +88,7 @@ class RepeatedEncodingMeasurement:
     median_output_bytes: float
     input_sha256: str
     rgb_quality: RepeatedRGBQuality | None = None
+    median_absolute_deviation_seconds: float | None = None
 
     @property
     def median_frames_per_second(self):
@@ -130,5 +131,5 @@ def benchmark_repeated(frame_factory,profiles,*,width,height,fps,repetitions=3,m
             quality=RepeatedRGBQuality(median(q.mean_absolute_error for q in scores),mse,
                 10*log10(255**2/mse) if mse else None,max(q.worst_frame_mae for q in scores))
         reports.append(RepeatedEncodingMeasurement(profile,identity[0],len(runs),median(durations),
-            min(durations),max(durations),median(r.output_bytes for r in runs),identity[1],quality))
+            min(durations),max(durations),median(r.output_bytes for r in runs),identity[1],quality,median(abs(v-median(durations)) for v in durations)))
     return tuple(reports)
