@@ -16,6 +16,27 @@ class Contact:
     def kind(self):
         return "heavy" if self.strength>=.65 else "glancing"
 
+@dataclass(frozen=True)
+class DuelPattern:
+    """Caller-authored reusable two-second reach pattern.
+
+    End state must equal the initial state for looping. Lean/guard are
+    validated but the current duel renderer only uses reach.
+    """
+    beats: tuple[Beat,...]
+    def __post_init__(self):
+        beats=tuple(self.beats)
+        object.__setattr__(self,"beats",beats)
+        if not 2<=len(beats)<=64 or any(not isinstance(b,Beat) for b in beats):
+            raise ValueError("Expected 2–64 choreography beats")
+        for b in beats:
+            if not all(isfinite(v) for v in (b.time,b.reach,b.lean,b.guard)) or not (0<=b.reach<=70 and -1<=b.lean<=1 and 0<=b.guard<=1):
+                raise ValueError("Invalid choreography beat range")
+        if beats[0].time!=0 or beats[-1].time!=2 or any(a.time>=b.time for a,b in zip(beats,beats[1:])):
+            raise ValueError("Expected strictly increasing beats from 0 to 2 seconds")
+        if (beats[0].reach,beats[0].lean,beats[0].guard)!=(beats[-1].reach,beats[-1].lean,beats[-1].guard):
+            raise ValueError("Loop endpoint state mismatch")
+
 # Original scripted patterns share a two-second cycle. The contact detector
 # and renderer both consume the same beat sequence.
 _PATTERNS={
@@ -31,8 +52,11 @@ def duel_layout(t,width,height,*,style="classic"):
     if not isfinite(t) or min(width,height)<=0:raise ValueError("Invalid duel layout")
     s=min(width/640,height/360)
     phase=t%2
-    if style not in _PATTERNS:raise ValueError("Unknown duel style")
-    beat=sample_beats(_PATTERNS[style],phase)
+    if isinstance(style,DuelPattern):beats=style.beats
+    else:
+        if style not in _PATTERNS:raise ValueError("Unknown duel style")
+        beats=_PATTERNS[style]
+    beat=sample_beats(beats,phase)
     gap=(125-(beat.reach-25)*2.2)*s
     return phase,s,gap,beat.reach
 
