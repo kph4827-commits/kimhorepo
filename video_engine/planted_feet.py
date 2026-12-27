@@ -88,3 +88,34 @@ def choose_root_damping(style,width,height,*,target_reduction=.75,max_contact_sh
         results.append({"damping":d,"travel_px":t,"reduction":reduction,"clamped_samples":c,"contact_shift_seconds":shift,"eligible":ok})
         if ok:return s,{"target_met":True,"baseline_travel_px":travel,"selected":results[-1],"trials":results}
     return baseline,{"target_met":False,"baseline_travel_px":travel,"selected":None,"trials":results}
+
+def evaluate_damping_suite(cases,width,height,*,target_reduction=.75,max_contact_shift=.12,
+                           candidates=(0,.2,.4,.5,.6,.65,.7,.75,.8),samples_per_second=24,min_contacts=1):
+    """Evaluate independent named planted duel patterns, with explicit coverage.
+
+    Each chosen style is independent. Cases with insufficient baseline contacts
+    are not treated as success, even when stance travel can be reduced.
+    """
+    from dataclasses import replace
+    from .duel_contact import DuelPair,duel_contacts
+    cases=tuple(cases);candidates=tuple(candidates)
+    if not 1<=len(cases)<=32 or type(min_contacts) is not int or not 1<=min_contacts<=20:raise ValueError("Invalid suite limits")
+    names=set();chosen={};rows=[]
+    for name,style in cases:
+        if not isinstance(name,str) or not name.strip() or name in names:raise ValueError("Invalid case name")
+        if not isinstance(style,DuelPair) or not style.plant_feet:raise ValueError("Expected planted duel")
+        names.add(name)
+        baseline=replace(style,root_damping=0.)
+        contacts=len(duel_contacts(width,height,True,style=baseline))
+        selection,report=choose_root_damping(style,width,height,target_reduction=target_reduction,
+            max_contact_shift=max_contact_shift,candidates=candidates,samples_per_second=samples_per_second)
+        eligible=contacts>=min_contacts
+        if not eligible:selection=baseline
+        passed=eligible and report["target_met"]
+        chosen[name]=selection
+        rows.append({"case":name,"passed":passed,"eligible":eligible,"baseline_contacts":contacts,
+                     "selected_contacts":len(duel_contacts(width,height,True,style=selection)),
+                     "selected_damping":selection.root_damping,"search":report,
+                     "reason":"insufficient_baseline_contacts" if not eligible else "target_met" if passed else "target_not_met"})
+    return chosen,{"passed":all(row["passed"] for row in rows),"case_count":len(rows),
+                   "passed_cases":sum(row["passed"] for row in rows),"cases":rows}
