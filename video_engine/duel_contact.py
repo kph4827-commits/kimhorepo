@@ -60,18 +60,46 @@ def fist_pair_at(t,width,height,ik=False):
     b=fighter_fist_center(width/2+gap,height*.83,phase+.6,s,-1,reach,ik)
     return a,b,14*s
 
+def contact_entries(samples,radius):
+    """Return entry events, ignoring continued overlap; detect tunneled crossings.
+
+    Samples are (time, center_a, center_b) in strictly increasing time order.
+    Motion between samples is linear; no physics or collision response is implied.
+    """
+    if not isfinite(radius) or radius<=0:raise ValueError("Invalid radius")
+    result=[];previous=None
+    for t,a,b in samples:
+        if not isfinite(t) or t<0 or len(a)!=2 or len(b)!=2 or not all(isfinite(v) for v in (*a,*b)):
+            raise ValueError("Invalid contact sample")
+        inside=hypot(a[0]-b[0],a[1]-b[1])<=radius
+        if previous is None:
+            if inside:result.append(Contact(t,(a[0]+b[0])/2,(a[1]+b[1])/2))
+        else:
+            pt,pa,pb,was_inside=previous
+            if t<=pt:raise ValueError("Contact times must increase")
+            if not was_inside:
+                f=swept_circle_contact(pa,pb,a,b,radius)
+                if f is not None:
+                    x=(pa[0]+pb[0]+f*(a[0]-pa[0]+b[0]-pb[0]))/2
+                    y=(pa[1]+pb[1]+f*(a[1]-pa[1]+b[1]-pb[1]))/2
+                    result.append(Contact(pt+f*(t-pt),x,y))
+        previous=t,a,b,inside
+    return tuple(result)
+
 @lru_cache(maxsize=32)
-def first_swept_contact(width,height,ik=False,samples_per_second=120):
-    """Sub-frame overlap candidate, linear approximation between pose samples."""
+def duel_contacts(width,height,ik=False,samples_per_second=120):
+    """All overlap entries within a single scripted cycle."""
     if type(samples_per_second) is not int or not 1<=samples_per_second<=1000:
         raise ValueError("Invalid sample rate")
-    a,b,radius=fist_pair_at(0,width,height,ik)
-    for i in range(1,2*samples_per_second):
-        aa,bb,_=fist_pair_at(i/samples_per_second,width,height,ik)
-        fraction=swept_circle_contact(a,b,aa,bb,radius)
-        if fraction is not None:
-            ax,ay=(v+(w-v)*fraction for v,w in zip(a,aa))
-            bx,by=(v+(w-v)*fraction for v,w in zip(b,bb))
-            return Contact((i-1+fraction)/samples_per_second,(ax+bx)/2,(ay+by)/2)
-        a,b=aa,bb
-    return None
+    _,_,radius=fist_pair_at(0,width,height,ik)
+    def samples():
+        for i in range(2*samples_per_second):
+            t=i/samples_per_second
+            a,b,_=fist_pair_at(t,width,height,ik)
+            yield t,a,b
+    return contact_entries(samples(),radius)
+
+@lru_cache(maxsize=32)
+def first_swept_contact(width,height,ik=False,samples_per_second=120):
+    events=duel_contacts(width,height,ik,samples_per_second)
+    return events[0] if events else None

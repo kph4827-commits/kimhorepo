@@ -3,7 +3,7 @@ from .pose_fighter import pose_fighter
 from PIL import ImageDraw
 from .action import shake_offset
 from .anime_background import night_background
-from .duel_contact import duel_layout,first_swept_contact
+from .duel_contact import duel_layout,duel_contacts
 from .impact_timing import impact_envelope
 from .spotlight import spotlight
 from .action import impact
@@ -21,9 +21,9 @@ def duel_frame(t,width=640,height=360, *, ik=False, contact_vfx=False):
         im=pose_fighter(im,w/2+gap,h*.83,phase+.6,s,-1,reach,(210,75,55),ik=ik)
         strength=impact_envelope(phase,.65)
         if contact_vfx:
-            event=first_swept_contact(w,h,ik)
-            if event is not None and event.phase<=phase<=event.phase+.35:
-                im=impact(im,event.x,event.y,(phase-event.phase)/.35,80*s)
+            for event in duel_contacts(w,h,ik):
+                if event.phase<=phase<=event.phase+.35:
+                    im=impact(im,event.x,event.y,(phase-event.phase)/.35,80*s)
         elif .55<=phase<=.9:
             im=impact(im,w/2,h*.63,(phase-.55)/.35,80*s)
         return spotlight(im,(w/2,h*.63),100*s,strength=strength*.5)
