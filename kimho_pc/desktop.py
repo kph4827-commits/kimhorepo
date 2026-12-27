@@ -9,7 +9,7 @@ from kimho_android.bridge.server import RenderQueue
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 
-VERSION="0.1.0"
+VERSION="0.1.1"
 ROOT=Path(os.environ.get("LOCALAPPDATA",str(Path.home())))/"KimhoAI"
 BG="#f4f8f7";INK="#153b40";ACCENT="#006c65"
 def setup_ffmpeg(root):
@@ -227,6 +227,33 @@ def self_test():
             queue.close()
     print("Packaged MP4 self-test passed",flush=True)
 
+def self_test_ai():
+    """Exercise real, verified first-run provisioning and local server health."""
+    with tempfile.TemporaryDirectory() as d:
+        runtime=LocalRuntime(Path(d)/"models")
+        last={}
+        def progress(name,n,total):
+            pct=n*100//total
+            bucket=pct//10
+            if last.get(name)!=bucket:
+                print(f"{name}: {pct}% ({n}/{total})",flush=True)
+                last[name]=bucket
+        try:
+            print("Starting verified HTTPS downloads and local runtime",flush=True)
+            port=runtime.start(progress)
+            import json,urllib.request
+            opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            req=urllib.request.Request(f"http://127.0.0.1:{port}/v1/chat/completions",
+                data=json.dumps({"model":"local","messages":[{"role":"user","content":"Reply with OK."}],"max_tokens":16,"stream":False}).encode(),
+                headers={"Content-Type":"application/json"})
+            with opener.open(req,timeout=60) as response:
+                result=json.load(response)
+            if not isinstance(result.get("choices"),list) or not result["choices"]:
+                raise RuntimeError("Local model did not return a completion")
+            print("Packaged HTTPS provisioning and local AI self-test passed",flush=True)
+        finally:
+            runtime.stop()
+
 def self_test_main():
     # PyInstaller --windowed programs have no console streams. Capture diagnostics
     # and handle failures without an interactive error dialog in unattended CI.
@@ -236,7 +263,8 @@ def self_test_main():
         old_streams=sys.stdin,sys.stdout,sys.stderr
         sys.stdin,sys.stdout,sys.stderr=empty,log,log
         try:
-            self_test()
+            if "--self-test-ai" in sys.argv:self_test_ai()
+            else:self_test()
             return 0
         except Exception:
             traceback.print_exc(file=log)
@@ -245,5 +273,5 @@ def self_test_main():
             sys.stdin,sys.stdout,sys.stderr=old_streams
 
 if __name__=="__main__":
-    if "--self-test" in sys.argv:sys.exit(self_test_main())
+    if "--self-test" in sys.argv or "--self-test-ai" in sys.argv:sys.exit(self_test_main())
     else:Desktop(tk.Tk()).ui.mainloop()

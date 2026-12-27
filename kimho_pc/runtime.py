@@ -1,6 +1,6 @@
 """Verified first-run Windows CPU model/runtime provisioning. No API key or cloud chat."""
 from __future__ import annotations
-import hashlib, os, shutil, socket, subprocess, time, urllib.request, zipfile
+import hashlib, os, shutil, socket, ssl, subprocess, time, urllib.error, urllib.request, zipfile
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 
@@ -30,6 +30,48 @@ class VerifiedRedirect(urllib.request.HTTPRedirectHandler):
         if not allowed(newurl):raise ValueError("Blocked unsafe download redirect")
         return super().redirect_request(req,fp,code,msg,headers,newurl)
 
+def public_tls_context():
+    """Keep OS roots and add the packaged Mozilla public CA bundle."""
+    import certifi
+    context=ssl.create_default_context()
+    context.load_verify_locations(cafile=certifi.where())
+    return context
+
+def windows_tls_context():
+    """Use native Windows chain building, including managed enterprise roots."""
+    import truststore
+    return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+
+def missing_issuer(error):
+    reason=error.reason if isinstance(error,urllib.error.URLError) else error
+    if not isinstance(reason,ssl.SSLCertVerificationError):return False
+    code=getattr(reason,"verify_code",None)
+    # OpenSSL issuer-chain failures and CryptoAPI untrusted root / incomplete chain.
+    return isinstance(code,int) and (code in (2,20,21) or (code & 0xffffffff) in (0x800B0109,0x800B010A))
+
+def download_tls_factories():
+    return (windows_tls_context,public_tls_context) if os.name=="nt" else (public_tls_context,)
+
+def open_download(request,timeout=45):
+    """Open only approved HTTPS with strict certificate and hostname checks."""
+    if not allowed(request.full_url):raise ValueError("Unapproved source")
+    factories=download_tls_factories()
+    for i,factory in enumerate(factories):
+        context=factory()
+        if context.verify_mode!=ssl.CERT_REQUIRED or not context.check_hostname:
+            raise RuntimeError("Unsafe HTTPS configuration")
+        opener=urllib.request.build_opener(VerifiedRedirect(),urllib.request.HTTPSHandler(context=context))
+        try:
+            return opener.open(request,timeout=timeout)
+        except (urllib.error.URLError,ssl.SSLCertVerificationError) as error:
+            reason=error.reason if isinstance(error,urllib.error.URLError) else error
+            if missing_issuer(error) and i+1<len(factories):continue
+            if isinstance(reason,ssl.SSLCertVerificationError):
+                host=urlsplit(request.full_url).hostname
+                detail=getattr(reason,"verify_message",None) or str(reason)
+                raise RuntimeError(f"HTTPS 인증서 검증 실패 ({host}): {detail}. Windows 날짜/시간 및 신뢰된 루트 인증서를 확인하세요. 회사 보안망에서는 관리자에게 문의하세요.") from error
+            raise
+
 def download(url,target,size,digest,progress):
     if valid(target,size,digest):progress(size,size);return
     if not allowed(url):raise ValueError("Unapproved source")
@@ -40,10 +82,9 @@ def download(url,target,size,digest,progress):
         if valid(part,size,digest):os.replace(part,target);progress(size,size);return
         part.unlink(missing_ok=True);offset=0
     if shutil.disk_usage(target.parent).free<size-offset+64*1024*1024:raise OSError("디스크 여유 공간 부족")
-    headers={"User-Agent":"KimhoAI-PC/0.1","Accept-Encoding":"identity"}
+    headers={"User-Agent":"KimhoAI-PC/0.1.1","Accept-Encoding":"identity"}
     if offset:headers["Range"]=f"bytes={offset}-"
-    opener=urllib.request.build_opener(VerifiedRedirect())
-    with opener.open(urllib.request.Request(url,headers=headers),timeout=45) as response:
+    with open_download(urllib.request.Request(url,headers=headers),timeout=45) as response:
         if response.status==200:offset=0
         elif response.status!=206 or response.headers.get("Content-Range")!=f"bytes {offset}-{size-1}/{size}":raise ValueError("Invalid resume response")
         if response.headers.get("Content-Length") and int(response.headers["Content-Length"])!=size-offset:raise ValueError("Size mismatch")

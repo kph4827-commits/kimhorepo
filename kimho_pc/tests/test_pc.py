@@ -3,7 +3,8 @@ from pathlib import Path
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes,serialization
 from cryptography.hazmat.primitives.asymmetric import ec
-from kimho_pc.runtime import allowed, valid, extract_engine
+from kimho_pc.runtime import allowed, valid, extract_engine, public_tls_context, missing_issuer, open_download
+from unittest.mock import patch, Mock
 from kimho_pc.shared import SharedChat, issue_certificate, private_ipv4
 from kimho_android.bridge.server import DeviceAuth, Gateway, RenderQueue, canonical
 
@@ -53,6 +54,31 @@ class CompanionTest(unittest.TestCase):
                 self.assertEqual(err.exception.code,401)
                 with opener.open(req("GET","/v1/history")) as r:self.assertEqual(json.load(r)["messages"][0]["content"],"mobile")
             finally:gateway.shutdown();gateway.server_close();thread.join();render.close()
+    def test_tls_context_and_issuer_fallback(self):
+        ctx=public_tls_context()
+        self.assertTrue(ctx.check_hostname)
+        self.assertEqual(ctx.verify_mode,ssl.CERT_REQUIRED)
+        self.assertGreater(ctx.cert_store_stats()["x509_ca"],0)
+        issuer=ssl.SSLCertVerificationError(1,"issuer")
+        issuer.verify_code=20
+        expired=ssl.SSLCertVerificationError(1,"expired")
+        expired.verify_code=10
+        self.assertTrue(missing_issuer(urllib.error.URLError(issuer)))
+        self.assertFalse(missing_issuer(urllib.error.URLError(expired)))
+        req=urllib.request.Request("https://github.com/example")
+        native,public=Mock(return_value=ctx),Mock(return_value=ctx)
+        with patch("kimho_pc.runtime.download_tls_factories",return_value=(native,public)),patch("kimho_pc.runtime.urllib.request.build_opener") as build:
+            first,second=Mock(),Mock()
+            first.open.side_effect=urllib.error.URLError(issuer)
+            build.side_effect=[first,second]
+            self.assertIs(open_download(req),second.open.return_value)
+            self.assertEqual(build.call_count,2)
+            public.assert_called_once()
+        native,public=Mock(return_value=ctx),Mock(return_value=ctx)
+        with patch("kimho_pc.runtime.download_tls_factories",return_value=(native,public)),patch("kimho_pc.runtime.urllib.request.build_opener") as build:
+            build.return_value.open.side_effect=urllib.error.URLError(expired)
+            with self.assertRaises(RuntimeError):open_download(req)
+            public.assert_not_called()
     def test_download_and_zip(self):
         self.assertTrue(allowed("https://release-assets.githubusercontent.com/a"))
         self.assertFalse(allowed("https://github.com.bad/a"))
