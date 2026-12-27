@@ -7,6 +7,7 @@ import os
 import wave
 import subprocess
 from .story_captions import story_captions
+from .voice_gain import voice_gain,apply_voice_gain
 
 @dataclass(frozen=True)
 class VoiceTrackResult:
@@ -14,8 +15,9 @@ class VoiceTrackResult:
     total_samples: int
     clips: int
     voiced_samples: int
+    gains: tuple[float,...] = ()
 
-def write_dialogue_track(story,clips,destination,*,sample_rate=16000,resample=False):
+def write_dialogue_track(story,clips,destination,*,sample_rate=16000,resample=False,target_rms_dbfs=None,peak_dbfs=-1.,max_gain_db=12.):
     """One local mono 16-bit WAV per caption, keyed by zero-based cue index.
 
     Place clips at cue starts, reject clips exceeding cue windows, and pad
@@ -23,6 +25,8 @@ def write_dialogue_track(story,clips,destination,*,sample_rate=16000,resample=Fa
     stereo or different-rate PCM16 WAV inputs. No TTS or speech recognition.
     A caller must supply the actual voices and corresponding timings.
     """
+    if target_rms_dbfs is not None and (not all(isfinite(v) for v in (target_rms_dbfs,peak_dbfs,max_gain_db)) or not (-60<=target_rms_dbfs<=0 and -30<=peak_dbfs<=0 and 0<=max_gain_db<=40)):
+        raise ValueError("Invalid voice gain thresholds")
     if type(resample) is not bool:raise ValueError("Invalid resampling option")
     if type(sample_rate) is not int or not 8000<=sample_rate<=48000:raise ValueError("Invalid sample rate")
     if not isfinite(story.duration) or not 0<story.duration<=3600:raise ValueError("Unsupported story duration")
@@ -52,7 +56,7 @@ def write_dialogue_track(story,clips,destination,*,sample_rate=16000,resample=Fa
                     subprocess.run(["ffmpeg","-nostdin","-v","error","-y","-i",str(src),"-map","0:a:0",
                         "-ac","1","-ar",str(sample_rate),"-c:a","pcm_s16le",str(output)],check=True,timeout=120)
                     normalized[i]=output
-            return write_dialogue_track(story,normalized,dest,sample_rate=sample_rate)
+            return write_dialogue_track(story,normalized,dest,sample_rate=sample_rate,target_rms_dbfs=target_rms_dbfs,peak_dbfs=peak_dbfs,max_gain_db=max_gain_db)
 
     for i,cue in enumerate(cues):
         src=Path(mapping[i]).resolve(strict=True)
@@ -65,7 +69,7 @@ def write_dialogue_track(story,clips,destination,*,sample_rate=16000,resample=Fa
             frames=f.getnframes()
         if not 0<frames<=end-start:raise ValueError(f"Voice clip {i} exceeds cue or is empty")
         plans.append((src,start,frames))
-    tmp=None;cursor=voiced=0
+    tmp=None;cursor=voiced=0;gains=[]
     def silence(out,count):
         while count:
             n=min(count,8192);out.writeframesraw(bytes(n*2));count-=n
@@ -79,14 +83,16 @@ def write_dialogue_track(story,clips,destination,*,sample_rate=16000,resample=Fa
                 with wave.open(str(src),"rb") as f:
                     if (f.getnchannels(),f.getsampwidth(),f.getframerate(),f.getcomptype(),f.getnframes())!=(1,2,sample_rate,"NONE",frames):
                         raise ValueError("Voice clip changed during export")
+                    gain=1. if target_rms_dbfs is None else voice_gain(f,frames,target_rms_dbfs=target_rms_dbfs,peak_dbfs=peak_dbfs,max_gain_db=max_gain_db)
+                    gains.append(gain)
                     remaining=frames
                     while remaining:
                         n=min(remaining,8192);data=f.readframes(n)
                         if len(data)!=n*2:raise ValueError("Truncated voice clip")
-                        out.writeframesraw(data);remaining-=n
+                        out.writeframesraw(apply_voice_gain(data,gain));remaining-=n
                 cursor=start+frames;voiced+=frames
             silence(out,total-cursor)
         os.replace(tmp,dest)
     finally:
         if tmp is not None:tmp.unlink(missing_ok=True)
-    return VoiceTrackResult(sample_rate,total,len(plans),voiced)
+    return VoiceTrackResult(sample_rate,total,len(plans),voiced,tuple(gains))
