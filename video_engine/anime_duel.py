@@ -1,6 +1,7 @@
 """Integrated original stylized duel with background and timed impact."""
 from .pose_fighter import pose_fighter
 from PIL import ImageDraw
+from .action import shake_offset
 from .anime_background import night_background
 from .choreography import Beat,sample_beats
 from .impact_timing import impact_envelope
@@ -26,4 +27,7 @@ def duel_frame(t,width=640,height=360):
             im=impact(im,w/2,h*.63,(phase-.55)/.35,80*s)
         return spotlight(im,(w/2,h*.63),100*s,strength=strength*.5)
     frame=supersampled(draw,width,height,2)
-    return camera_view(frame,width,height,1+.06*impact_envelope(t%2,.65))
+    phase=t%2
+    pulse=impact_envelope(phase,.65)
+    dx,dy=shake_offset(max(0,phase-.65),amplitude=5,decay=12) if .65<=phase<=.9 else (0,0)
+    return camera_view(frame,width,height,1+.08*pulse,.5+dx/width,.5+dy/height)
