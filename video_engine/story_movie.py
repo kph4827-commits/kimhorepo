@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from math import isfinite
 from .story_continuity import CompiledStory
 from .storyboard import shot_at
+from .caption_overlay import CaptionOverlay
 from .pipeline import render_frames
 from .encode import encode_mp4
 from PIL import Image
@@ -13,18 +14,22 @@ class StoryMovieResult:
     shots: tuple[tuple[str,int],...]
 
 def export_story_movie(story,renderers,destination,*,width,height,fps,
-                       memory_bytes=128*1024**2,transition_seconds=0.):
+                       memory_bytes=128*1024**2,transition_seconds=0.,
+                       caption_font=None,caption_font_size=24,caption_font_index=0):
     """Map each shot name to callable (local_time,width,height)->Pillow image.
 
     The author supplies scene renderers; no text-to-video model is implied.
     Short shots may receive zero frames at the requested FPS; counts report it.
     Optional incoming fade/wipe uses the prior shot's final still, not overlap duration.
+    An explicitly supplied font enables timed caption burn-in after transitions.
     """
     if not isinstance(story,CompiledStory):raise TypeError("Expected CompiledStory")
     if not all(type(v) is int and v>0 and v%2==0 for v in (width,height)):
         raise ValueError("Expected positive even dimensions")
     if not isfinite(fps) or fps<=0:raise ValueError("Invalid FPS")
     if not isfinite(transition_seconds) or transition_seconds<0:raise ValueError("Invalid transition duration")
+    captions=None if caption_font is None else CaptionOverlay(story,width,height,caption_font,
+                                                              font_size=caption_font_size,font_index=caption_font_index)
     mapping=dict(renderers)
     counts={s.name:0 for s in story.shots}
     if len(counts)!=len(story.shots) or not counts:raise ValueError("Invalid story shots")
@@ -58,6 +63,7 @@ def export_story_movie(story,renderers,destination,*,width,height,fps,
                 if edge:composite.paste(im.crop((0,0,edge,height)),(0,0))
                 im=composite
         else:last_stills.clear()
+        if captions is not None:im=captions.apply(im,t)
         counts[shot.name]+=1
         return im.tobytes()
     frames=render_frames(render,story.duration,fps,width,height,memory_bytes,cpu_limit=1)
