@@ -1,12 +1,12 @@
 """Opt-in transactional rendering with verified local resume and raw-data quota."""
-from dataclasses import dataclass,replace
+from dataclasses import dataclass,replace,asdict
 from time import monotonic,sleep
 from pathlib import Path
 from hashlib import sha256
 import json
 import math
 import os
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory,NamedTemporaryFile
 from contextlib import nullcontext
 from uuid import uuid4
 from .work_lease import LeaseStore,LeaseLost,LeaseHeartbeat
@@ -43,6 +43,7 @@ class CheckpointMovieResult:
     rendered: int
     raw_bytes: int
     attempts: tuple[RenderAttempt,...] = ()
+    attempt_log_written: bool | None = None
 
 
 def make_checkpointed_movie(renderer,destination,cache_path,*,input_fingerprint,
@@ -183,36 +184,61 @@ def make_checkpointed_movie(renderer,destination,cache_path,*,input_fingerprint,
             except LeaseLost:pass
 
 
-def retry_checkpointed_movie(renderer,destination,cache_path,*,max_attempts=2,retry_if,on_retry=None,backoff_seconds=0.,**options):
-    """Replay a checkpointed encode only when caller approves EncoderFailure.
+def retry_checkpointed_movie(renderer,destination,cache_path,*,max_attempts=2,retry_if,on_retry=None,backoff_seconds=0.,attempt_log=None,**options):
+    """Retry only caller-approved EncoderFailure with an exclusive local lease.
 
-    A bounded policy makes retry explicit; other errors, cancellation and lease
-    loss propagate. Each attempt acquires a fresh local exclusive lease.
-    The callback receives (failed attempt number, exception) before retry.
-    Optional exponential delay is capped at ten seconds and cancellable.
-    Successful return includes attempt records, not exception messages.
+    Optional atomic sidecar records sanitized categories (no exception messages
+    or paths). It is independent of video publication; a final log write failure
+    is reported by attempt_log_written=False without misreporting valid video.
     """
     if type(max_attempts) is not int or not 1<=max_attempts<=5:raise ValueError("Invalid retry limit")
     if type(backoff_seconds) not in (int,float) or not math.isfinite(backoff_seconds) or not 0<=backoff_seconds<=5:raise ValueError("Invalid retry backoff")
     if not callable(retry_if) or (on_retry is not None and not callable(on_retry)):raise TypeError("Expected retry callbacks")
     if "exclusive" in options and options["exclusive"] is not True:raise ValueError("Retry requires local exclusive lease")
     options["exclusive"]=True
-    records=[];cancel=options.get("cancel_requested")
+    records=[];cancel=options.get("cancel_requested");log=None if attempt_log is None else Path(attempt_log).resolve()
     if cancel is not None and not callable(cancel):raise TypeError("Expected cancellation callback")
-    for attempt in range(1,max_attempts+1):
-        start=monotonic()
+    if log is not None and log in (Path(destination).resolve(),Path(cache_path).resolve()):raise ValueError("Attempt log aliases output or cache")
+    def persist(status):
+        if log is None:return None
+        tmp=None
         try:
-            result=make_checkpointed_movie(renderer,destination,cache_path,**options)
-        except EncoderFailure as exc:
-            if attempt==max_attempts or not retry_if(exc):raise
-            delay=min(10.,backoff_seconds*2**(attempt-1))
-            records.append(RenderAttempt(attempt,"encoder_failure",monotonic()-start,delay))
-            if on_retry is not None:on_retry(attempt,exc)
-            remaining=delay
-            while remaining>0:
+            with NamedTemporaryFile(dir=log.parent,suffix=".json",delete=False,mode="w",encoding="utf-8") as f:
+                tmp=Path(f.name);json.dump({"schema_version":1,"status":status,"attempts":[asdict(r) for r in records]},f,allow_nan=False)
+            os.replace(tmp,log);return True
+        finally:
+            if tmp is not None:tmp.unlink(missing_ok=True)
+    def category(exc):
+        if isinstance(exc,RenderCancelled):return "cancelled"
+        if isinstance(exc,LeaseLost):return "lease_lost"
+        if isinstance(exc,EncoderFailure):return "encoder_failure"
+        return "other_failure"
+    persist("running")
+    try:
+        for attempt in range(1,max_attempts+1):
+            start=monotonic()
+            try:
+                result=make_checkpointed_movie(renderer,destination,cache_path,**options)
+            except EncoderFailure as exc:
+                delay=min(10.,backoff_seconds*2**(attempt-1))
+                records.append(RenderAttempt(attempt,"encoder_failure",monotonic()-start,0.))
+                if attempt==max_attempts or not retry_if(exc):raise
+                records[-1]=replace(records[-1],backoff_seconds=delay)
+                persist("retry_wait")
+                if on_retry is not None:on_retry(attempt,exc)
+                remaining=delay
+                while remaining>0:
+                    if cancel is not None and cancel():raise RenderCancelled("Cancelled before retry")
+                    interval=min(.05,remaining);sleep(interval);remaining-=interval
                 if cancel is not None and cancel():raise RenderCancelled("Cancelled before retry")
-                interval=min(.05,remaining);sleep(interval);remaining-=interval
-            if cancel is not None and cancel():raise RenderCancelled("Cancelled before retry")
-        else:
-            records.append(RenderAttempt(attempt,"completed",monotonic()-start))
-            return replace(result,attempts=tuple(records))
+            except Exception as exc:
+                records.append(RenderAttempt(attempt,category(exc),monotonic()-start));raise
+            else:
+                records.append(RenderAttempt(attempt,"completed",monotonic()-start))
+                try:written=persist("completed")
+                except OSError:written=False
+                return replace(result,attempts=tuple(records),attempt_log_written=written)
+    except Exception as exc:
+        try:persist(category(exc))
+        except OSError:exc.add_note("Attempt-log write failed")
+        raise
