@@ -63,11 +63,11 @@ def render_blender_cpu_smoke(*,timeout=60):
         version=subprocess.check_output([exe,"--version"],timeout=10,text=True).splitlines()[0]
         return {"status":"pass","device":"CPU","resolution":size,"contrast":contrast,"bytes":output.stat().st_size,"blender":version}
 
-def _inspect_motion_pngs(root,frames,resolution):
+def _inspect_motion_pngs(root,frames,resolution,*,stats=None):
     """Reuse the two most recently decoded PNGs by inode and stat identity."""
     from PIL import Image,ImageChops,ImageStat
     from collections import OrderedDict
-    previous=None;previous_key=None;changes=[];sizes=[];unique={};decoded=0;recent=OrderedDict()
+    previous=None;previous_key=None;changes=[];sizes=[];unique={};decoded=0;recent=OrderedDict();pair_changes={}
     for index in range(frames):
         path=root/("frame_%03d.png"%index)
         st=path.stat();sizes.append(st.st_size)
@@ -86,8 +86,12 @@ def _inspect_motion_pngs(root,frames,resolution):
             if rgb.size!=resolution or max(ImageStat.Stat(rgb).stddev)<5:raise ValueError("Invalid motion frame")
             recent[key]=rgb
         if previous is not None:
-            changes.append(sum(ImageStat.Stat(ImageChops.difference(rgb,previous)).mean)/(3*255))
+            pair=frozenset((previous_key,key))
+            if pair not in pair_changes:
+                pair_changes[pair]=sum(ImageStat.Stat(ImageChops.difference(rgb,previous)).mean)/(3*255)
+            changes.append(pair_changes[pair])
         previous=rgb;previous_key=key
+    if stats is not None:stats["png_difference_evaluations"]=len(pair_changes)
     return changes,sizes,unique,decoded
 
 def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion=None,output_path=None,resolution=(96,96),samples=2,camera="wide",lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False):
@@ -218,10 +222,11 @@ if lighting=="dramatic":
                        capture_output=True,timeout=timeout,check=True)
         renders=json.loads((root/"render_stats.json").read_text())["renders"] if motion is not None else frames
         if type(renders) is not int or not 1<=renders<=frames:raise ValueError("Invalid render count")
-        changes,sizes,unique,decoded=_inspect_motion_pngs(root,frames,(width,height))
+        stats={}
+        changes,sizes,unique,decoded=_inspect_motion_pngs(root,frames,(width,height),stats=stats)
         if not changes or ((max(changes) if motion is not None else min(changes))<=.001 and not (reuse_static_frames and renders==1)):raise ValueError("Motion frames did not change")
         report={"status":"pass","device":"CPU","frames":frames,"fps":fps,"resolution":[width,height],"samples":samples,"camera":camera,"lighting":lighting,"persistent_data":persistent_data,"png_compression":png_compression,"reuse_repeated_frames":reuse_repeated_frames,"rendered_frames":renders,"reused_frames":frames-renders,"arms":2 if motion is not None and motion.get("secondary_poses") is not None else 1,
-                "minimum_frame_change":min(changes),"mean_frame_change":sum(changes)/len(changes),"total_bytes":sum(sizes),"unique_png_bytes":sum(unique.values()),"unique_png_files":len(unique),"validated_png_decodes":decoded}
+                "minimum_frame_change":min(changes),"mean_frame_change":sum(changes)/len(changes),"total_bytes":sum(sizes),"unique_png_bytes":sum(unique.values()),"unique_png_files":len(unique),"validated_png_decodes":decoded,**stats}
         if encode:
             output=root/"motion.mp4"
             subprocess.run(["ffmpeg","-nostdin","-v","error","-threads","2","-framerate",str(fps),
