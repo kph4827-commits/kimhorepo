@@ -280,9 +280,10 @@ def insert_motion_holds(contract,holds):
     return result
 
 
-def motion_speed_report(contract,*,max_speed=None,max_idle_pairs=None,max_acceleration=None,max_path_length=None,max_clamped_fraction=None,max_bone_variation=None,max_elbow_speed=None,max_shoulder_speed=None):
+def motion_speed_report(contract,*,max_speed=None,max_idle_pairs=None,max_acceleration=None,max_path_length=None,max_clamped_fraction=None,max_bone_variation=None,max_elbow_speed=None,max_shoulder_speed=None,include_peak_frames=False):
     """Stream hand speeds in world coordinate units/sec, without per-frame arrays."""
     from math import dist
+    if type(include_peak_frames) is not bool:raise ValueError("Invalid peak frame setting")
     if max_speed is not None and (type(max_speed) not in (int,float) or not isfinite(max_speed) or max_speed<0):raise ValueError("Invalid speed limit")
     if max_idle_pairs is not None and (type(max_idle_pairs) is not int or max_idle_pairs<0):raise ValueError("Invalid idle limit")
     joint_limits={j:v for j,v in (("elbow",max_elbow_speed),("shoulder",max_shoulder_speed)) if v is not None}
@@ -300,9 +301,10 @@ def motion_speed_report(contract,*,max_speed=None,max_idle_pairs=None,max_accele
     if secondary is not None and (not isinstance(secondary,list) or len(secondary)!=len(primary)):raise ValueError("Unsynchronized arms")
     def summarize(poses):
         previous=previous_velocity=None;peak=total=peak_acceleration=0.;over=idle=longest_idle=acceleration_over=clamped=0
-        joint_stats={j:[None,0.,0] for j in joint_limits}
+        joint_stats={j:[None,0.,0,None] for j in joint_limits}
+        peak_frame=peak_acceleration_frame=None
         prior_geometry=None;minimum=[float("inf")]*2;maximum=[0.]*2
-        for pose in poses:
+        for index,pose in enumerate(poses):
             if packed:
                 if not isinstance(pose,list) or len(pose)!=10 or type(pose[9]) is not bool:raise ValueError("Invalid pose row")
                 _validate_xyz(pose[:3]);_validate_xyz(pose[3:6])
@@ -318,7 +320,8 @@ def motion_speed_report(contract,*,max_speed=None,max_idle_pairs=None,max_accele
                 state=joint_stats[joint]
                 if state[0] is not None and point!=state[0]:
                     speed=dist(state[0],point)*fps
-                    state[1]=max(state[1],speed);state[2]+=speed>limit
+                    if speed>state[1]:state[1]=speed;state[3]=index
+                    state[2]+=speed>limit
                 state[0]=point
             if max_bone_variation is not None:
                 if packed:shoulder,elbow=tuple(pose[:3]),tuple(pose[3:6])
@@ -340,14 +343,15 @@ def motion_speed_report(contract,*,max_speed=None,max_idle_pairs=None,max_accele
                     velocity=tuple((a-b)*fps for a,b in zip(hand,previous))
                     if previous_velocity is not None and velocity!=previous_velocity:
                         acceleration=dist(velocity,previous_velocity)*fps
-                        peak_acceleration=max(peak_acceleration,acceleration)
+                        if acceleration>peak_acceleration:peak_acceleration=acceleration;peak_acceleration_frame=index
                         acceleration_over+=acceleration>max_acceleration
                     previous_velocity=velocity
                 if previous==hand:
                     idle+=1;longest_idle=max(longest_idle,idle)
                 else:
                     idle=0;speed=dist(previous,hand)*fps
-                    total+=speed;peak=max(peak,speed)
+                    total+=speed
+                    if speed>peak:peak=speed;peak_frame=index
                     over+=max_speed is not None and speed>max_speed
             previous=hand
         result={"peak_speed":peak,"mean_speed":total/(len(poses)-1),"over_limit_pairs":over,"passed":over==0}
@@ -371,9 +375,13 @@ def motion_speed_report(contract,*,max_speed=None,max_idle_pairs=None,max_accele
             result.update(upper_length_range=[minimum[0],maximum[0]],lower_length_range=[minimum[1],maximum[1]],
                           max_bone_variation=variation,bone_variation_passed=variation<=max_bone_variation)
             result["passed"]=result["passed"] and result["bone_variation_passed"]
-        for joint,(_,peak_joint,over_joint) in joint_stats.items():
+        for joint,(_,peak_joint,over_joint,peak_joint_frame) in joint_stats.items():
             result.update({"peak_"+joint+"_speed":peak_joint,"over_"+joint+"_speed_pairs":over_joint,joint+"_speed_passed":over_joint==0})
             result["passed"]=result["passed"] and over_joint==0
+            if include_peak_frames:result["peak_"+joint+"_speed_frame"]=peak_joint_frame
+        if include_peak_frames:
+            result["peak_speed_frame"]=peak_frame
+            if max_acceleration is not None:result["peak_acceleration_frame"]=peak_acceleration_frame
         return result
     hands={"primary":summarize(primary)}
     if secondary is not None:hands["secondary"]=summarize(secondary)
