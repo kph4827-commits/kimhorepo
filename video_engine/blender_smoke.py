@@ -166,18 +166,25 @@ def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion
         secondary=motion.get("secondary_poses")
         if secondary is not None and (not isinstance(secondary,list) or len(secondary)!=frames):
             raise ValueError("Incompatible secondary arm motion")
-        from itertools import chain
-        for pose in chain(motion["poses"],secondary or ()):
+        validated=set()
+        def geometry(pose):
+            parts=[]
             for joint in ("shoulder","elbow","hand"):
                 v=pose.get(joint) if isinstance(pose,dict) else None
                 if not isinstance(v,list) or len(v)!=3 or any(type(x) not in (int,float) or not math.isfinite(x) or abs(x)>4 for x in v):raise ValueError("Invalid motion joint")
-            if any(not .05<=math.dist(pose[a],pose[b])<=2 for a,b in (("shoulder","elbow"),("elbow","hand"))):raise ValueError("Invalid bone length")
+                parts.append(tuple(v))
+            key=tuple(parts)
+            if key not in validated:
+                if any(not .05<=math.dist(a,b)<=2 for a,b in zip(key,key[1:])):raise ValueError("Invalid bone length")
+                validated.add(key)
+            return key
+        primary_keys=[geometry(p) for p in motion["poses"]]
+        secondary_keys=[geometry(p) for p in secondary] if secondary is not None else [None]*frames
     if max_rendered_frames is not None:
         if type(max_rendered_frames) is not int or not 1<=max_rendered_frames<=frames:raise ValueError("Invalid rendered frame limit")
         planned=frames
         if reuse_static_frames:
-            def geometry(p):return tuple(tuple(p[k]) for k in ("shoulder","elbow","hand"))
-            keys=[(geometry(p),geometry(secondary[i]) if secondary is not None else None) for i,p in enumerate(motion["poses"])]
+            keys=list(zip(primary_keys,secondary_keys))
             planned=len(set(keys)) if reuse_repeated_frames else 1+sum(a!=b for a,b in zip(keys,keys[1:]))
         if planned>max_rendered_frames:raise ValueError("Rendered frame limit exceeded")
     exe=shutil.which("blender")
@@ -306,6 +313,7 @@ if lighting=="dramatic":
         if not changes or ((max(changes) if motion is not None else min(changes))<=min_motion_change and not (reuse_static_frames and renders==1)):raise ValueError("Motion frames did not change")
         report={"status":"pass","device":"CPU","frames":frames,"fps":fps,"resolution":[width,height],"samples":samples,"camera":camera,"lighting":lighting,"persistent_data":persistent_data,"png_compression":png_compression,"reuse_repeated_frames":reuse_repeated_frames,"rendered_frames":renders,"reused_frames":frames-renders,"arms":2 if motion is not None and motion.get("secondary_poses") is not None else 1,
                 "minimum_frame_change":min(changes),"mean_frame_change":sum(changes)/len(changes),"total_bytes":sum(sizes),"unique_png_bytes":sum(unique.values()),"unique_png_files":len(unique),"validated_png_decodes":decoded,"motion_input_bytes":input_bytes,**stats}
+        if motion is not None:report["validated_motion_geometries"]=len(validated)
         if noise_threshold is not None:report["noise_threshold"]=noise_threshold
         if max_bounces is not None:report["max_bounces"]=max_bounces
         if denoise:report.update(denoise=True,denoise_method="cpu_median_3x3",denoised_unique_frames=denoised_frames)
