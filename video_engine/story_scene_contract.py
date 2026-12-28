@@ -1,6 +1,6 @@
 """Versioned JSON-ready storyboard contract for downstream 3D consumers."""
 from hashlib import sha256
-from .story_continuity import compile_story,dialogue_timing
+from .story_continuity import _compile_story
 
 def _id(kind,text):
     return kind+"_"+sha256(text.encode("utf-8")).hexdigest()[:24]
@@ -12,11 +12,11 @@ def build_scene_contract(characters,scenes,initial_facts=()):
     """
     characters=tuple(characters);scenes=tuple(scenes)
     if len(characters)>128 or len(scenes)>512:raise ValueError("Scene contract exceeds bounds")
-    story=compile_story(characters,scenes,initial_facts)
+    story,timings=_compile_story(characters,scenes,initial_facts,collect_timing=True)
     cast_map={c:_id("character",c) for c in characters}
     timeline=[];start=0.
-    for scene in scenes:
-        shot=scene.shot;intervals=dialogue_timing(scene.dialogue,shot.seconds)
+    for scene,intervals in zip(scenes,timings):
+        shot=scene.shot
         sid=_id("scene",shot.name);dialogue=[]
         for i,line in enumerate(scene.dialogue):
             bounds=intervals[i] if intervals is not None else None

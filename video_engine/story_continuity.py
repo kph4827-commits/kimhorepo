@@ -62,6 +62,11 @@ def dialogue_timing(lines,duration):
 
 
 def compile_story(characters, scenes, initial_facts=()):
+    """Validate continuity and compile the authored story."""
+    return _compile_story(characters,scenes,initial_facts)[0]
+
+
+def _compile_story(characters, scenes, initial_facts=(), *, collect_timing=False):
     """Reject unknown cast, repeated scenes, invalid speakers and missing facts.
 
     Facts are explicit author-supplied strings, not inferred from dialogue.
@@ -76,17 +81,19 @@ def compile_story(characters, scenes, initial_facts=()):
     facts=_pairs(initial_facts,"initial")
     seen=set()
     shots=[]
-    dialogues=[]
+    dialogues=[];timings=[]
     for scene in scenes:
         shot=scene.shot
         if shot.name in seen:
             raise ValueError(f"Duplicate scene: {shot.name}")
-        if not set(scene.cast)<=allowed or len(set(scene.cast))!=len(scene.cast):
+        cast=set(scene.cast)
+        if not cast<=allowed or len(cast)!=len(scene.cast):
             raise ValueError(f"Unknown or duplicate cast: {shot.name}")
         for line in scene.dialogue:
-            if line.speaker not in scene.cast or not isinstance(line.text,str) or not line.text.strip():
+            if line.speaker not in cast or not isinstance(line.text,str) or not line.text.strip():
                 raise ValueError(f"Invalid dialogue: {shot.name}")
-        dialogue_timing(scene.dialogue,shot.seconds)
+        intervals=dialogue_timing(scene.dialogue,shot.seconds)
+        if collect_timing:timings.append(intervals)
         for key,value in _pairs(scene.requires,"required").items():
             if facts.get(key)!=value:
                 raise ValueError(f"Continuity mismatch in {shot.name}: {key}")
@@ -96,4 +103,4 @@ def compile_story(characters, scenes, initial_facts=()):
         dialogues.append(tuple(scene.dialogue))
     if not shots:
         raise ValueError("Story requires at least one scene")
-    return CompiledStory(tuple(shots),sum(s.seconds for s in shots),MappingProxyType(facts),tuple(dialogues))
+    return CompiledStory(tuple(shots),sum(s.seconds for s in shots),MappingProxyType(facts),tuple(dialogues)),timings
