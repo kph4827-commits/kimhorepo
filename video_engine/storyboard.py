@@ -111,9 +111,19 @@ class FrameTimeline:
             for frame in range(sample,last,step):
                 yield shot,frame,local+frame-first
 
-    def iter_batches(self,start,end,*,max_frames=24):
-        """Yield shot-local ranges bounded by max_frames, never crossing a shot boundary."""
-        if type(max_frames) is not int or not 1<=max_frames<=100000:raise ValueError("Invalid batch size")
-        for shot,first,last,local in self.iter_shot_spans(start,end):
-            for batch in range(first,last,max_frames):
-                yield shot,batch,min(batch+max_frames,last),local+batch-first
+    def iter_batches(self,start,end,*,max_frames=24,min_frames=1):
+        """Yield bounded shot-local ranges; optional minimum avoids undersized tails."""
+        if type(max_frames) is not int or type(min_frames) is not int or not 1<=min_frames<=max_frames<=100000:raise ValueError("Invalid batch size")
+        spans=self.iter_shot_spans(start,end)
+        if min_frames>1:
+            spans=tuple(spans)
+            for _,first,last,_ in spans:
+                n=last-first;chunks=(n+max_frames-1)//max_frames
+                if n<chunks*min_frames:raise ValueError("Shot span cannot satisfy batch bounds")
+        for shot,first,last,local in spans:
+            n=last-first;chunks=(n+max_frames-1)//max_frames
+            batch=first
+            for remaining in range(chunks-1,-1,-1):
+                stop=batch+min(max_frames,last-batch-remaining*min_frames)
+                yield shot,batch,stop,local+batch-first
+                batch=stop
