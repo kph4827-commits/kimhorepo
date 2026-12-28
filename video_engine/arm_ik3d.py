@@ -280,11 +280,12 @@ def insert_motion_holds(contract,holds):
     return result
 
 
-def motion_speed_report(contract,*,max_speed=None,max_idle_pairs=None,max_acceleration=None,max_path_length=None,max_clamped_fraction=None,max_bone_variation=None,max_elbow_speed=None,max_shoulder_speed=None,include_peak_frames=False):
+def motion_speed_report(contract,*,max_speed=None,max_idle_pairs=None,max_acceleration=None,max_path_length=None,max_clamped_fraction=None,max_bone_variation=None,max_elbow_speed=None,max_shoulder_speed=None,include_peak_frames=False,max_idle_fraction=None):
     """Stream hand speeds in world coordinate units/sec, without per-frame arrays."""
     from math import dist
     if type(include_peak_frames) is not bool:raise ValueError("Invalid peak frame setting")
     if max_speed is not None and (type(max_speed) not in (int,float) or not isfinite(max_speed) or max_speed<0):raise ValueError("Invalid speed limit")
+    if max_idle_fraction is not None and (type(max_idle_fraction) not in (int,float) or not isfinite(max_idle_fraction) or not 0<=max_idle_fraction<=1):raise ValueError("Invalid idle fraction limit")
     if max_idle_pairs is not None and (type(max_idle_pairs) is not int or max_idle_pairs<0):raise ValueError("Invalid idle limit")
     joint_limits={j:v for j,v in (("elbow",max_elbow_speed),("shoulder",max_shoulder_speed)) if v is not None}
     for joint,limit in joint_limits.items():
@@ -300,7 +301,7 @@ def motion_speed_report(contract,*,max_speed=None,max_idle_pairs=None,max_accele
     if not isinstance(primary,list) or not 2<=len(primary)<=100000:raise ValueError("Invalid poses")
     if secondary is not None and (not isinstance(secondary,list) or len(secondary)!=len(primary)):raise ValueError("Unsynchronized arms")
     def summarize(poses):
-        previous=previous_velocity=None;peak=total=peak_acceleration=0.;over=idle=longest_idle=acceleration_over=clamped=0
+        previous=previous_velocity=None;peak=total=peak_acceleration=0.;over=idle=longest_idle=acceleration_over=clamped=idle_count=0
         joint_stats={j:[None,0.,0,None] for j in joint_limits}
         peak_frame=peak_acceleration_frame=None
         prior_geometry=None;minimum=[float("inf")]*2;maximum=[0.]*2
@@ -347,7 +348,7 @@ def motion_speed_report(contract,*,max_speed=None,max_idle_pairs=None,max_accele
                         acceleration_over+=acceleration>max_acceleration
                     previous_velocity=velocity
                 if previous==hand:
-                    idle+=1;longest_idle=max(longest_idle,idle)
+                    idle+=1;idle_count+=1;longest_idle=max(longest_idle,idle)
                 else:
                     idle=0;speed=dist(previous,hand)*fps
                     total+=speed
@@ -355,6 +356,10 @@ def motion_speed_report(contract,*,max_speed=None,max_idle_pairs=None,max_accele
                     over+=max_speed is not None and speed>max_speed
             previous=hand
         result={"peak_speed":peak,"mean_speed":total/(len(poses)-1),"over_limit_pairs":over,"passed":over==0}
+        if max_idle_fraction is not None:
+            fraction=idle_count/(len(poses)-1)
+            result.update(idle_pairs=idle_count,idle_fraction=fraction,idle_fraction_passed=fraction<=max_idle_fraction)
+            result["passed"]=result["passed"] and result["idle_fraction_passed"]
         if max_idle_pairs is not None:
             result.update(longest_idle_pairs=longest_idle,idle_passed=longest_idle<=max_idle_pairs)
             result["passed"]=result["passed"] and result["idle_passed"]
