@@ -77,7 +77,7 @@ def scene_render_jobs(contract,*,max_frames_per_job=24,min_frames_per_job=1):
             remaining=chunks-index-1
             end=min(start+max_frames_per_job,last-remaining*min_frames_per_job)
             jobs.append({"id":_id("job",scene["id"]+":"+str(fps)+":"+str(start)+":"+str(end)),
-                "scene_id":scene["id"],"fps":fps,"start_frame":start,"end_frame_exclusive":end,"frames":end-start,"scene_start_frame":start-first,"scene_end_frame_exclusive":end-first})
+                "scene_id":scene["id"],"camera":scene["camera"],"transition":scene["transition"] if index==0 else None,"fps":fps,"start_frame":start,"end_frame_exclusive":end,"frames":end-start,"scene_start_frame":start-first,"scene_end_frame_exclusive":end-first})
             start=end
         cursor=last
     if cursor!=contract["frame_count"]:raise ValueError("Incomplete timeline")
