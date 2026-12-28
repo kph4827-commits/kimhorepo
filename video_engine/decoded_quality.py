@@ -83,9 +83,9 @@ def compare_mp4(path,reference_frames,*,max_pixels=3840*2160,structural=False,bl
         for ref,actual in zip_longest(reference_frames,decoded,fillvalue=missing):
             if ref is missing or actual is missing:raise ValueError("Reference/decoded frame count mismatch")
             if ref.size!=(w,h):raise ValueError("Reference size mismatch")
-            error=np.asarray(ref.convert("RGB"),dtype=np.float32)-np.asarray(actual,dtype=np.float32)
-            squared+=float(np.square(error).sum(dtype=np.float64))
-            frame_abs=float(np.abs(error).sum(dtype=np.float64))
+            error=rgb_difference(np.asarray(ref.convert("RGB"),dtype=np.uint8),np.asarray(actual,dtype=np.uint8))
+            squared+=float(np.square(error,dtype=np.int32).sum(dtype=np.float64))
+            frame_abs=float(error.sum(dtype=np.float64))
             absolute+=frame_abs
             frame_mae=frame_abs/(w*h*3)
             if frame_mae>worst_mae:
@@ -154,8 +154,8 @@ def compare_timed_mp4(path,reference,*,tolerance_ms=1.,max_frame_mae=8.,relative
                         gap_events.append({"start_seconds":start,"end_seconds":end,"excess_start_seconds":start+max_reference_gap_ms/1000,
                             "excess_ms":gap-max_reference_gap_ms,"shot_segments":detail})
             dt=abs((pts-first_actual)-(ref_pts-first_ref) if relative else pts-ref_pts)*1000
-            error=np.asarray(im.convert("RGB"),dtype=np.float32)-np.asarray(actual,dtype=np.float32)
-            mae=float(np.abs(error).mean(dtype=np.float64))
+            error=rgb_difference(np.asarray(im.convert("RGB"),dtype=np.uint8),np.asarray(actual,dtype=np.uint8))
+            mae=float(error.mean(dtype=np.float64))
             tbad=dt>tolerance_ms;pbad=mae>max_frame_mae
             timing_bad+=tbad;pixel_bad+=pbad;joint_bad+=tbad and pbad
             score=None
