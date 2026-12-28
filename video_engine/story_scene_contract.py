@@ -72,16 +72,26 @@ def scene_render_jobs(contract,*,max_frames_per_job=24,min_frames_per_job=1):
         length=last-first
         chunks=(length+max_frames_per_job-1)//max_frames_per_job
         if length<chunks*min_frames_per_job:raise ValueError("Scene cannot satisfy job frame limits")
+        timed=[];unmapped=[]
+        for cue in scene["dialogue"]:
+            a,b=cue["start_frame"],cue["end_frame_exclusive"]
+            if a is None or b is None or a==b:unmapped.append(cue["id"])
+            else:timed.append(cue)
+        ordered=all(a["end_frame_exclusive"]<=b["start_frame"] for a,b in zip(timed,timed[1:]))
+        cue_index=0
         start=first
         for index in range(chunks):
             remaining=chunks-index-1
             end=min(start+max_frames_per_job,last-remaining*min_frames_per_job)
-            windows=[];pending=[]
-            for cue in scene["dialogue"]:
+            windows=[];pending=list(unmapped) if index==0 else []
+            if ordered:
+                while cue_index<len(timed) and timed[cue_index]["end_frame_exclusive"]<=start:cue_index+=1
+                stop=cue_index
+                while stop<len(timed) and timed[stop]["start_frame"]<end:stop+=1
+                candidates=timed[cue_index:stop]
+            else:candidates=timed
+            for cue in candidates:
                 a,b=cue["start_frame"],cue["end_frame_exclusive"]
-                if a is None or b is None or a==b:
-                    if index==0:pending.append(cue["id"])
-                    continue
                 lo,hi=max(start,a),min(end,b)
                 if lo<hi:windows.append({"cue_id":cue["id"],"character_id":cue["character_id"],"start_frame":lo-start,"end_frame_exclusive":hi-start,"continues_before":a<start,"continues_after":b>end})
             jobs.append({"id":_id("job",scene["id"]+":"+str(fps)+":"+str(start)+":"+str(end)),
