@@ -63,7 +63,7 @@ def render_blender_cpu_smoke(*,timeout=60):
         version=subprocess.check_output([exe,"--version"],timeout=10,text=True).splitlines()[0]
         return {"status":"pass","device":"CPU","resolution":size,"contrast":contrast,"bytes":output.stat().st_size,"blender":version}
 
-def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion=None,output_path=None,resolution=(96,96),samples=2):
+def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion=None,output_path=None,resolution=(96,96),samples=2,camera="wide",lighting="neutral"):
     """Bounded CPU animation test of an original asset, not full-quality output."""
     if type(frames) is not int or not 2<=frames<=24 or type(fps) is not int or not 24<=fps<=60:
         raise ValueError("Invalid frame count or FPS")
@@ -71,6 +71,9 @@ def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion
     if not isinstance(resolution,(tuple,list)) or len(resolution)!=2 or any(type(v) is not int or not 64<=v<=512 or v%2 for v in resolution):
         raise ValueError("Resolution must be even dimensions in 64..512")
     if type(samples) is not int or not 1<=samples<=32:raise ValueError("Invalid render sample count")
+    if camera not in ("wide","medium","close","tracking") or lighting not in ("neutral","dramatic"):
+        raise ValueError("Invalid camera or lighting preset")
+    if camera=="tracking" and motion is None:raise ValueError("Tracking requires joint motion")
     width,height=resolution
     if output_path is not None and not encode:raise ValueError("Output path requires encoding")
     if output_path is not None:
@@ -128,7 +131,26 @@ for index,pose in enumerate(poses):
     scene.render.filepath=output+("/frame_%03d.png"%index)
     bpy.ops.render.render(write_still=True)
 """.replace("FPS",str(fps))
-    script_text=_SCENE.rsplit("bpy.ops.render.render(write_still=True)",1)[0]+f"\nscene.render.resolution_x={width}\nscene.render.resolution_y={height}\nscene.cycles.samples={samples}\n"+tail
+    preset=r"""
+camera=CAMERA
+lighting=LIGHTING
+if camera in ("medium","close"):
+    cam.data.ortho_scale=2.8 if camera=="medium" else 2.2
+    focus=Vector((.15,0,1.35 if camera=="medium" else 1.55))
+    cam.rotation_euler=(focus-cam.location).to_track_quat("-Z","Y").to_euler()
+if lighting=="dramatic":
+    key=bpy.context.object
+    key.data.energy=750
+    key.data.size=2.5
+    key.data.color=(1,.82,.65)
+    bpy.ops.object.light_add(type="AREA",location=(-2,2,3))
+    rim=bpy.context.object;rim.data.energy=450;rim.data.color=(.4,.65,1);rim.data.size=2
+    rim.rotation_euler=(Vector((0,0,1.3))-rim.location).to_track_quat("-Z","Y").to_euler()
+""".replace("CAMERA",repr(camera)).replace("LIGHTING",repr(lighting))
+    if camera=="tracking":
+        tail=tail.replace('    segment(arm,pose["shoulder"],pose["elbow"])',
+            '    cam.rotation_euler=(Vector(pose["shoulder"])-Vector((.45,0,.45))-cam.location).to_track_quat("-Z","Y").to_euler()\n    segment(arm,pose["shoulder"],pose["elbow"])')
+    script_text=_SCENE.rsplit("bpy.ops.render.render(write_still=True)",1)[0]+f"\nscene.render.resolution_x={width}\nscene.render.resolution_y={height}\nscene.cycles.samples={samples}\n"+preset+tail
     with tempfile.TemporaryDirectory() as d:
         root=Path(d);script=root/"motion.py";script.write_text(script_text,encoding="utf-8")
         if motion is not None:(root/"poses.json").write_text(json.dumps(motion),encoding="utf-8")
@@ -144,7 +166,7 @@ for index,pose in enumerate(poses):
                 changes.append(sum(ImageStat.Stat(ImageChops.difference(rgb,previous)).mean)/(3*255))
             sizes.append(path.stat().st_size);previous=rgb
         if not changes or (max(changes) if motion is not None else min(changes))<=.001:raise ValueError("Motion frames did not change")
-        report={"status":"pass","device":"CPU","frames":frames,"fps":fps,"resolution":[width,height],"samples":samples,
+        report={"status":"pass","device":"CPU","frames":frames,"fps":fps,"resolution":[width,height],"samples":samples,"camera":camera,"lighting":lighting,
                 "minimum_frame_change":min(changes),"mean_frame_change":sum(changes)/len(changes),"total_bytes":sum(sizes)}
         if encode:
             output=root/"motion.mp4"
