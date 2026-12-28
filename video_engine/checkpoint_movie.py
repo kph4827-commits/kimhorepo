@@ -45,6 +45,7 @@ class CheckpointMovieResult:
     attempts: tuple[RenderAttempt,...] = ()
     attempt_log_written: bool | None = None
     attempt_run_id: str | None = None
+    retention_diagnostics: dict | None = None
 
 
 def make_checkpointed_movie(renderer,destination,cache_path,*,input_fingerprint,
@@ -185,7 +186,7 @@ def make_checkpointed_movie(renderer,destination,cache_path,*,input_fingerprint,
             except LeaseLost:pass
 
 
-def retry_checkpointed_movie(renderer,destination,cache_path,*,max_attempts=2,retry_if,on_retry=None,backoff_seconds=0.,attempt_log=None,attempt_log_dir=None,**options):
+def retry_checkpointed_movie(renderer,destination,cache_path,*,max_attempts=2,retry_if,on_retry=None,backoff_seconds=0.,attempt_log=None,attempt_log_dir=None,retention_keep=None,retention_min_age_seconds=86400,retention_max_entries=10000,**options):
     """Retry only caller-approved EncoderFailure with an exclusive local lease.
 
     Optional atomic sidecar records sanitized categories (no exception messages
@@ -200,6 +201,8 @@ def retry_checkpointed_movie(renderer,destination,cache_path,*,max_attempts=2,re
     if "exclusive" in options and options["exclusive"] is not True:raise ValueError("Retry requires local exclusive lease")
     options["exclusive"]=True
     if attempt_log is not None and attempt_log_dir is not None:raise ValueError("Choose a fixed log or per-run log directory")
+    if retention_keep is not None:
+        if attempt_log_dir is None or type(retention_keep) is not int or retention_keep<1 or type(retention_max_entries) is not int or not 1<=retention_max_entries<=100000 or not math.isfinite(retention_min_age_seconds) or retention_min_age_seconds<0:raise ValueError("Invalid retention diagnostics settings")
     run_id=uuid4().hex
     records=[];cancel=options.get("cancel_requested");log=None if attempt_log is None else Path(attempt_log).resolve()
     if attempt_log_dir is not None:
@@ -247,7 +250,15 @@ def retry_checkpointed_movie(renderer,destination,cache_path,*,max_attempts=2,re
                 records.append(RenderAttempt(attempt,"completed",monotonic()-start))
                 try:written=persist("completed")
                 except OSError:written=False
-                return replace(result,attempts=tuple(records),attempt_log_written=written,attempt_run_id=run_id)
+                retention=None
+                if retention_keep is not None:
+                    from .attempt_log_retention import plan_attempt_log_retention
+                    try:
+                        plan=plan_attempt_log_retention(directory,keep=retention_keep,min_age_seconds=retention_min_age_seconds,max_entries=retention_max_entries)
+                        retention={"status":"available","dry_run":True,"finalized_logs":plan["finalized_logs"],
+                            "candidate_count":len(plan["candidates"]),"candidate_bytes":plan["candidate_bytes"],"ignored_entries":plan["ignored_entries"]}
+                    except (ValueError,OSError):retention={"status":"unavailable","dry_run":True}
+                return replace(result,attempts=tuple(records),attempt_log_written=written,attempt_run_id=run_id,retention_diagnostics=retention)
     except Exception as exc:
         try:persist(category(exc))
         except OSError:exc.add_note("Attempt-log write failed")
