@@ -63,7 +63,7 @@ def render_blender_cpu_smoke(*,timeout=60):
         version=subprocess.check_output([exe,"--version"],timeout=10,text=True).splitlines()[0]
         return {"status":"pass","device":"CPU","resolution":size,"contrast":contrast,"bytes":output.stat().st_size,"blender":version}
 
-def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion=None,output_path=None,resolution=(96,96),samples=2,camera="wide",lighting="neutral",persistent_data=False,png_compression=15):
+def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion=None,output_path=None,resolution=(96,96),samples=2,camera="wide",lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False):
     """Bounded CPU animation test of an original asset, not full-quality output."""
     if type(frames) is not int or not 2<=frames<=24 or type(fps) is not int or not 24<=fps<=60:
         raise ValueError("Invalid frame count or FPS")
@@ -71,6 +71,7 @@ def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion
     if not isinstance(resolution,(tuple,list)) or len(resolution)!=2 or any(type(v) is not int or not 64<=v<=512 or v%2 for v in resolution):
         raise ValueError("Resolution must be even dimensions in 64..512")
     if type(samples) is not int or not 1<=samples<=32:raise ValueError("Invalid render sample count")
+    if type(reuse_static_frames) is not bool or (reuse_static_frames and motion is None):raise ValueError("Static reuse requires explicit motion")
     if type(png_compression) is not int or not 0<=png_compression<=100:raise ValueError("Invalid PNG compression")
     if type(persistent_data) is not bool:raise ValueError("Invalid persistent data setting")
     if camera not in ("wide","medium","close","tracking") or lighting not in ("neutral","dramatic"):
@@ -117,7 +118,7 @@ for index in range(FRAMES):
 """.replace("FPS",str(fps)).replace("FRAMES",str(frames))
     if motion is not None:
         tail=r"""
-import json
+import json,shutil
 contract=json.load(open(output+"/poses.json",encoding="utf8"))
 poses=contract["poses"]
 secondary=contract.get("secondary_poses")
@@ -134,7 +135,11 @@ def segment(obj,a,b):
     obj.location=(a+b)/2
     obj.scale.z=(b-a).length
     obj.rotation_euler=(b-a).to_track_quat("Z","Y").to_euler()
+renders=0
 for index,pose in enumerate(poses):
+    if REUSE and index and pose==poses[index-1] and (secondary is None or secondary[index]==secondary[index-1]):
+        shutil.copyfile(output+("/frame_%03d.png"%(index-1)),output+("/frame_%03d.png"%index))
+        continue
     scene.frame_set(index+1)
     segment(arm,pose["shoulder"],pose["elbow"])
     segment(fore,pose["elbow"],pose["hand"])
@@ -144,7 +149,9 @@ for index,pose in enumerate(poses):
         segment(left_fore,other["elbow"],other["hand"])
     scene.render.filepath=output+("/frame_%03d.png"%index)
     bpy.ops.render.render(write_still=True)
-""".replace("FPS",str(fps))
+    renders+=1
+with open(output+"/render_stats.json","w") as f:json.dump({"renders":renders},f)
+""".replace("FPS",str(fps)).replace("REUSE",str(reuse_static_frames))
     preset=r"""
 camera=CAMERA
 lighting=LIGHTING
@@ -170,6 +177,8 @@ if lighting=="dramatic":
         if motion is not None:(root/"poses.json").write_text(json.dumps(motion),encoding="utf-8")
         subprocess.run([exe,"-b","-t","2","--factory-startup","--python-exit-code","1","--python",str(script),"--",str(root)],
                        capture_output=True,timeout=timeout,check=True)
+        renders=json.loads((root/"render_stats.json").read_text())["renders"] if motion is not None else frames
+        if type(renders) is not int or not 1<=renders<=frames:raise ValueError("Invalid render count")
         previous=None;changes=[];sizes=[]
         for index in range(frames):
             path=root/("frame_%03d.png"%index)
@@ -179,8 +188,8 @@ if lighting=="dramatic":
             if previous is not None:
                 changes.append(sum(ImageStat.Stat(ImageChops.difference(rgb,previous)).mean)/(3*255))
             sizes.append(path.stat().st_size);previous=rgb
-        if not changes or (max(changes) if motion is not None else min(changes))<=.001:raise ValueError("Motion frames did not change")
-        report={"status":"pass","device":"CPU","frames":frames,"fps":fps,"resolution":[width,height],"samples":samples,"camera":camera,"lighting":lighting,"persistent_data":persistent_data,"png_compression":png_compression,"arms":2 if motion is not None and motion.get("secondary_poses") is not None else 1,
+        if not changes or ((max(changes) if motion is not None else min(changes))<=.001 and not (reuse_static_frames and renders==1)):raise ValueError("Motion frames did not change")
+        report={"status":"pass","device":"CPU","frames":frames,"fps":fps,"resolution":[width,height],"samples":samples,"camera":camera,"lighting":lighting,"persistent_data":persistent_data,"png_compression":png_compression,"rendered_frames":renders,"reused_frames":frames-renders,"arms":2 if motion is not None and motion.get("secondary_poses") is not None else 1,
                 "minimum_frame_change":min(changes),"mean_frame_change":sum(changes)/len(changes),"total_bytes":sum(sizes)}
         if encode:
             output=root/"motion.mp4"
