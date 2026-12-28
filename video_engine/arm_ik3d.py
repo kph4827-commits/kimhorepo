@@ -185,3 +185,32 @@ def unpack_motion_contract(contract):
         result["secondary_poses"]=poses(contract["secondary_rows"])
         if len(result["secondary_poses"])!=len(result["poses"]):raise ValueError("Unsynchronized motion")
     return result
+
+def insert_motion_holds(contract,holds):
+    """Insert extra copies after specified original frame indices, without IK."""
+    from copy import deepcopy
+    if not isinstance(contract,dict) or contract.get("schema_version")!=1 or not isinstance(contract.get("poses"),list) or "hold_ranges" in contract:
+        raise ValueError("Expected unmodified expanded motion")
+    n=len(contract["poses"])
+    if not isinstance(holds,dict) or not 2<=n<=100000 or any(type(i) is not int or not 0<=i<n or type(k) is not int or k<1 for i,k in holds.items()) or n+sum(holds.values())>100000:
+        raise ValueError("Invalid hold map")
+    source=contract.get("secondary_poses")
+    if source is not None and (not isinstance(source,list) or len(source)!=n):raise ValueError("Invalid secondary motion")
+    result={k:deepcopy(v) for k,v in contract.items() if k not in ("poses","secondary_poses","contact_events")}
+    result["poses"]=[];result["hold_ranges"]=[];offsets=[]
+    if source is not None:result["secondary_poses"]=[]
+    for i,pose in enumerate(contract["poses"]):
+        start=len(result["poses"]);offsets.append(start);extra=holds.get(i,0)
+        for _ in range(extra+1):
+            result["poses"].append(deepcopy(pose))
+            if source is not None:result["secondary_poses"].append(deepcopy(source[i]))
+        if extra:result["hold_ranges"].append([start,start+extra+1])
+    offsets.append(len(result["poses"]))
+    if "contact_events" in contract:
+        events=[]
+        for event in contract["contact_events"]:
+            frame=event["frame"]
+            if type(frame) is not int or not 0<=frame<=n:raise ValueError("Invalid contact event")
+            events.append({**event,"frame":offsets[frame]})
+        result["contact_events"]=events
+    return result
