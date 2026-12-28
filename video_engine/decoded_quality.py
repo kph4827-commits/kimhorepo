@@ -7,7 +7,7 @@ from pathlib import Path
 from math import log10
 import numpy as np
 from PIL import Image
-from .temporal_quality import TemporalAccumulator,luminance_diagnostics
+from .temporal_quality import TemporalAccumulator,LuminanceAccumulator
 from .structural_quality import block_luma_ssim
 from .frame_timing import inspect_frame_timing,inspect_vfr_timing,inspect_timestamp_alignment
 from .av_alignment import inspect_av_alignment
@@ -39,23 +39,25 @@ def _decode_rgb(path,w,h):
             if proc.poll() is None:proc.kill()
             raise
 
-def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2160,expected_fps=None,tolerance_ms=1.,av_tolerance_ms=None,require_audio=True,vfr_gap_limits=None,reference_timestamps=None,relative_timestamps=True,luminance=False):
+def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2160,expected_fps=None,tolerance_ms=1.,av_tolerance_ms=None,require_audio=True,vfr_gap_limits=None,reference_timestamps=None,relative_timestamps=True,luminance=False,regions=None):
     if expected_fps is not None and vfr_gap_limits is not None:raise ValueError("Choose CFR or VFR timing policy")
     path,w,h,codec=_metadata(path,max_pixels)
     acc=TemporalAccumulator(static_threshold=static_threshold,cut_threshold=cut_threshold)
     if type(luminance) is not bool:raise ValueError("Invalid luminance option")
-    diagnostic=None
+    luma=LuminanceAccumulator() if luminance else None
+    regional=None
     with closing(_decode_rgb(path,w,h)) as frames:
-        if luminance:
-            def track():
-                for frame in frames:
-                    acc.add(frame)
-                    yield frame
-            diagnostic=luminance_diagnostics(track())
+        def track():
+            for frame in frames:
+                acc.add(frame)
+                if luma is not None:luma.add(frame)
+                yield frame
+        if regions is not None:regional=multi_region_motion_report(track(),regions)
         else:
-            for frame in frames:acc.add(frame)
+            for _ in track():pass
     result={"width":w,"height":h,"codec":codec,"quality":acc.report()}
-    if diagnostic is not None:result["luminance"]=diagnostic
+    if luma is not None:result["luminance"]=luma.report()
+    if regional is not None:result["regions"]=regional
     if expected_fps is not None:
         result["timing"]=inspect_frame_timing(path,expected_fps=expected_fps,tolerance_ms=tolerance_ms,
                                                expected_frames=result["quality"]["frames"])
@@ -175,14 +177,14 @@ def compare_timed_mp4(path,reference,*,tolerance_ms=1.,max_frame_mae=8.,relative
         result.update(shots.report());result["passed"]=result["passed"] and result["shot_coverage"]["coverage_passed"]
     return result
 
-def validate_render_delivery(path,*,width,height,frames,fps,max_dark_fraction=0.,max_flicker_candidates=0):
+def validate_render_delivery(path,*,width,height,frames,fps,max_dark_fraction=0.,max_flicker_candidates=0,regions=None):
     """Check actual decoded delivery against a requested CFR video format."""
     from math import isfinite
     if any(type(v) is not int or v<1 for v in (width,height,frames,fps)) or frames<2 or fps>120:
         raise ValueError("Invalid delivery target")
     if not isfinite(max_dark_fraction) or not 0<=max_dark_fraction<=1 or type(max_flicker_candidates) is not int or max_flicker_candidates<0:
         raise ValueError("Invalid quality limits")
-    r=inspect_mp4(path,expected_fps=fps,luminance=True)
+    r=inspect_mp4(path,expected_fps=fps,luminance=True,regions=regions)
     reasons=[]
     if (r["width"],r["height"])!=(width,height):reasons.append("resolution")
     if r["codec"]!="h264":reasons.append("codec")

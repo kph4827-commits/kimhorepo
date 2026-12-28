@@ -71,25 +71,37 @@ def temporal_gate(report, *, max_static_fraction=.85, max_static_pairs=12,
         reasons.append("high_static_fraction")
     return {"passed":not reasons,"reasons":tuple(reasons)}
 
+class LuminanceAccumulator:
+    """Incremental global luminance diagnostics for shared decode pipelines."""
+    def __init__(self,*,dark_threshold=.025,flicker_threshold=.18):
+        if any(type(v) not in (int,float) or not isfinite(v) or not 0<=v<=1 for v in (dark_threshold,flicker_threshold)) or flicker_threshold==0:
+            raise ValueError("Invalid luminance threshold")
+        self.dark_threshold=dark_threshold;self.flicker_threshold=flicker_threshold
+        self.count=self.dark=self.longest=self.run=self.flicker=0
+        self.previous=self.prior_delta=self.shape=None
+
+    def add(self,frame):
+        rgb=np.asarray(frame.convert("RGB"),dtype=np.float32)
+        if not rgb.size or (self.shape is not None and rgb.shape!=self.shape):raise ValueError("Inconsistent frame size")
+        self.shape=rgb.shape
+        level=float(np.mean(rgb[:,:,0]*.2126+rgb[:,:,1]*.7152+rgb[:,:,2]*.0722)/255)
+        self.count+=1
+        if level<=self.dark_threshold:
+            self.dark+=1;self.run+=1;self.longest=max(self.longest,self.run)
+        else:self.run=0
+        if self.previous is not None:
+            delta=level-self.previous
+            if self.prior_delta is not None and delta*self.prior_delta<0 and min(abs(delta),abs(self.prior_delta))>=self.flicker_threshold:self.flicker+=1
+            self.prior_delta=delta
+        self.previous=level
+
+    def report(self):
+        if not self.count:raise ValueError("At least one frame required")
+        return {"frames":self.count,"dark_frames":self.dark,"longest_dark_run":self.longest,
+                "alternating_brightness_candidates":self.flicker,"dark_fraction":self.dark/self.count}
+
 def luminance_diagnostics(frames,*,dark_threshold=.025,flicker_threshold=.18):
     """Flag dark frames and alternating global brightness jumps; not perceptual QA."""
-    if any(type(v) not in (int,float) or not isfinite(v) or not 0<=v<=1 for v in (dark_threshold,flicker_threshold)) or flicker_threshold==0:
-        raise ValueError("Invalid luminance threshold")
-    count=dark=longest=run=flicker=0;previous=prior_delta=None;shape=None
-    for frame in frames:
-        rgb=np.asarray(frame.convert("RGB"),dtype=np.float32)
-        if not rgb.size or (shape is not None and rgb.shape!=shape):raise ValueError("Inconsistent frame size")
-        shape=rgb.shape
-        level=float(np.mean(rgb[:,:,0]*.2126+rgb[:,:,1]*.7152+rgb[:,:,2]*.0722)/255)
-        count+=1
-        if level<=dark_threshold:
-            dark+=1;run+=1;longest=max(longest,run)
-        else:run=0
-        if previous is not None:
-            delta=level-previous
-            if prior_delta is not None and delta*prior_delta<0 and min(abs(delta),abs(prior_delta))>=flicker_threshold:flicker+=1
-            prior_delta=delta
-        previous=level
-    if not count:raise ValueError("At least one frame required")
-    return {"frames":count,"dark_frames":dark,"longest_dark_run":longest,
-            "alternating_brightness_candidates":flicker,"dark_fraction":dark/count}
+    acc=LuminanceAccumulator(dark_threshold=dark_threshold,flicker_threshold=flicker_threshold)
+    for frame in frames:acc.add(frame)
+    return acc.report()
