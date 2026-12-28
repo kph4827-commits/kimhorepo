@@ -103,8 +103,10 @@ class FrameTimeline:
             yield shot,clipped,min(end,last),clipped-first
             index+=1
 
-    def iter_span(self,start,end):
-        """Yield (shot, absolute frame, local frame) for a half-open interval."""
+    def iter_span(self,start,end,*,step=1):
+        """Yield frames on a stride anchored at start, without visiting skipped frames."""
+        if type(step) is not int or step<1:raise ValueError("Invalid frame step")
         for shot,first,last,local in self.iter_shot_spans(start,end):
-            for frame in range(first,last):
+            sample=first+(start-first)%step
+            for frame in range(sample,last,step):
                 yield shot,frame,local+frame-first
