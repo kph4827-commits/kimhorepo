@@ -1,9 +1,9 @@
 import unittest
 from video_engine.damping_cli import original_cases,render_smoke
-from video_engine.duel_render_fidelity import contact_sample_indices,assess_contact_visibility
+from video_engine.duel_render_fidelity import contact_sample_indices,assess_contact_visibility,assess_preview_timestamps
 class ContactFidelityTests(unittest.TestCase):
     def test_contact_regions_actual(self):
-        r=render_smoke(original_cases()[:1],seconds=2,contact_regions=True,min_contact_visible_fraction=.8)
+        r=render_smoke(original_cases()[:1],seconds=2,contact_regions=True,min_contact_visible_fraction=.8,max_sample_timestamp_error_ms=1.,max_contact_gap_ms=23.)
         self.assertTrue(r["passed"],r)
         for row in r["renders"]:
             f=row["fidelity"];self.assertEqual(f["contact_coverage"],{"contacts":2,"sampled_contacts":2})
@@ -11,6 +11,8 @@ class ContactFidelityTests(unittest.TestCase):
             self.assertTrue(zones)
             self.assertEqual(f["contact_visibility"]["verified_contacts"],2)
             self.assertEqual(f["status"],"pass")
+            timing=f["timestamp_verification"];self.assertEqual(timing["status"],"pass")
+            self.assertEqual(len(timing["contacts"]),2);self.assertTrue(all(abs(x["contact_offset_ms"])<=23 for x in timing["contacts"]))
             self.assertTrue(all(0<z["visible_fraction"]<=1 and len(z["center_xy"])==2 for z in zones))
             self.assertTrue(all(z["pixels"]>0 for z in zones))
             self.assertTrue(any(s["regions"]["blue_suit"]["pixels"]>=100 for s in f["samples"]))
@@ -42,3 +44,13 @@ class ContactFidelityTests(unittest.TestCase):
         r=assess_contact_visibility(events,[row(12,.5,1.),row(13,13/24,1.)],.8,selected_contacts=1)
         self.assertEqual(r["verified_contacts"],1);self.assertIsNone(r["contacts"][1]["nearest_frame"])
         self.assertEqual(assess_contact_visibility([],[],.8,selected_contacts=0)["status"],"inconclusive")
+    def test_timestamp_gate(self):
+        from types import SimpleNamespace
+        pts=[i/24 for i in range(48)];events=[SimpleNamespace(phase=.5)]
+        opts=dict(max_sample_timestamp_error_ms=1.,max_contact_gap_ms=23.,events=events,selected_contacts=1)
+        self.assertEqual(assess_preview_timestamps(pts,48,[0,12,47],**opts)["status"],"pass")
+        shifted=[t+.05 for t in pts]
+        rejected=assess_preview_timestamps(shifted,48,[0,12,47],**opts)
+        self.assertEqual(rejected["status"],"fail");self.assertAlmostEqual(rejected["contacts"][0]["contact_offset_ms"],50)
+        pts[12]=None;self.assertEqual(assess_preview_timestamps(pts,48,[0,12,47],**opts)["status"],"inconclusive")
+        self.assertEqual(assess_preview_timestamps(pts[:20],48,[0,12,47],**opts)["status"],"inconclusive")

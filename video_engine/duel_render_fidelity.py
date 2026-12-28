@@ -1,5 +1,5 @@
 """Sampled decoded RGB accuracy against each original duel's own rendered phases."""
-import subprocess
+import subprocess,json
 from math import isfinite
 import numpy as np
 from .anime_duel import duel_frame,duel_contact_screen_point
@@ -15,7 +15,7 @@ def contact_sample_indices(pattern,frame_count):
         indices.update(k for k in (center-1,center,center+1) if 0<=k<frame_count)
     return tuple(sorted(indices)),len(contacts),len(chosen)
 
-def inspect_duel_fidelity(movie,pattern,frame_count,*,indices=None,max_frame_mae=8.,contact_samples=False,regional_metrics=False,max_region_mae=None,min_contact_visible_fraction=None):
+def inspect_duel_fidelity(movie,pattern,frame_count,*,indices=None,max_frame_mae=8.,contact_samples=False,regional_metrics=False,max_region_mae=None,min_contact_visible_fraction=None,max_sample_timestamp_error_ms=None,max_contact_gap_ms=None):
     """Preview preset only. Compare decoded frames by requested frame index.
 
     This tests export fidelity, not whether the choreography is perceptually
@@ -25,6 +25,9 @@ def inspect_duel_fidelity(movie,pattern,frame_count,*,indices=None,max_frame_mae
     if not isfinite(max_frame_mae) or not 0<=max_frame_mae<=255:raise ValueError("Invalid MAE gate")
     if type(contact_samples) is not bool or type(regional_metrics) is not bool or (max_region_mae is not None and (not regional_metrics or not isfinite(max_region_mae) or not 0<=max_region_mae<=255)):raise ValueError("Invalid regional policy")
     if min_contact_visible_fraction is not None and (not contact_samples or not regional_metrics or type(min_contact_visible_fraction) not in (int,float) or not isfinite(min_contact_visible_fraction) or not 0<min_contact_visible_fraction<=1):raise ValueError("Visibility gate requires contact samples and regions")
+    for value in (max_sample_timestamp_error_ms,max_contact_gap_ms):
+        if value is not None and (type(value) not in (int,float) or not isfinite(value) or value<0):raise ValueError("Invalid timestamp threshold")
+    if max_contact_gap_ms is not None and not contact_samples:raise ValueError("Contact timing gate requires contact sampling")
     if contact_samples and indices is not None:raise ValueError("Choose contact or explicit indices")
     coverage=None
     if contact_samples:
@@ -39,8 +42,11 @@ def inspect_duel_fidelity(movie,pattern,frame_count,*,indices=None,max_frame_mae
         "-vf","select="+expr,"-vsync","0","-frames:v",str(len(selected)),"-pix_fmt","rgb24","-f","rawvideo","pipe:1"],timeout=60)
     stride=w*h*3
     if len(raw)!=len(selected)*stride:raise ValueError("Decoded sample geometry/count mismatch")
+    timestamps=None
+    if max_sample_timestamp_error_ms is not None or max_contact_gap_ms is not None:
+        timestamps=read_preview_timestamps(movie)
     rows=[]
-    if regional_metrics:
+    if regional_metrics or max_contact_gap_ms is not None:
         from .duel_contact import duel_contacts
         events=[e for e in duel_contacts(1280,720,True,style=pattern) if e.phase<frame_count/24]
     for j,i in enumerate(selected):
@@ -79,10 +85,16 @@ def inspect_duel_fidelity(movie,pattern,frame_count,*,indices=None,max_frame_mae
     contact_visibility=None
     if min_contact_visible_fraction is not None:
         contact_visibility=assess_contact_visibility(events,rows,min_contact_visible_fraction,selected_contacts=covered)
-    observed_failure=any(not r["passed"] for r in rows)
-    status="fail" if observed_failure else "inconclusive" if contact_visibility is not None and contact_visibility["status"]!="pass" else "pass"
+    timing=None
+    if timestamps is not None:
+        timing=assess_preview_timestamps(timestamps,frame_count,selected,max_sample_timestamp_error_ms=max_sample_timestamp_error_ms,
+            events=events if max_contact_gap_ms is not None else (),selected_contacts=covered if max_contact_gap_ms is not None else 0,max_contact_gap_ms=max_contact_gap_ms)
+        by_index={r["frame"]:r for r in timing["samples"]}
+        for row in rows:row["timestamp"]=by_index[row["frame"]]
+    observed_failure=any(not r["passed"] for r in rows) or (timing is not None and timing["status"]=="fail")
+    status="fail" if observed_failure else "inconclusive" if (contact_visibility is not None and contact_visibility["status"]!="pass") or (timing is not None and timing["status"]!="pass") else "pass"
     return {"passed":status=="pass","status":status,"max_frame_mae":max(r["mae"] for r in rows),"contact_coverage":coverage,
-            "contact_visibility":contact_visibility,
+            "contact_visibility":contact_visibility,"timestamp_verification":timing,
             "unmeasured_region_samples":sum(v["mae"] is None for r in rows for v in list(v for k,v in r.get("regions",{}).items() if k!="contact_zone")+r.get("contact_zones",[])),
             "samples":rows}
 
@@ -101,3 +113,49 @@ def assess_contact_visibility(events,rows,min_visible_fraction,*,selected_contac
         results.append({"contact_index":i,"event_phase_seconds":event.phase,"nearest_frame":None if best is None else best[1],"visible_fraction":fraction,"status":"pass" if valid else "inconclusive"})
     status="pass" if results and all(r["status"]=="pass" for r in results) else "inconclusive"
     return {"status":status,"min_visible_fraction":min_visible_fraction,"verified_contacts":sum(r["status"]=="pass" for r in results),"contacts":results}
+
+def read_preview_timestamps(movie):
+    """Read bounded presentation metadata; 512 packets exceed the normal preview budget."""
+    raw=subprocess.check_output(["ffprobe","-v","error","-select_streams","v:0","-read_intervals","%+#512","-show_frames",
+                                 "-show_entries","frame=best_effort_timestamp_time","-of","json",str(movie)],timeout=30)
+    frames=json.loads(raw)["frames"]
+    if len(frames)>48:return [None]*49
+    result=[]
+    for f in frames:
+        try:
+            t=float(f["best_effort_timestamp_time"])
+            result.append(t if isfinite(t) else None)
+        except (ValueError,KeyError,TypeError):result.append(None)
+    return result
+
+def assess_preview_timestamps(timestamps,frame_count,selected,*,max_sample_timestamp_error_ms=None,events=(),selected_contacts=0,max_contact_gap_ms=None):
+    """Compare absolute decoded PTS to preview's zero-based 24 fps schedule.
+
+    Missing/count-mismatched probe observations cannot certify synchronization.
+    The contact gap measures nearest sampled PTS vs scripted event, not audio.
+    """
+    count_matches=len(timestamps)==frame_count
+    valid=lambda t:type(t) in (int,float) and isfinite(t)
+    present=count_matches and all(valid(t) for t in timestamps)
+    nonincreasing=present and any(a>=b for a,b in zip(timestamps,timestamps[1:]))
+    rows=[];contacts=[];failed=bool(nonincreasing);unknown=not present
+    for i in selected:
+        actual=timestamps[i] if count_matches and valid(timestamps[i]) else None
+        offset=None if actual is None else (actual-i/24)*1000
+        status="inconclusive" if actual is None else "fail" if max_sample_timestamp_error_ms is not None and abs(offset)>max_sample_timestamp_error_ms+1e-6 else "pass"
+        rows.append({"frame":i,"requested_seconds":i/24,"decoded_pts_seconds":actual,"offset_ms":offset,"status":status})
+        failed|=status=="fail";unknown|=status=="inconclusive"
+    if max_contact_gap_ms is not None:
+        if not events:unknown=True
+        for i,e in enumerate(events):
+            # Choose nearest requested frame rather than a misleading shifted decoded neighbor.
+            nearest=min(rows,key=lambda r:(abs(r["requested_seconds"]-e.phase),r["frame"])) if rows and i<selected_contacts else None
+            actual=None if nearest is None else nearest["decoded_pts_seconds"]
+            gap=None if actual is None else (actual-e.phase)*1000
+            status="inconclusive" if gap is None else "fail" if abs(gap)>max_contact_gap_ms+1e-6 else "pass"
+            contacts.append({"contact_index":i,"event_phase_seconds":e.phase,"frame":None if nearest is None else nearest["frame"],
+                             "requested_seconds":None if nearest is None else nearest["requested_seconds"],"decoded_pts_seconds":actual,"contact_offset_ms":gap,"status":status})
+            failed|=status=="fail";unknown|=status=="inconclusive"
+    return {"status":"fail" if failed else "inconclusive" if unknown else "pass","count_matches":count_matches,
+            "nonincreasing_pts":bool(nonincreasing),"max_sample_timestamp_error_ms":max_sample_timestamp_error_ms,
+            "max_contact_gap_ms":max_contact_gap_ms,"samples":rows,"contacts":contacts}
