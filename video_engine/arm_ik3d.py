@@ -135,12 +135,14 @@ def moving_shoulder_contract(keyframes,pole_direction,*,fps=24,upper=1.,lower=1.
         for joint in ("shoulder","elbow","hand"):pose[joint]=list(_add(pose[joint],origin))
     return local
 
-def combine_bimanual_motion(primary,secondary,*,contact_distance=.15):
-    """Combine synchronized arm contracts and flag close-hand contact candidates."""
+def combine_bimanual_motion(primary,secondary,*,contact_distance=.15,release_distance=None):
+    """Flag close-hand contacts; optional release hysteresis avoids event chatter."""
     from copy import deepcopy
     from math import dist
     if type(contact_distance) not in (int,float) or not isfinite(contact_distance) or not 0<contact_distance<=2:
         raise ValueError("Invalid contact distance")
+    if release_distance is None:release_distance=contact_distance
+    if type(release_distance) not in (int,float) or not isfinite(release_distance) or not contact_distance<=release_distance<=2:raise ValueError("Invalid release distance")
     for c in (primary,secondary):
         if not isinstance(c,dict) or c.get("schema_version")!=1 or type(c.get("fps")) is not int or not 24<=c["fps"]<=60 or not isinstance(c.get("poses"),list) or not 2<=len(c["poses"])<=100000:
             raise ValueError("Invalid motion contract")
@@ -148,9 +150,12 @@ def combine_bimanual_motion(primary,secondary,*,contact_distance=.15):
             if not isinstance(p,dict):raise ValueError("Invalid pose")
             for name in ("shoulder","elbow","hand"):_vec(p[name])
     if primary["fps"]!=secondary["fps"] or len(primary["poses"])!=len(secondary["poses"]):raise ValueError("Unsynchronized arms")
-    contacts=[];active=False
+    contacts=[];active=False;previous=None
     for i,(a,b) in enumerate(zip(primary["poses"],secondary["poses"])):
-        close=dist(a["hand"],b["hand"])<=contact_distance
+        pair=(tuple(a["hand"]),tuple(b["hand"]))
+        if pair!=previous:
+            distance=dist(*pair);previous=pair
+        close=distance<=(release_distance if active else contact_distance)
         if close and not active:contacts.append({"frame":i,"event":"contact_candidate_start"})
         if active and not close:contacts.append({"frame":i,"event":"contact_candidate_end"})
         active=close
