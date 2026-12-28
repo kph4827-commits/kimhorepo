@@ -101,7 +101,7 @@ def _write_motion_input(path,motion):
     with path.open("w",encoding="utf-8") as f:json.dump(payload,f,separators=(",",":"))
     return path.stat().st_size
 
-def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion=None,output_path=None,resolution=(96,96),samples=2,camera="wide",lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False):
+def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion=None,output_path=None,resolution=(96,96),samples=2,camera="wide",lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001):
     """Bounded CPU animation test of an original asset, not full-quality output."""
     if type(frames) is not int or not 2<=frames<=24 or type(fps) is not int or not 24<=fps<=60:
         raise ValueError("Invalid frame count or FPS")
@@ -111,6 +111,7 @@ def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion
     if type(samples) is not int or not 1<=samples<=32:raise ValueError("Invalid render sample count")
     if type(reuse_static_frames) is not bool or (reuse_static_frames and motion is None):raise ValueError("Static reuse requires explicit motion")
     if type(reuse_repeated_frames) is not bool or (reuse_repeated_frames and not reuse_static_frames):raise ValueError("Repeated reuse requires static reuse")
+    if type(min_motion_change) not in (int,float) or not math.isfinite(min_motion_change) or not 0<=min_motion_change<1:raise ValueError("Invalid motion change threshold")
     if type(png_compression) is not int or not 0<=png_compression<=100:raise ValueError("Invalid PNG compression")
     if type(persistent_data) is not bool:raise ValueError("Invalid persistent data setting")
     if camera not in ("wide","medium","close","tracking") or lighting not in ("neutral","dramatic"):
@@ -175,16 +176,19 @@ def segment(obj,a,b):
     obj.rotation_euler=(b-a).to_track_quat("Z","Y").to_euler()
 renders=0
 prior={}
+previous_key=None
 def pose_key(p):
     return tuple(tuple(p[joint]) for joint in ("shoulder","elbow","hand"))
 for index,pose in enumerate(poses):
     source_index=None
-    if REPEATED:
+    if REUSE:
         key=(pose_key(pose),pose_key(secondary[index]) if secondary is not None else None)
-        source_index=prior.get(key)
-        if source_index is None:prior[key]=index
-    elif REUSE and index and pose_key(pose)==pose_key(poses[index-1]) and (secondary is None or pose_key(secondary[index])==pose_key(secondary[index-1])):
-        source_index=index-1
+        if REPEATED:
+            source_index=prior.get(key)
+            if source_index is None:prior[key]=index
+        elif key==previous_key:
+            source_index=index-1
+        previous_key=key
     if source_index is not None:
         source=output+("/frame_%03d.png"%source_index);dest=output+("/frame_%03d.png"%index)
         try:os.link(source,dest)
@@ -231,7 +235,7 @@ if lighting=="dramatic":
         if type(renders) is not int or not 1<=renders<=frames:raise ValueError("Invalid render count")
         stats={}
         changes,sizes,unique,decoded=_inspect_motion_pngs(root,frames,(width,height),stats=stats)
-        if not changes or ((max(changes) if motion is not None else min(changes))<=.001 and not (reuse_static_frames and renders==1)):raise ValueError("Motion frames did not change")
+        if not changes or ((max(changes) if motion is not None else min(changes))<=min_motion_change and not (reuse_static_frames and renders==1)):raise ValueError("Motion frames did not change")
         report={"status":"pass","device":"CPU","frames":frames,"fps":fps,"resolution":[width,height],"samples":samples,"camera":camera,"lighting":lighting,"persistent_data":persistent_data,"png_compression":png_compression,"reuse_repeated_frames":reuse_repeated_frames,"rendered_frames":renders,"reused_frames":frames-renders,"arms":2 if motion is not None and motion.get("secondary_poses") is not None else 1,
                 "minimum_frame_change":min(changes),"mean_frame_change":sum(changes)/len(changes),"total_bytes":sum(sizes),"unique_png_bytes":sum(unique.values()),"unique_png_files":len(unique),"validated_png_decodes":decoded,"motion_input_bytes":input_bytes,**stats}
         if encode:
