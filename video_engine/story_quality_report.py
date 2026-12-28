@@ -51,3 +51,59 @@ def write_story_quality_report(movie,result,destination,*,timing_options=None,pa
     finally:
         if tmp is not None:tmp.unlink(missing_ok=True)
     return json.loads(data)
+
+def compare_story_quality_reports(baseline,current):
+    """Compare repeated inspections of identical movie, cue manifest and policy.
+
+    This is repeatability/regression evidence, not new-media comparison.
+    Reports are observations, not authenticated measurements.
+    """
+    import re,math
+    identity=("source_sha256","source_bytes","frames","playback_duration_seconds","voice_manifest","policy")
+    def validate(report):
+        if report.get("schema_version")!=1 or report.get("report_type")!="story_quality" or not re.fullmatch("[0-9a-f]{64}",report.get("source_sha256","")):raise ValueError("Invalid story report identity")
+        r=report["result"];timing=r["timing"];levels=r["levels"];packet=r["packets"]
+        def check_bool(row):
+            if type(row["passed"]) is not bool:raise ValueError("Invalid verdict")
+        check_bool(timing);check_bool(packet);check_bool(r)
+        if timing["passed"]!=(not timing["reasons"]):raise ValueError("Invalid timing verdict")
+        if levels is not None:
+            check_bool(levels)
+            cues=levels["cues"];manifest=report["voice_manifest"]["cues"]
+            fields=("index","start_sample","end_sample")
+            if not cues or [tuple(c[k] for k in fields) for c in cues]!=[tuple(c[k] for k in fields) for c in manifest]:raise ValueError("Mismatched cue coverage")
+            for c in cues:check_bool(c)
+            if levels["passed"]!=all(c["passed"] for c in cues):raise ValueError("Invalid cue verdict")
+        streams=packet["streams"]
+        if set(streams)!={"video","audio"}:raise ValueError("Missing packet streams")
+        statuses=[]
+        for row in streams.values():
+            check_bool(row);status=row["status"]
+            if status not in ("pass","fail","inconclusive") or row["passed"]!=(status=="pass"):raise ValueError("Invalid packet verdict")
+            statuses.append(status)
+        expected="fail" if "fail" in statuses else "inconclusive" if "inconclusive" in statuses else "pass"
+        if packet["status"]!=expected or packet["passed"]!=(expected=="pass"):raise ValueError("Invalid packet aggregate")
+        final="fail" if not timing["passed"] or levels is None or not levels["passed"] else expected
+        if r["status"]!=final or r["passed"]!=(final=="pass"):raise ValueError("Invalid overall verdict")
+        return r
+    try:
+        a,b=validate(baseline),validate(current)
+        if any(baseline[k]!=current[k] for k in identity):raise ValueError("Story source, voice or policy mismatch")
+        changes=[]
+        def compare_scope(scope,x,y,fields):
+            deltas={}
+            for key in fields:
+                u,v=x.get(key),y.get(key)
+                for n in (u,v):
+                    if n is not None and (type(n) not in (int,float) or not math.isfinite(n)):raise ValueError("Invalid metric")
+                deltas[key]=None if u is None or v is None else v-u
+            return {"scope":scope,"before":x.get("status","pass" if x["passed"] else "fail"),
+                    "after":y.get("status","pass" if y["passed"] else "fail"),"deltas":deltas}
+        changes.append(compare_scope("timing",a["timing"],b["timing"],("start_offset_ms","duration_delta_ms","decoded_shortfall_ms")))
+        if a["levels"] is not None and b["levels"] is not None:
+            for x,y in zip(a["levels"]["cues"],b["levels"]["cues"]):
+                changes.append(compare_scope("cue:"+str(y["index"]),x,y,("rms_dbfs","peak_dbfs","rms_delta_db","peak_delta_db")))
+        for key in ("video","audio"):changes.append(compare_scope("packets:"+key,a["packets"]["streams"][key],b["packets"]["streams"][key],("head_shortfall_ms","tail_shortfall_ms","max_gap_ms")))
+        return {"passed":b["passed"],"baseline_status":a["status"],"status":b["status"],
+                "global_regression":a["passed"] and not b["passed"],"comparisons":changes}
+    except (KeyError,TypeError,AttributeError) as exc:raise ValueError("Invalid story quality report") from exc
