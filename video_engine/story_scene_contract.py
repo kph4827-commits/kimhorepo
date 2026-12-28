@@ -56,8 +56,10 @@ def build_frame_scene_contract(characters,scenes,initial_facts=(),*,fps=24):
     result.update(fps=fps,frame_count=frame(result["duration_seconds"]))
     return result
 
-def scene_render_jobs(contract,*,max_frames_per_job=24,min_frames_per_job=1):
-    """Split half-open scene intervals into bounded deterministic render jobs."""
+def scene_render_jobs(contract,*,max_frames_per_job=24,min_frames_per_job=1,max_jobs=100000):
+    """Split scene intervals into bounded jobs, with an optional total job budget."""
+    from itertools import pairwise
+    if type(max_jobs) is not int or not 1<=max_jobs<=100000:raise ValueError("Invalid job count limit")
     if type(max_frames_per_job) is not int or not 1<=max_frames_per_job<=240:
         raise ValueError("Invalid job frame limit")
     if type(min_frames_per_job) is not int or not 1<=min_frames_per_job<=max_frames_per_job:raise ValueError("Invalid minimum frame count")
@@ -72,12 +74,13 @@ def scene_render_jobs(contract,*,max_frames_per_job=24,min_frames_per_job=1):
         length=last-first
         chunks=(length+max_frames_per_job-1)//max_frames_per_job
         if length<chunks*min_frames_per_job:raise ValueError("Scene cannot satisfy job frame limits")
+        if len(jobs)+chunks>max_jobs:raise ValueError("Render job count limit exceeded")
         timed=[];unmapped=[]
         for cue in scene["dialogue"]:
             a,b=cue["start_frame"],cue["end_frame_exclusive"]
             if a is None or b is None or a==b:unmapped.append(cue["id"])
             else:timed.append(cue)
-        ordered=all(a["end_frame_exclusive"]<=b["start_frame"] for a,b in zip(timed,timed[1:]))
+        ordered=all(a["end_frame_exclusive"]<=b["start_frame"] for a,b in pairwise(timed))
         cue_index=0
         start=first
         for index in range(chunks):
