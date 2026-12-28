@@ -69,7 +69,7 @@ def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2
         result["av_alignment"]=inspect_av_alignment(path,tolerance_ms=av_tolerance_ms,require_audio=require_audio)
     return result
 
-def compare_mp4(path,reference_frames,*,max_pixels=3840*2160,structural=False,block=8,max_frames=None,max_mean_mae=None,max_frame_mae=None):
+def compare_mp4(path,reference_frames,*,max_pixels=3840*2160,structural=False,block=8,max_frames=None,max_mean_mae=None,max_frame_mae=None,max_bad_frame_fraction=None):
     """Compare decoded RGB to exact, ordered reference images. One frame at a time.
 
     MSE/MAE and aggregate PSNR measure pixel error, not perceived quality.
@@ -79,8 +79,9 @@ def compare_mp4(path,reference_frames,*,max_pixels=3840*2160,structural=False,bl
     from math import isfinite
     for name,limit in (("mean",max_mean_mae),("frame",max_frame_mae)):
         if limit is not None and (type(limit) not in (int,float) or not isfinite(limit) or not 0<=limit<=255):raise ValueError("Invalid "+name+" MAE limit")
+    if max_bad_frame_fraction is not None and (max_frame_mae is None or type(max_bad_frame_fraction) not in (int,float) or not isfinite(max_bad_frame_fraction) or not 0<=max_bad_frame_fraction<=1):raise ValueError("Invalid bad frame fraction limit")
     path,w,h,codec=_metadata(path,max_pixels)
-    count=0;squared=absolute=similarity=0.;error=None
+    count=bad_frames=0;squared=absolute=similarity=0.;error=None
     worst_mae=-1.;worst_mae_frame=0;worst_ssim=1.;worst_ssim_frame=0
     missing=object()
     with closing(_decode_rgb(path,w,h)) as decoded:
@@ -94,6 +95,7 @@ def compare_mp4(path,reference_frames,*,max_pixels=3840*2160,structural=False,bl
             frame_abs=float(error.sum(dtype=np.float64))
             absolute+=frame_abs
             frame_mae=frame_abs/(w*h*3)
+            if max_bad_frame_fraction is not None:bad_frames+=frame_mae>max_frame_mae
             if frame_mae>worst_mae:
                 worst_mae,worst_mae_frame=frame_mae,count
             if structural:
@@ -110,7 +112,14 @@ def compare_mp4(path,reference_frames,*,max_pixels=3840*2160,structural=False,bl
         result.update(block_luma_ssim=similarity/count,worst_frame_block_ssim=worst_ssim,
                       worst_ssim_frame=worst_ssim_frame)
     if max_mean_mae is not None:result.update(mean_mae_passed=result["mae"]<=max_mean_mae,passed=result["mae"]<=max_mean_mae)
-    if max_frame_mae is not None:result.update(frame_mae_passed=worst_mae<=max_frame_mae,passed=result.get("passed",True) and worst_mae<=max_frame_mae)
+    if max_frame_mae is not None:
+        strict_pass=worst_mae<=max_frame_mae
+        result["frame_mae_passed"]=strict_pass
+        gate=strict_pass
+        if max_bad_frame_fraction is not None:
+            fraction=bad_frames/count;gate=fraction<=max_bad_frame_fraction
+            result.update(bad_frames=bad_frames,bad_frame_fraction=fraction,bad_frame_fraction_passed=gate)
+        result["passed"]=result.get("passed",True) and gate
     return result
 
 def compare_timed_mp4(path,reference,*,tolerance_ms=1.,max_frame_mae=8.,relative=True,max_pixels=3840*2160,max_frames=100000,shot_windows=None,min_frame_block_ssim=None,block=8,max_unassigned_fraction=None,require_all_shots=False,max_reference_gap_ms=None,high_failure_fraction=.25,max_gap_events=100,max_mean_mae=None,max_mean_timing_error_ms=None):
