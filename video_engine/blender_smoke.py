@@ -130,7 +130,7 @@ def _write_motion_input(path,motion):
     with path.open("w",encoding="utf-8") as f:json.dump(payload,f,separators=(",",":"))
     return path.stat().st_size
 
-def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion=None,output_path=None,resolution=(96,96),samples=2,camera="wide",lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False,denoise_edge_threshold=None,crf=None,encode_preset=None,noise_threshold=None,max_bounces=None):
+def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion=None,output_path=None,resolution=(96,96),samples=2,camera="wide",lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False,denoise_edge_threshold=None,crf=None,encode_preset=None,noise_threshold=None,max_bounces=None,max_output_bytes=None):
     """Bounded CPU animation test of an original asset, not full-quality output."""
     if type(frames) is not int or not 2<=frames<=24 or type(fps) is not int or not 24<=fps<=60:
         raise ValueError("Invalid frame count or FPS")
@@ -138,6 +138,7 @@ def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion
     if not isinstance(resolution,(tuple,list)) or len(resolution)!=2 or any(type(v) is not int or not 64<=v<=512 or v%2 for v in resolution):
         raise ValueError("Resolution must be even dimensions in 64..512")
     if type(samples) is not int or not 1<=samples<=32:raise ValueError("Invalid render sample count")
+    if max_output_bytes is not None and (not encode or type(max_output_bytes) is not int or max_output_bytes<1):raise ValueError("Invalid output byte budget")
     if max_bounces is not None and (type(max_bounces) is not int or not 1<=max_bounces<=12):raise ValueError("Invalid light bounce limit")
     if noise_threshold is not None and (type(noise_threshold) not in (int,float) or not math.isfinite(noise_threshold) or not 0<noise_threshold<=1):raise ValueError("Invalid adaptive noise threshold")
     if type(reuse_static_frames) is not bool or (reuse_static_frames and motion is None):raise ValueError("Static reuse requires explicit motion")
@@ -314,6 +315,7 @@ if lighting=="dramatic":
             subprocess.run(["ffmpeg","-nostdin","-v","error","-threads","2","-framerate",str(fps),
                 "-i",str(root/"frame_%03d.png"),"-c:v","libx264","-threads","2","-pix_fmt","yuv420p",
                 *(["-crf",str(crf)] if crf is not None else []),*(["-preset",encode_preset] if encode_preset is not None else []),"-movflags","+faststart",str(output)],check=True,capture_output=True,timeout=timeout)
+            if max_output_bytes is not None and output.stat().st_size>max_output_bytes:raise ValueError("Output byte budget exceeded")
             probe=json.loads(subprocess.check_output(["ffprobe","-v","error","-count_frames","-select_streams","v:0",
                 "-show_entries","stream=codec_name,width,height,avg_frame_rate,nb_read_frames,pix_fmt","-of","json",str(output)],timeout=timeout))
             stream=probe["streams"][0]
