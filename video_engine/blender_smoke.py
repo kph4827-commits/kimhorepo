@@ -130,7 +130,7 @@ def _write_motion_input(path,motion):
     with path.open("w",encoding="utf-8") as f:json.dump(payload,f,separators=(",",":"))
     return path.stat().st_size
 
-def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion=None,output_path=None,resolution=(96,96),samples=2,camera="wide",lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False,denoise_edge_threshold=None,crf=None,encode_preset=None):
+def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion=None,output_path=None,resolution=(96,96),samples=2,camera="wide",lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False,denoise_edge_threshold=None,crf=None,encode_preset=None,noise_threshold=None):
     """Bounded CPU animation test of an original asset, not full-quality output."""
     if type(frames) is not int or not 2<=frames<=24 or type(fps) is not int or not 24<=fps<=60:
         raise ValueError("Invalid frame count or FPS")
@@ -138,6 +138,7 @@ def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion
     if not isinstance(resolution,(tuple,list)) or len(resolution)!=2 or any(type(v) is not int or not 64<=v<=512 or v%2 for v in resolution):
         raise ValueError("Resolution must be even dimensions in 64..512")
     if type(samples) is not int or not 1<=samples<=32:raise ValueError("Invalid render sample count")
+    if noise_threshold is not None and (type(noise_threshold) not in (int,float) or not math.isfinite(noise_threshold) or not 0<noise_threshold<=1):raise ValueError("Invalid adaptive noise threshold")
     if type(reuse_static_frames) is not bool or (reuse_static_frames and motion is None):raise ValueError("Static reuse requires explicit motion")
     if type(reuse_repeated_frames) is not bool or (reuse_repeated_frames and not reuse_static_frames):raise ValueError("Repeated reuse requires static reuse")
     if type(min_motion_change) not in (int,float) or not math.isfinite(min_motion_change) or not 0<=min_motion_change<1:raise ValueError("Invalid motion change threshold")
@@ -287,7 +288,8 @@ if lighting=="dramatic":
     if camera=="duel_tracking":
         tail=tail.replace('    segment(arm,pose["shoulder"],pose["elbow"])',
             '    focus=(Vector(pose["shoulder"])+Vector(pose["hand"])+Vector(secondary[index]["shoulder"])+Vector(secondary[index]["hand"]))/4\n    cam.rotation_euler=(focus-cam.location).to_track_quat("-Z","Y").to_euler()\n    segment(arm,pose["shoulder"],pose["elbow"])')
-    script_text=_SCENE.rsplit("bpy.ops.render.render(write_still=True)",1)[0]+f"\nscene.render.resolution_x={width}\nscene.render.resolution_y={height}\nscene.cycles.samples={samples}\nscene.render.use_persistent_data={persistent_data}\nscene.render.image_settings.compression={png_compression}\n"+preset+tail
+    adaptive="" if noise_threshold is None else f"\nscene.cycles.use_adaptive_sampling=True\nscene.cycles.adaptive_threshold={noise_threshold!r}\n"
+    script_text=_SCENE.rsplit("bpy.ops.render.render(write_still=True)",1)[0]+f"\nscene.render.resolution_x={width}\nscene.render.resolution_y={height}\nscene.cycles.samples={samples}\nscene.render.use_persistent_data={persistent_data}\nscene.render.image_settings.compression={png_compression}\n"+adaptive+preset+tail
     with tempfile.TemporaryDirectory() as d:
         root=Path(d);script=root/"motion.py";script.write_text(script_text,encoding="utf-8")
         input_bytes=_write_motion_input(root/"poses.json",motion) if motion is not None else 0
@@ -301,6 +303,7 @@ if lighting=="dramatic":
         if not changes or ((max(changes) if motion is not None else min(changes))<=min_motion_change and not (reuse_static_frames and renders==1)):raise ValueError("Motion frames did not change")
         report={"status":"pass","device":"CPU","frames":frames,"fps":fps,"resolution":[width,height],"samples":samples,"camera":camera,"lighting":lighting,"persistent_data":persistent_data,"png_compression":png_compression,"reuse_repeated_frames":reuse_repeated_frames,"rendered_frames":renders,"reused_frames":frames-renders,"arms":2 if motion is not None and motion.get("secondary_poses") is not None else 1,
                 "minimum_frame_change":min(changes),"mean_frame_change":sum(changes)/len(changes),"total_bytes":sum(sizes),"unique_png_bytes":sum(unique.values()),"unique_png_files":len(unique),"validated_png_decodes":decoded,"motion_input_bytes":input_bytes,**stats}
+        if noise_threshold is not None:report["noise_threshold"]=noise_threshold
         if denoise:report.update(denoise=True,denoise_method="cpu_median_3x3",denoised_unique_frames=denoised_frames)
         if denoise_edge_threshold is not None:report["denoise_edge_threshold"]=denoise_edge_threshold
         if encode:
