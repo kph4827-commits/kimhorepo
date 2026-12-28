@@ -248,8 +248,8 @@ class RegionDifferenceAccumulator:
         for name,region in regions.items():
             if not isinstance(name,str) or not name or len(region)!=4 or any(not isfinite(v) or not 0<=v<=1 for v in region) or not region[0]<region[2] or not region[1]<region[3]:
                 raise ValueError("Invalid normalized region")
-        self.regions=regions;self.stats={name:[0.,0.,0] for name in regions}
-        self.threshold=active_threshold;self.count=0;self.shape=None
+        self.regions={name:tuple(region) for name,region in regions.items()};self.stats={name:[0.,0.,0] for name in regions}
+        self.threshold=active_threshold;self.count=0;self.shape=None;self.slices=None
     def add(self,difference,size):
         from math import floor,ceil
         w,h=size
@@ -257,8 +257,10 @@ class RegionDifferenceAccumulator:
         self.shape=(w,h)
         if difference is not None:
             if difference.shape!=(h,w,3):raise ValueError("Invalid difference shape")
-            for name,(l,t,r,b) in self.regions.items():
-                v=float(difference[floor(t*h):ceil(b*h),floor(l*w):ceil(r*w)].mean()/255)
+            if self.slices is None:
+                self.slices={name:(slice(floor(t*h),ceil(b*h)),slice(floor(l*w),ceil(r*w))) for name,(l,t,r,b) in self.regions.items()}
+            for name,region in self.slices.items():
+                v=float(difference[region].mean()/255)
                 row=self.stats[name];row[0]+=v;row[1]=max(row[1],v);row[2]+=v>self.threshold
         self.count+=1
     def report(self):
