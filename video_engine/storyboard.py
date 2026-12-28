@@ -10,7 +10,7 @@ class Shot:
     transition:str="cut"
     def __post_init__(self):
         if not self.name or not isfinite(self.seconds) or self.seconds<=0:raise ValueError("Invalid shot")
-        if self.camera not in ("wide","medium","close","tracking"):raise ValueError("Invalid camera")
+        if self.camera not in ("wide","medium","close","tracking","low_angle"):raise ValueError("Invalid camera")
         if self.transition not in ("cut","fade","wipe"):raise ValueError("Invalid transition")
 
 def shot_at(shots,t):

@@ -144,10 +144,11 @@ def _indexed_scene_metadata(entry):
     fast=(camera,tuple(chars)) if type(camera) is str and type(chars) is list and all(type(c) is str for c in chars) else None
     return entry["scene_id"],shared,fast
 
-def unpack_scene_render_plan(plan):
+def unpack_scene_render_plan(plan,*,max_jobs=100000):
     """Expand v1 or v2 directly, without constructing a second packed plan."""
     from copy import deepcopy
-    if not isinstance(plan,dict) or plan.get("schema_version")!=1 or plan.get("format") not in ("packed_scene_jobs_v1","packed_scene_jobs_v2") or not isinstance(plan.get("jobs"),list) or not 1<=len(plan["jobs"])<=100000:
+    if type(max_jobs) is not int or not 1<=max_jobs<=100000:raise ValueError("Invalid unpack job limit")
+    if not isinstance(plan,dict) or plan.get("schema_version")!=1 or plan.get("format") not in ("packed_scene_jobs_v1","packed_scene_jobs_v2") or not isinstance(plan.get("jobs"),list) or not 1<=len(plan["jobs"])<=max_jobs:
         raise ValueError("Invalid packed plan")
     indexed=plan["format"]=="packed_scene_jobs_v2";scenes=plan.get("scenes")
     if indexed:
@@ -155,7 +156,7 @@ def unpack_scene_render_plan(plan):
         identifiers={s["scene_id"] for s in scenes}
         if len(identifiers)!=len(scenes):raise ValueError("Duplicate scene index")
     elif not isinstance(scenes,dict):raise ValueError("Invalid scene mapping")
-    out=[];indexed_metadata={}
+    out=[];indexed_metadata={};v1_metadata={}
     for row in plan["jobs"]:
         if any(k in row for k in ("fps","camera","character_ids")):raise ValueError("Ambiguous packed job")
         if indexed:
@@ -169,8 +170,16 @@ def unpack_scene_render_plan(plan):
                 expanded.update(camera=fast[0],character_ids=list(fast[1]),fps=plan["fps"])
                 out.append(expanded);continue
         else:
-            shared=scenes.get(row["scene_id"]);expanded=_copy_job_fields(row,())
-            if not isinstance(shared,dict) or set(shared)!={"camera","character_ids"}:raise ValueError("Missing scene metadata")
+            sid=row["scene_id"];expanded=_copy_job_fields(row,())
+            if sid not in v1_metadata:
+                shared=scenes.get(sid)
+                if not isinstance(shared,dict) or set(shared)!={"camera","character_ids"}:raise ValueError("Missing scene metadata")
+                _,shared,fast=_indexed_scene_metadata({"scene_id":sid,**shared})
+                v1_metadata[sid]=(shared,fast)
+            shared,fast=v1_metadata[sid]
+            if fast is not None:
+                expanded.update(camera=fast[0],character_ids=list(fast[1]),fps=plan["fps"])
+                out.append(expanded);continue
         expanded.update(deepcopy(shared),fps=plan["fps"])
         out.append(expanded)
     return out
