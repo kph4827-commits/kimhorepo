@@ -34,22 +34,25 @@ def materialize_render_job(cache_root,version,inputs,renderer):
             raise
     return {"path":dest/"clip.mp4","manifest":manifest,"cache_hit":False}
 
-def _prepare_scene_job(job,motion,*,resolution=(96,96),samples=2,lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False):
-    """Slice whole-timeline motion for a story job and reuse its verified render."""
-    if isinstance(motion,dict) and motion.get("format")=="packed_pose_v1":
-        from .arm_ik3d import unpack_motion_contract
-        motion=unpack_motion_contract(motion)
+def _validate_scene_job(job,motion):
+    """Validate bounds without allocating pose slices."""
     if not isinstance(job,dict) or not isinstance(motion,dict):raise ValueError("Invalid scene job or motion")
     start,end,frames,fps=(job.get(k) for k in ("start_frame","end_frame_exclusive","frames","fps"))
     if any(type(v) is not int for v in (start,end,frames,fps)) or not 0<=start<end or frames!=end-start or not 2<=frames<=24:
         raise ValueError("Invalid render job bounds")
     if motion.get("schema_version")!=1 or motion.get("fps")!=fps or not isinstance(motion.get("poses"),list) or end>len(motion["poses"]):
         raise ValueError("Motion does not cover requested job")
+    other=motion.get("secondary_poses")
+    if other is not None and (not isinstance(other,list) or len(other)!=len(motion["poses"])):raise ValueError("Invalid secondary motion")
+    return start,end,frames,fps
+
+def _prepare_scene_job(job,motion,*,resolution=(96,96),samples=2,lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False):
+    if isinstance(motion,dict) and motion.get("format")=="packed_pose_v1":
+        from .arm_ik3d import unpack_motion_contract
+        motion=unpack_motion_contract(motion)
+    start,end,frames,fps=_validate_scene_job(job,motion)
     sliced={"schema_version":1,"fps":fps,"poses":motion["poses"][start:end]}
-    if motion.get("secondary_poses") is not None:
-        other=motion["secondary_poses"]
-        if not isinstance(other,list) or len(other)!=len(motion["poses"]):raise ValueError("Invalid secondary motion")
-        sliced["secondary_poses"]=other[start:end]
+    if motion.get("secondary_poses") is not None:sliced["secondary_poses"]=motion["secondary_poses"][start:end]
     settings={"frames":frames,"fps":fps,"motion":sliced,"resolution":list(resolution),"samples":samples,
               "camera":job.get("camera","wide"),"lighting":lighting,"persistent_data":persistent_data,"png_compression":png_compression,"reuse_static_frames":reuse_static_frames}
     # Nonvisual dialogue/transition metadata is deliberately not rendered here.
@@ -78,5 +81,5 @@ def materialize_scene_jobs(cache_root,version,jobs,motion,**settings):
     jobs=list(islice(jobs,33))
     if not 1<=len(jobs)<=32:raise ValueError("Invalid render job batch")
     renderer=settings.pop("renderer",None)
-    prepared=[_prepare_scene_job(job,motion,**settings) for job in jobs]
-    return [_materialize_prepared(cache_root,version,item,renderer) for item in prepared]
+    for job in jobs:_validate_scene_job(job,motion)
+    return [_materialize_prepared(cache_root,version,_prepare_scene_job(job,motion,**settings),renderer) for job in jobs]
