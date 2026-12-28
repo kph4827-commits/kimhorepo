@@ -36,21 +36,30 @@ def _validate_lengths(upper,lower):
         raise ValueError("Invalid segment lengths")
 
 def _solve_validated(s,t,p,upper,lower):
-    delta=_sub(t,s);distance=hypot(*delta);u=_scale(delta,1/distance) if distance>1e-12 else (1.,0.,0.)
+    delta=_sub(t,s);distance=hypot(*delta)
+    if distance>1e-12:u=_scale(delta,1/distance)
+    elif distance:u=tuple(x/distance for x in delta)
+    else:u=(1.,0.,0.)
     minimum=abs(upper-lower);maximum=upper+lower
     d=min(max(distance,minimum),maximum)
+    clamped=distance<minimum or distance>maximum
+    hand=_add(s,_scale(u,d))
+    # At a reach limit the triangle is collinear: no pole or square root
+    # is needed. Handle even very small positive inner radii exactly.
+    if d==maximum or (minimum>0 and d==minimum):
+        along=upper if d==maximum or upper>=lower else -upper
+        return ArmPose3D(s,_add(s,_scale(u,along)),hand,clamped)
     normal=_unit(_sub(p,_scale(u,_dot(p,u))))
     if normal is None:
         basis=min(((1.,0.,0.),(0.,1.,0.),(0.,0.,1.)),key=lambda x:abs(_dot(x,u)))
         normal=_unit(_sub(basis,_scale(u,_dot(basis,u))))
-    hand=_add(s,_scale(u,d))
     if d<=1e-12:elbow=_add(s,_scale(normal,upper))
     else:
         along=(upper*upper-lower*lower+d*d)/(2*d)
         along=max(-upper,min(upper,along))
         height=sqrt(max(0.,upper*upper-along*along))
         elbow=_add(_add(s,_scale(u,along)),_scale(normal,height))
-    return ArmPose3D(s,elbow,hand,distance<minimum or distance>maximum)
+    return ArmPose3D(s,elbow,hand,clamped)
 
 def _solve_targets(shoulder,targets,pole,upper,lower):
     """Reuse the immutable solved pose for consecutive identical targets."""
