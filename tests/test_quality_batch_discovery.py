@@ -1,4 +1,4 @@
-import json,tempfile,unittest
+import json,tempfile,unittest,hashlib
 from pathlib import Path
 from video_engine.quality_batch_discovery import discover_quality_batch,main
 from video_engine.quality_batch import compare_quality_batch
@@ -20,6 +20,18 @@ class QualityDiscoveryTests(unittest.TestCase):
             self.assertEqual(main([str(a),str(b),str(manifest)]),0)
             result=compare_quality_batch(manifest,root/"result.json")
             self.assertEqual(result["counts"]["pass"],1);self.assertEqual(result["counts"]["missing"],1)
+            pinned=discover_quality_batch(a,b,manifest,pin_sources=True,labels={"z.json":"paired shot"})
+            self.assertEqual(pinned["cases"][1]["source_pins"]["baseline"],hashlib.sha256((a/"z.json").read_bytes()).hexdigest())
+            self.assertIsNone(pinned["cases"][0]["source_pins"]["current"])
+            result=compare_quality_batch(manifest,root/"result.json")
+            self.assertEqual(result["counts"]["pass"],1);self.assertEqual(result["cases"][1]["label"],"paired shot")
+            (b/"z.json").write_bytes((b/"z.json").read_bytes()+b" ")
+            (b/"a.json").write_bytes((a/"a.json").read_bytes())
+            changed=compare_quality_batch(manifest,root/"result.json")
+            self.assertEqual(changed["counts"]["invalid"],2)
+            self.assertTrue(all(x["reason"]=="source_changed" for x in changed["cases"]))
+            (b/"a.json").unlink()
+            (b/"z.json").write_bytes((a/"z.json").read_bytes())
             prior=manifest.read_bytes();(b/"A.json").write_text("{}")
             with self.assertRaisesRegex(ValueError,"collision"):discover_quality_batch(a,b,manifest)
             self.assertEqual(manifest.read_bytes(),prior)
