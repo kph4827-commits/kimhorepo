@@ -34,3 +34,24 @@ def materialize_render_job(cache_root,version,inputs,renderer):
             raise
     result=read();result["cache_hit"]=False
     return result
+
+def materialize_scene_job(cache_root,version,job,motion,*,resolution=(96,96),samples=2,lighting="neutral",renderer=None):
+    """Slice whole-timeline motion for a story job and reuse its verified render."""
+    if not isinstance(job,dict) or not isinstance(motion,dict):raise ValueError("Invalid scene job or motion")
+    start,end,frames,fps=(job.get(k) for k in ("start_frame","end_frame_exclusive","frames","fps"))
+    if any(type(v) is not int for v in (start,end,frames,fps)) or not 0<=start<end or frames!=end-start or not 2<=frames<=24:
+        raise ValueError("Invalid render job bounds")
+    if motion.get("schema_version")!=1 or motion.get("fps")!=fps or not isinstance(motion.get("poses"),list) or end>len(motion["poses"]):
+        raise ValueError("Motion does not cover requested job")
+    sliced={"schema_version":1,"fps":fps,"poses":motion["poses"][start:end]}
+    if motion.get("secondary_poses") is not None:
+        other=motion["secondary_poses"]
+        if not isinstance(other,list) or len(other)!=len(motion["poses"]):raise ValueError("Invalid secondary motion")
+        sliced["secondary_poses"]=other[start:end]
+    if renderer is None:
+        from .blender_smoke import render_blender_motion_smoke
+        renderer=render_blender_motion_smoke
+    settings={"frames":frames,"fps":fps,"motion":sliced,"resolution":list(resolution),"samples":samples,
+              "camera":job.get("camera","wide"),"lighting":lighting}
+    # Nonvisual dialogue/transition metadata is deliberately not rendered here.
+    return materialize_render_job(cache_root,version,settings,lambda p:renderer(**settings,output_path=p,encode=True))
