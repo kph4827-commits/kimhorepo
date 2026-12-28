@@ -4,10 +4,14 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from .quality_batch import _report_bytes
 
-def refresh_quality_manifest(source,*,refresh_to=None):
+def refresh_quality_manifest(source,*,refresh_to=None,expected_manifest_sha256=None):
     source=Path(source).resolve(strict=True);root=source.parent
     with source.open("rb") as f:raw=f.read(65537)
     if len(raw)>65536:raise ValueError("Manifest too large")
+    digest=hashlib.sha256(raw).hexdigest()
+    if expected_manifest_sha256 is not None:
+        if not isinstance(expected_manifest_sha256,str) or not re.fullmatch("[0-9a-f]{64}",expected_manifest_sha256):raise ValueError("Invalid expected manifest SHA")
+        if digest!=expected_manifest_sha256:raise ValueError("Manifest SHA precondition failed")
     obj=json.loads(raw);cases=obj["cases"]
     if obj.get("schema_version")!=1 or not isinstance(cases,list) or not 1<=len(cases)<=12:raise ValueError("Expected pinned manifest")
     changes=[];names=set();protected={source};new_cases=[]
@@ -30,9 +34,10 @@ def refresh_quality_manifest(source,*,refresh_to=None):
             else:observed[side]=None
             old,new=pins[side],observed[side]
             states[side]="unchanged" if old==new else "appeared" if old is None else "missing" if new is None else "changed"
-        changes.append({"case":name,"sides":states,"changed":any(v!="unchanged" for v in states.values())})
+        changes.append({"case":name,"sides":states,"old_pins":dict(pins),"observed_pins":observed,"changed":any(v!="unchanged" for v in states.values())})
         new_cases.append(dict(item,source_pins=observed))
     count=sum(c["changed"] for c in changes)
+    refreshed_sha=None
     if dest is not None:
         if dest.resolve() in protected:raise ValueError("Refresh output aliases source")
         data=json.dumps(dict(obj,cases=new_cases),ensure_ascii=False,allow_nan=False,indent=2)+"\n"
@@ -41,15 +46,18 @@ def refresh_quality_manifest(source,*,refresh_to=None):
         try:
             with NamedTemporaryFile(dir=root,delete=False,mode="w",encoding="utf-8") as f:tmp=Path(f.name);f.write(data)
             # Publish atomically without replacing an existing file even if created during scan.
+            with source.open("rb") as f:recheck=f.read(65537)
+            if hashlib.sha256(recheck).hexdigest()!=digest:raise ValueError("Manifest changed during refresh")
             os.link(tmp,dest)
+            refreshed_sha=hashlib.sha256(data.encode("utf-8")).hexdigest()
         finally:
             if tmp is not None:tmp.unlink(missing_ok=True)
-    return {"manifest_sha256":hashlib.sha256(raw).hexdigest(),"changed_cases":count,"cases":changes,"refreshed":dest is not None}
+    return {"manifest_sha256":digest,"refreshed_manifest_sha256":refreshed_sha,"changed_cases":count,"cases":changes,"refreshed":dest is not None}
 
 def main(argv=None):
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument("source",type=Path);p.add_argument("--refresh-to",type=Path);a=p.parse_args(argv)
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument("source",type=Path);p.add_argument("--refresh-to",type=Path);p.add_argument("--expected-manifest-sha256");a=p.parse_args(argv)
     try:
-        r=refresh_quality_manifest(a.source,refresh_to=a.refresh_to);print(json.dumps(r,ensure_ascii=False));return 0 if r["refreshed"] or not r["changed_cases"] else 3
+        r=refresh_quality_manifest(a.source,refresh_to=a.refresh_to,expected_manifest_sha256=a.expected_manifest_sha256);print(json.dumps(r,ensure_ascii=False));return 0 if r["refreshed"] or not r["changed_cases"] else 3
     except (OSError,ValueError,KeyError,TypeError,AttributeError):
         print("Invalid pinned manifest or refresh destination",file=sys.stderr);return 2
 
