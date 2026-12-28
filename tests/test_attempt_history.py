@@ -3,6 +3,7 @@ from pathlib import Path
 from unittest.mock import patch
 from video_engine.checkpoint_movie import retry_checkpointed_movie,CheckpointMovieResult,RenderCancelled
 from video_engine.attempt_history import summarize_attempt_history,write_attempt_history_report
+from video_engine.attempt_history_cli import main
 class AttemptHistoryTests(unittest.TestCase):
     def test_aggregate(self):
         with tempfile.TemporaryDirectory() as d:
@@ -29,7 +30,16 @@ class AttemptHistoryTests(unittest.TestCase):
             r=write_attempt_history_report(root,dest,since_epoch=100,until_epoch=200)
             self.assertEqual((r["recovered_runs"],r["retried_terminal_runs"],r["recovery_rate"]),(1,2,.5))
             self.assertEqual(r["mtime_window"]["outside_entries"],1)
+            bucketed=summarize_attempt_history(root,bucket_seconds=120)
+            self.assertEqual([b["start_epoch"] for b in bucketed["mtime_buckets"]],[0,120])
+            self.assertEqual([b["recovery_rate"] for b in bucketed["mtime_buckets"]],[1.,.5])
+            self.assertEqual(sum(sum(b["runs"].values()) for b in bucketed["mtime_buckets"]),3)
+            self.assertEqual(main([str(root),str(dest),"--since-epoch","250","--bucket-seconds","120"]),3)
+            self.assertEqual(main([str(root),str(dest),"--since-epoch","100","--until-epoch","200"]),0)
             self.assertEqual(json.loads(dest.read_text()),r)
+            prior=dest.read_bytes()
+            self.assertEqual(main([str(root),str(dest),"--bucket-seconds","10"]),2)
+            self.assertEqual(dest.read_bytes(),prior)
             self.assertIsNone(summarize_attempt_history(root,since_epoch=250)["recovery_rate"])
             prior=dest.read_bytes()
             with self.assertRaises(ValueError):write_attempt_history_report(root,dest,since_epoch=200,until_epoch=100)
