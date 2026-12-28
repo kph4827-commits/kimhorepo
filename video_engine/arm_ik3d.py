@@ -61,6 +61,18 @@ def _solve_targets(shoulder,targets,pole,upper,lower):
             previous=target
         yield pose
 
+def _eased_segment(a,b,steps,start,stop):
+    """Sample a segment over [start, stop); stationary segments reuse one vector."""
+    from itertools import repeat
+    delta=_sub(b,a)
+    if a==b:
+        yield from repeat(_add(a,_scale(delta,0.0)),stop-start)
+        return
+    for i in range(start,stop):
+        t=i/steps;u=t*t*(3-2*t)
+        yield _add(a,_scale(delta,u))
+
+
 def _sample_arm_poses(shoulder,keyframes,pole_direction,*,steps_per_segment=12,upper=1.,lower=1.):
     """Interpolate hand targets with eased segment transitions, solving IK per sample.
 
@@ -77,10 +89,7 @@ def _sample_arm_poses(shoulder,keyframes,pole_direction,*,steps_per_segment=12,u
     def targets():
         yield keys[0]
         for a,b in zip(keys,keys[1:]):
-            delta=_sub(b,a)
-            for i in range(1,steps_per_segment+1):
-                t=i/steps_per_segment;u=t*t*(3-2*t)
-                yield _add(a,_scale(delta,u))
+            yield from _eased_segment(a,b,steps_per_segment,1,steps_per_segment+1)
     yield from _solve_targets(shoulder,targets(),pole_direction,upper,lower)
 
 def sample_arm_motion(shoulder,keyframes,pole_direction,*,steps_per_segment=12,upper=1.,lower=1.):
@@ -113,10 +122,7 @@ def timed_arm_motion_contract(shoulder,keyframes,pole_direction,*,fps=24,upper=1
     _validate_lengths(upper,lower)
     def targets():
         for (a,va),(b,vb) in zip(parsed,parsed[1:]):
-            delta=_sub(vb,va)
-            for frame in range(a,b):
-                t=(frame-a)/(b-a);u=t*t*(3-2*t)
-                yield _add(va,_scale(delta,u))
+            yield from _eased_segment(va,vb,b-a,0,b-a)
         yield parsed[-1][1]
     return _pose_contract(fps,_solve_targets(shoulder,targets(),pole_direction,upper,lower))
 
@@ -129,10 +135,7 @@ def moving_shoulder_contract(keyframes,pole_direction,*,fps=24,upper=1.,lower=1.
     local=timed_arm_motion_contract((0,0,0),[(i,t) for i,_,t in parsed],pole_direction,fps=fps,upper=upper,lower=lower)
     def origins():
         for (a,sa,_),(b,sb,_) in zip(parsed,parsed[1:]):
-            delta=_sub(sb,sa)
-            for frame in range(a,b):
-                t=(frame-a)/(b-a);u=t*t*(3-2*t)
-                yield _add(sa,_scale(delta,u))
+            yield from _eased_segment(sa,sb,b-a,0,b-a)
         yield parsed[-1][1]
     for pose,origin in zip(local["poses"],origins()):
         for joint in ("shoulder","elbow","hand"):pose[joint]=list(_add(pose[joint],origin))
