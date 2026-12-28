@@ -96,11 +96,18 @@ def inspect_story_audio_quality(movie,voice_track,*,timing_options=None,**level_
     return {"passed":timing["passed"] and levels is not None and levels["passed"],"timing":timing,"levels":levels}
 
 
-def inspect_story_movie_audio_quality(movie,result,*,timing_options=None,**level_options):
+def inspect_story_movie_audio_quality(movie,result,*,timing_options=None,packet_options=None,**level_options):
     """Use known frame-rounded movie duration, while retaining nominal cue coverage."""
     from .story_movie import StoryMovieResult
     if not isinstance(result,StoryMovieResult) or result.voice_track is None or result.playback_duration_seconds is None:raise ValueError("Expected story movie result with measured dialogue")
     options=dict(timing_options or {})
     if "expected_playback_seconds" in options:raise ValueError("Playback duration comes from movie result")
     options["expected_playback_seconds"]=result.playback_duration_seconds
-    return inspect_story_audio_quality(movie,result.voice_track,timing_options=options,**level_options)
+    report=inspect_story_audio_quality(movie,result.voice_track,timing_options=options,**level_options)
+    if packet_options is not None:
+        from .story_packet_quality import inspect_story_packets
+        packets=inspect_story_packets(movie,**packet_options)
+        report["packets"]=packets
+        status="fail" if not report["passed"] or packets["status"]=="fail" else packets["status"]
+        report["status"]=status;report["passed"]=status=="pass"
+    return report

@@ -44,7 +44,8 @@ def inspect_story_packets(movie,*,max_packets=20000,max_gap_ms=5.,boundary_toler
         streams=meta.get("streams",[]);packets=meta.get("packets",[])
         # ffprobe interval packet limits may count other streams; coverage
         # checks fail closed if the truncated sample does not reach the end.
-        if len(packets)>max_packets:raise ValueError("Packet limit exceeded")
+        if len(packets)>max_packets:
+            rows[name]={"passed":False,"reasons":["packet_limit_inconclusive"],"packets_observed":len(packets)};continue
         if not streams:rows[name]={"passed":False,"reasons":["stream_missing"]};continue
         stream=streams[0];expected=stream.get("nb_frames")
         if str(expected).isdigit() and len(packets)!=int(expected):
@@ -52,4 +53,8 @@ def inspect_story_packets(movie,*,max_packets=20000,max_gap_ms=5.,boundary_toler
         if not str(expected).isdigit() and len(packets)>=max_packets:
             rows[name]={"passed":False,"reasons":["packet_limit_inconclusive"],"packets":len(packets)};continue
         rows[name]=packet_coverage(packets,stream,max_gap_ms=max_gap_ms,boundary_tolerance_ms=boundary_tolerance_ms)
-    return {"passed":all(r["passed"] for r in rows.values()),"streams":rows}
+    inconclusive_reasons={"packet_limit_inconclusive","packet_count_mismatch","unknown_stream_boundary","unknown_packet_timing"}
+    for row in rows.values():
+        row["status"]="pass" if row["passed"] else "inconclusive" if all(r in inconclusive_reasons for r in row["reasons"]) else "fail"
+    status="fail" if any(r["status"]=="fail" for r in rows.values()) else "inconclusive" if any(r["status"]=="inconclusive" for r in rows.values()) else "pass"
+    return {"passed":status=="pass","status":status,"streams":rows}
