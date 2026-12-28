@@ -1,8 +1,8 @@
-import tempfile,unittest,json
+import tempfile,unittest,json,os
 from pathlib import Path
 from unittest.mock import patch
 from video_engine.checkpoint_movie import retry_checkpointed_movie,CheckpointMovieResult,RenderCancelled
-from video_engine.attempt_history import summarize_attempt_history
+from video_engine.attempt_history import summarize_attempt_history,write_attempt_history_report
 class AttemptHistoryTests(unittest.TestCase):
     def test_aggregate(self):
         with tempfile.TemporaryDirectory() as d:
@@ -19,3 +19,19 @@ class AttemptHistoryTests(unittest.TestCase):
             self.assertNotIn("secret",json.dumps(r))
             with self.assertRaises(ValueError):summarize_attempt_history(root,max_entries=1)
             print("RETRY_HISTORY",r)
+    def test_window_and_atomic_export(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)/"logs";root.mkdir();dest=Path(d)/"report.json"
+            for i,(st,mtime) in enumerate([("completed",100),("encoder_failure",150),("completed",200)]):
+                rid=str(i)*32;p=root/f"render-attempt-{rid}.json"
+                rows=[{"attempt":j,"status":name,"elapsed_seconds":1,"backoff_seconds":0} for j,name in enumerate(("encoder_failure",st),1)]
+                p.write_text(json.dumps({"schema_version":1,"run_id":rid,"status":st,"attempts":rows}));os.utime(p,(mtime,mtime))
+            r=write_attempt_history_report(root,dest,since_epoch=100,until_epoch=200)
+            self.assertEqual((r["recovered_runs"],r["retried_terminal_runs"],r["recovery_rate"]),(1,2,.5))
+            self.assertEqual(r["mtime_window"]["outside_entries"],1)
+            self.assertEqual(json.loads(dest.read_text()),r)
+            self.assertIsNone(summarize_attempt_history(root,since_epoch=250)["recovery_rate"])
+            prior=dest.read_bytes()
+            with self.assertRaises(ValueError):write_attempt_history_report(root,dest,since_epoch=200,until_epoch=100)
+            self.assertEqual(dest.read_bytes(),prior)
+            with self.assertRaises(ValueError):write_attempt_history_report(root,root/"r.json")
