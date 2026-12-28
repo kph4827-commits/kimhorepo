@@ -69,7 +69,7 @@ def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2
         result["av_alignment"]=inspect_av_alignment(path,tolerance_ms=av_tolerance_ms,require_audio=require_audio)
     return result
 
-def compare_mp4(path,reference_frames,*,max_pixels=3840*2160,structural=False,block=8,max_frames=None,max_mean_mae=None,max_frame_mae=None,max_bad_frame_fraction=None,max_consecutive_bad_frames=None):
+def compare_mp4(path,reference_frames,*,max_pixels=3840*2160,structural=False,block=8,max_frames=None,max_mean_mae=None,max_frame_mae=None,max_bad_frame_fraction=None,max_consecutive_bad_frames=None,min_psnr_db=None):
     """Compare decoded RGB to exact, ordered reference images. One frame at a time.
 
     MSE/MAE and aggregate PSNR measure pixel error, not perceived quality.
@@ -77,6 +77,7 @@ def compare_mp4(path,reference_frames,*,max_pixels=3840*2160,structural=False,bl
     """
     if max_frames is not None and (type(max_frames) is not int or max_frames<1):raise ValueError("Invalid comparison frame limit")
     from math import isfinite
+    if min_psnr_db is not None and (type(min_psnr_db) not in (int,float) or not isfinite(min_psnr_db) or min_psnr_db<0):raise ValueError("Invalid PSNR limit")
     for name,limit in (("mean",max_mean_mae),("frame",max_frame_mae)):
         if limit is not None and (type(limit) not in (int,float) or not isfinite(limit) or not 0<=limit<=255):raise ValueError("Invalid "+name+" MAE limit")
     if max_bad_frame_fraction is not None and (max_frame_mae is None or type(max_bad_frame_fraction) not in (int,float) or not isfinite(max_bad_frame_fraction) or not 0<=max_bad_frame_fraction<=1):raise ValueError("Invalid bad frame fraction limit")
@@ -129,6 +130,9 @@ def compare_mp4(path,reference_frames,*,max_pixels=3840*2160,structural=False,bl
             result.update(longest_bad_run=longest_bad_run,bad_run_passed=run_passed)
             gate=gate and run_passed
         result["passed"]=result.get("passed",True) and gate
+    if min_psnr_db is not None:
+        psnr_passed=result["exact"] or result["psnr_db"]>=min_psnr_db
+        result.update(psnr_passed=psnr_passed,passed=result.get("passed",True) and psnr_passed)
     return result
 
 def compare_timed_mp4(path,reference,*,tolerance_ms=1.,max_frame_mae=8.,relative=True,max_pixels=3840*2160,max_frames=100000,shot_windows=None,min_frame_block_ssim=None,block=8,max_unassigned_fraction=None,require_all_shots=False,max_reference_gap_ms=None,high_failure_fraction=.25,max_gap_events=100,max_mean_mae=None,max_mean_timing_error_ms=None):
