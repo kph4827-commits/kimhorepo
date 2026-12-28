@@ -22,11 +22,16 @@ def assemble_verified_clips(clips,output,*,fps,width,height,timeout=60):
     if output.suffix.lower()!=".mp4":raise ValueError("MP4 output required")
     if output.exists() or output.is_symlink():raise FileExistsError(output)
     prefix=("h264",width,height,"yuv420p",Fraction(fps))
-    args=["ffmpeg","-nostdin","-v","error","-threads","2"];total=0
+    args=["ffmpeg","-nostdin","-v","error","-threads","2"];total=0;verified={}
     for path,manifest,frames in clips:
         if type(frames) is not int or frames<1 or total+frames>2400:raise ValueError("Invalid frame budget")
-        if not verify_stage_artifact(path,manifest) or _probe(path,timeout)!=(*prefix,frames):raise ValueError("Invalid clip artifact or format")
-        args.extend(["-i",str(Path(path).resolve())]);total+=frames
+        path=Path(path)
+        if path in verified:
+            if verified[path]!=(manifest,frames):raise ValueError("Conflicting repeated clip evidence")
+        else:
+            if not verify_stage_artifact(path,manifest) or _probe(path,timeout)!=(*prefix,frames):raise ValueError("Invalid clip artifact or format")
+            verified[path]=(manifest,frames)
+        args.extend(["-i",str(path.resolve())]);total+=frames
     filters=";".join(f"[{i}:v:0]setpts=PTS-STARTPTS[v{i}]" for i in range(len(clips)))
     filters+=";"+"".join(f"[v{i}]" for i in range(len(clips)))+f"concat=n={len(clips)}:v=1:a=0[v]"
     with tempfile.TemporaryDirectory(dir=output.parent) as d:
@@ -34,7 +39,7 @@ def assemble_verified_clips(clips,output,*,fps,width,height,timeout=60):
         subprocess.run(args+["-filter_complex_threads","2","-filter_complex",filters,"-map","[v]","-an","-r",str(fps),
             "-c:v","libx264","-threads","2","-pix_fmt","yuv420p","-movflags","+faststart",str(staged)],check=True,timeout=timeout,capture_output=True)
         if _probe(staged,timeout)!=(*prefix,total):raise ValueError("Assembled stream does not match plan")
-        for path,manifest,_ in clips:
+        for path,(manifest,_) in verified.items():
             if not verify_stage_artifact(path,manifest):raise ValueError("Input changed during assembly")
         result=fingerprint_stage_artifact(staged)
         os.link(staged,output)

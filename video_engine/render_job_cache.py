@@ -47,15 +47,17 @@ def _validate_scene_job(job,motion):
     if other is not None and (not isinstance(other,list) or len(other)!=len(motion["poses"])):raise ValueError("Invalid secondary motion")
     return start,end,frames,fps
 
-def _prepare_scene_job(job,motion,*,resolution=(96,96),samples=2,lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False):
+def _prepare_scene_job(job,motion,*,resolution=(96,96),samples=2,lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False):
     if isinstance(motion,dict) and motion.get("format")=="packed_pose_v1":
         from .arm_ik3d import unpack_motion_contract
         motion=unpack_motion_contract(motion)
+    if type(reuse_repeated_frames) is not bool or (reuse_repeated_frames and not reuse_static_frames):raise ValueError("Repeated reuse requires static reuse")
     start,end,frames,fps=_validate_scene_job(job,motion)
     sliced={"schema_version":1,"fps":fps,"poses":motion["poses"][start:end]}
     if motion.get("secondary_poses") is not None:sliced["secondary_poses"]=motion["secondary_poses"][start:end]
     settings={"frames":frames,"fps":fps,"motion":sliced,"resolution":list(resolution),"samples":samples,
               "camera":job.get("camera","wide"),"lighting":lighting,"persistent_data":persistent_data,"png_compression":png_compression,"reuse_static_frames":reuse_static_frames}
+    if reuse_repeated_frames:settings["reuse_repeated_frames"]=True
     # Nonvisual dialogue/transition metadata is deliberately not rendered here.
     return settings
 
