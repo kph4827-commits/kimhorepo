@@ -1,4 +1,4 @@
-import tempfile,unittest,wave,json,copy
+import tempfile,unittest,wave,json,copy,hashlib
 from pathlib import Path
 from PIL import Image
 import numpy as np
@@ -6,6 +6,7 @@ from video_engine.story_continuity import Scene,Dialogue,compile_story
 from video_engine.storyboard import Shot
 from video_engine.story_movie import export_story_movie
 from video_engine.story_quality_report import write_story_quality_report,compare_story_quality_reports
+from video_engine.story_quality_compare_cli import main,write_story_quality_comparison
 class StoryQualityReportTests(unittest.TestCase):
     def test_actual_atomic_report(self):
         story=compile_story(["A"],[Scene(Shot("last",1.1),("A",),dialogue=(Dialogue("A","private words",.85,1.1),))])
@@ -32,4 +33,14 @@ class StoryQualityReportTests(unittest.TestCase):
             prior=dest.read_bytes()
             with self.assertRaises(ValueError):write_story_quality_report(out,result,dest,max_source_bytes=1)
             self.assertEqual(dest.read_bytes(),prior)
+            aa=root/"a.json";bb=root/"b.json";comp=root/"compare.json"
+            aa.write_text(json.dumps(a));bb.write_text(json.dumps(again))
+            self.assertEqual(main([str(aa),str(bb),str(comp)]),0)
+            got=json.loads(comp.read_text())
+            self.assertEqual(got["baseline_report_sha256"],hashlib.sha256(aa.read_bytes()).hexdigest())
+            bb.write_text(json.dumps(failed));self.assertEqual(main([str(aa),str(bb),str(comp)]),4)
+            aa.write_text(json.dumps(b));bb.write_text(json.dumps(b));self.assertEqual(main([str(aa),str(bb),str(comp)]),3)
+            before=comp.read_bytes();bb.write_text(json.dumps(a));self.assertEqual(main([str(aa),str(bb),str(comp)]),2)
+            self.assertEqual(comp.read_bytes(),before)
+            with self.assertRaises(ValueError):write_story_quality_comparison(aa,bb,aa)
             print("STORY_REPORT",a["result"]["status"],b["result"]["status"],a["source_bytes"])
