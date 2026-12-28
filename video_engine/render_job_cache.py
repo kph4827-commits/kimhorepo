@@ -145,3 +145,13 @@ def iter_materialize_scene_jobs(cache_root,version,jobs,motion,*,max_jobs=32,max
 def materialize_scene_jobs(cache_root,version,jobs,motion,*,max_jobs=32,max_total_frames=None,cache_only=False,**settings):
     """Compatibility list wrapper; iterator API permits incremental consumption."""
     return list(iter_materialize_scene_jobs(cache_root,version,jobs,motion,max_jobs=max_jobs,max_total_frames=max_total_frames,cache_only=cache_only,**settings))
+
+
+def inspect_scene_cache(cache_root,version,job,motion,*,max_output_bytes=None,**settings):
+    """Read-only verified hit/miss check using the same render identity; invalid data raises."""
+    prepared=_prepare_scene_job(job,motion,**settings)
+    try:
+        result=_materialize_prepared(cache_root,version,prepared,None,cache_only=True,max_output_bytes=max_output_bytes)
+    except FileNotFoundError:
+        return {"cache_hit":False,"cache_key":stage_cache_key("render",version,prepared)}
+    return {"cache_hit":True,"cache_key":result["manifest"]["cache_key"],"bytes":result["manifest"]["artifact"]["bytes"]}
