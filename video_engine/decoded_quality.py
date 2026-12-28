@@ -69,7 +69,7 @@ def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2
         result["av_alignment"]=inspect_av_alignment(path,tolerance_ms=av_tolerance_ms,require_audio=require_audio)
     return result
 
-def compare_mp4(path,reference_frames,*,max_pixels=3840*2160,structural=False,block=8,max_frames=None,max_mean_mae=None,max_frame_mae=None,max_bad_frame_fraction=None,max_consecutive_bad_frames=None,min_psnr_db=None,min_frame_psnr_db=None,region_px=None):
+def compare_mp4(path,reference_frames,*,max_pixels=3840*2160,structural=False,block=8,max_frames=None,max_mean_mae=None,max_frame_mae=None,max_bad_frame_fraction=None,max_consecutive_bad_frames=None,min_psnr_db=None,min_frame_psnr_db=None,region_px=None,pixel_error_threshold=None,max_error_pixel_fraction=None):
     """Compare decoded RGB to exact, ordered reference images. One frame at a time.
 
     MSE/MAE and aggregate PSNR measure pixel error, not perceived quality.
@@ -83,6 +83,8 @@ def compare_mp4(path,reference_frames,*,max_pixels=3840*2160,structural=False,bl
         if limit is not None and (type(limit) not in (int,float) or not isfinite(limit) or not 0<=limit<=255):raise ValueError("Invalid "+name+" MAE limit")
     if max_bad_frame_fraction is not None and (max_frame_mae is None or type(max_bad_frame_fraction) not in (int,float) or not isfinite(max_bad_frame_fraction) or not 0<=max_bad_frame_fraction<=1):raise ValueError("Invalid bad frame fraction limit")
     if max_consecutive_bad_frames is not None and (max_bad_frame_fraction is None or type(max_consecutive_bad_frames) is not int or max_consecutive_bad_frames<0):raise ValueError("Invalid consecutive bad frame limit (requires fraction policy)")
+    if (pixel_error_threshold is None)!=(max_error_pixel_fraction is None):raise ValueError("Pixel error threshold and fraction required together")
+    if pixel_error_threshold is not None and (type(pixel_error_threshold) is not int or not 0<=pixel_error_threshold<=255 or type(max_error_pixel_fraction) not in (int,float) or not isfinite(max_error_pixel_fraction) or not 0<=max_error_pixel_fraction<=1):raise ValueError("Invalid pixel error limits")
     path,w,h,codec=_metadata(path,max_pixels)
     pixels=w*h*3
     if region_px is not None:
@@ -90,7 +92,7 @@ def compare_mp4(path,reference_frames,*,max_pixels=3840*2160,structural=False,bl
         l,t,r,b=region_px
         if not 0<=l<r<=w or not 0<=t<b<=h:raise ValueError("Invalid pixel region")
         region_px=tuple(region_px);pixels=(r-l)*(b-t)*3
-    count=bad_frames=bad_run=longest_bad_run=0;squared=absolute=similarity=0.;error=None
+    count=bad_frames=bad_run=longest_bad_run=error_pixels=0;squared=absolute=similarity=0.;error=None
     worst_squared=-1.;worst_squared_frame=0
     worst_mae=-1.;worst_mae_frame=0;worst_ssim=1.;worst_ssim_frame=0
     missing=object()
@@ -102,6 +104,7 @@ def compare_mp4(path,reference_frames,*,max_pixels=3840*2160,structural=False,bl
             if region_px is not None:ref,actual=ref.crop(region_px),actual.crop(region_px)
             rgb=ref if ref.mode=="RGB" else ref.convert("RGB")
             error=rgb_difference(np.asarray(rgb,dtype=np.uint8),np.asarray(actual,dtype=np.uint8),out=error)
+            if pixel_error_threshold is not None:error_pixels+=int(np.count_nonzero(error.max(axis=2)>pixel_error_threshold))
             frame_squared=float(np.einsum("ijk,ijk->",error,error,dtype=np.int64));squared+=frame_squared
             if min_frame_psnr_db is not None and frame_squared>worst_squared:worst_squared,worst_squared_frame=frame_squared,count
             frame_abs=float(error.sum(dtype=np.float64))
@@ -148,6 +151,9 @@ def compare_mp4(path,reference_frames,*,max_pixels=3840*2160,structural=False,bl
         worst=10*log10(255**2/(worst_squared/pixels)) if worst_squared else None
         frame_passed=worst is None or worst>=min_frame_psnr_db
         result.update(worst_frame_psnr_db=worst,worst_psnr_frame=worst_squared_frame,frame_psnr_passed=frame_passed,passed=result.get("passed",True) and frame_passed)
+    if pixel_error_threshold is not None:
+        fraction=error_pixels/(values//3);pixel_passed=fraction<=max_error_pixel_fraction
+        result.update(error_pixels=error_pixels,error_pixel_fraction=fraction,pixel_fraction_passed=pixel_passed,passed=result.get("passed",True) and pixel_passed)
     return result
 
 def compare_timed_mp4(path,reference,*,tolerance_ms=1.,max_frame_mae=8.,relative=True,max_pixels=3840*2160,max_frames=100000,shot_windows=None,min_frame_block_ssim=None,block=8,max_unassigned_fraction=None,require_all_shots=False,max_reference_gap_ms=None,high_failure_fraction=.25,max_gap_events=100,max_mean_mae=None,max_mean_timing_error_ms=None):
