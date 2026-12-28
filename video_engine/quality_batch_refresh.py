@@ -14,7 +14,7 @@ def refresh_quality_manifest(source,*,refresh_to=None,expected_manifest_sha256=N
         if digest!=expected_manifest_sha256:raise ValueError("Manifest SHA precondition failed")
     obj=json.loads(raw);cases=obj["cases"]
     if obj.get("schema_version")!=1 or not isinstance(cases,list) or not 1<=len(cases)<=12:raise ValueError("Expected pinned manifest")
-    changes=[];names=set();protected={source};new_cases=[]
+    changes=[];names=set();protected={source};new_cases=[];observed_paths={}
     dest=Path(refresh_to) if refresh_to is not None else None
     if dest is not None and (dest.parent.resolve()!=root or dest.exists() or dest.is_symlink()):raise ValueError("Refresh requires distinct new manifest in same directory")
     for item in cases:
@@ -32,6 +32,8 @@ def refresh_quality_manifest(source,*,refresh_to=None,expected_manifest_sha256=N
             protected.add(resolved)
             if resolved.exists():observed[side]=_report_bytes(resolved)[1]
             else:observed[side]=None
+            if resolved in observed_paths and observed_paths[resolved]!=observed[side]:raise ValueError("Source changed during scan")
+            observed_paths[resolved]=observed[side]
             old,new=pins[side],observed[side]
             states[side]="unchanged" if old==new else "appeared" if old is None else "missing" if new is None else "changed"
         changes.append({"case":name,"sides":states,"old_pins":dict(pins),"observed_pins":observed,"changed":any(v!="unchanged" for v in states.values())})
@@ -48,6 +50,9 @@ def refresh_quality_manifest(source,*,refresh_to=None,expected_manifest_sha256=N
             # Publish atomically without replacing an existing file even if created during scan.
             with source.open("rb") as f:recheck=f.read(65537)
             if hashlib.sha256(recheck).hexdigest()!=digest:raise ValueError("Manifest changed during refresh")
+            for path,expected in observed_paths.items():
+                actual=_report_bytes(path)[1] if path.exists() else None
+                if actual!=expected:raise ValueError("Source changed during refresh")
             os.link(tmp,dest)
             refreshed_sha=hashlib.sha256(data.encode("utf-8")).hexdigest()
         finally:
