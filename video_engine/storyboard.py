@@ -10,7 +10,7 @@ class Shot:
     transition:str="cut"
     def __post_init__(self):
         if not self.name or not isfinite(self.seconds) or self.seconds<=0:raise ValueError("Invalid shot")
-        if self.camera not in ("wide","medium","close","tracking","low_angle"):raise ValueError("Invalid camera")
+        if self.camera not in ("wide","medium","close","tracking","low_angle","duel_tracking"):raise ValueError("Invalid camera")
         if self.transition not in ("cut","fade","wipe"):raise ValueError("Invalid transition")
 
 def shot_at(shots,t):
@@ -20,3 +20,23 @@ def shot_at(shots,t):
         if t<start+shot.seconds:return shot,t-start
         start+=shot.seconds
     return None,0
+
+
+class ShotTimeline:
+    """Reusable binary-search shot lookup for repeated frame/time queries."""
+    def __init__(self,shots):
+        from itertools import islice
+        self.shots=tuple(islice(shots,513))
+        if not 1<=len(self.shots)<=512 or any(not isinstance(s,Shot) for s in self.shots):raise ValueError("Invalid timeline shots")
+        ends=[];total=0.
+        for shot in self.shots:
+            total+=shot.seconds
+            if not isfinite(total) or (ends and total<=ends[-1]):raise ValueError("Invalid cumulative duration")
+            ends.append(total)
+        self.ends=tuple(ends);self.duration=total
+    def at(self,t):
+        from bisect import bisect_right
+        if type(t) not in (int,float) or not isfinite(t) or t<0:raise ValueError("Invalid timeline time")
+        i=bisect_right(self.ends,t)
+        if i==len(self.shots):return None,0
+        return self.shots[i],t-(self.ends[i-1] if i else 0)
