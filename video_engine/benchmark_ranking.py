@@ -39,12 +39,13 @@ def rank_benchmark_profiles(report,*,max_relative_mad=.1):
             "notes":"Undominated is not best; sums of per-scene medians and MAD bands are descriptive, not confidence intervals."}
 
 
-def filter_benchmark_candidates(ranking,*,max_total_bytes=None,max_pixel_weighted_mse=None,max_seconds=None,max_scene_bytes=None,max_scene_mse=None,max_scene_seconds=None):
+def filter_benchmark_candidates(ranking,*,max_total_bytes=None,max_pixel_weighted_mse=None,max_seconds=None,max_scene_bytes=None,max_scene_mse=None,max_scene_seconds=None,preference=None):
     """Filter measured candidates; do not infer timing from noisy medians.
 
     The byte budget is the sum of per-scene median file sizes, not a bound
     on any individual future encode. Time uses the descriptive upper MAD band.
     """
+    if preference not in (None,"lowest_bytes","lowest_mse"):raise ValueError("Invalid preference")
     budgets={"max_total_bytes":max_total_bytes,"max_pixel_weighted_mse":max_pixel_weighted_mse,"max_seconds":max_seconds,"max_scene_bytes":max_scene_bytes,"max_scene_mse":max_scene_mse,"max_scene_seconds":max_scene_seconds}
     if all(v is None for v in budgets.values()):raise ValueError("At least one budget required")
     for k,v in budgets.items():
@@ -73,4 +74,12 @@ def filter_benchmark_candidates(ranking,*,max_total_bytes=None,max_pixel_weighte
     measured={(p["crf"],p["preset"]):p for p in ranking["profiles"]}
     shortlist=[r for r in eligible if not any((d["crf"],d["preset"]) in eligible_keys for d in measured[(r["crf"],r["preset"])].get("dominated_by",[]))]
     recommended={"crf":shortlist[0]["crf"],"preset":shortlist[0]["preset"]} if len(shortlist)==1 and not pending else None
-    return {"budgets":budgets,"profiles":rows,"eligible":eligible,"pareto_shortlist":shortlist,"unique_recommendation":recommended,"status":"inconclusive" if pending else "measured" if eligible else "no_match"}
+    preferred=[]
+    if preference is not None and shortlist:
+        field={"lowest_bytes":"sum_median_bytes","lowest_mse":"pixel_weighted_mse"}[preference]
+        best=min(measured[(r["crf"],r["preset"])][field] for r in shortlist)
+        preferred=[{"crf":r["crf"],"preset":r["preset"]} for r in shortlist
+                   if measured[(r["crf"],r["preset"])][field]==best]
+    preference_status="not_requested" if preference is None else "inconclusive" if pending else "no_match" if not preferred else "tie" if len(preferred)>1 else "measured"
+    return {"preference":preference,"preferred_candidates":preferred,
+            "preference_status":preference_status,"preferred_recommendation":preferred[0] if preference_status=="measured" else None,"budgets":budgets,"profiles":rows,"eligible":eligible,"pareto_shortlist":shortlist,"unique_recommendation":recommended,"status":"inconclusive" if pending else "measured" if eligible else "no_match"}
