@@ -114,7 +114,7 @@ def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion
     if type(min_motion_change) not in (int,float) or not math.isfinite(min_motion_change) or not 0<=min_motion_change<1:raise ValueError("Invalid motion change threshold")
     if type(png_compression) is not int or not 0<=png_compression<=100:raise ValueError("Invalid PNG compression")
     if type(persistent_data) is not bool:raise ValueError("Invalid persistent data setting")
-    if camera not in ("wide","medium","close","tracking") or lighting not in ("neutral","dramatic"):
+    if camera not in ("wide","medium","close","tracking","low_angle") or lighting not in ("neutral","dramatic"):
         raise ValueError("Invalid camera or lighting preset")
     if camera=="tracking" and motion is None:raise ValueError("Tracking requires joint motion")
     width,height=resolution
@@ -129,7 +129,8 @@ def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion
         secondary=motion.get("secondary_poses")
         if secondary is not None and (not isinstance(secondary,list) or len(secondary)!=frames):
             raise ValueError("Incompatible secondary arm motion")
-        for pose in motion["poses"]+(secondary or []):
+        from itertools import chain
+        for pose in chain(motion["poses"],secondary or ()):
             for joint in ("shoulder","elbow","hand"):
                 v=pose.get(joint) if isinstance(pose,dict) else None
                 if not isinstance(v,list) or len(v)!=3 or any(type(x) not in (int,float) or not math.isfinite(x) or abs(x)>4 for x in v):raise ValueError("Invalid motion joint")
@@ -213,6 +214,10 @@ if camera in ("medium","close"):
     cam.data.ortho_scale=2.8 if camera=="medium" else 2.2
     focus=Vector((.15,0,1.35 if camera=="medium" else 1.55))
     cam.rotation_euler=(focus-cam.location).to_track_quat("-Z","Y").to_euler()
+if camera=="low_angle":
+    cam.location=(3.2,-5.8,.62)
+    cam.data.ortho_scale=3.25
+    cam.rotation_euler=(Vector((0,0,1.05))-cam.location).to_track_quat("-Z","Y").to_euler()
 if lighting=="dramatic":
     key=bpy.context.object
     key.data.energy=750
