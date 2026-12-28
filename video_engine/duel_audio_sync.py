@@ -2,7 +2,7 @@
 import json,subprocess,math
 import numpy as np
 
-def assess_impact_onsets(samples,rate,audio_start,contacts,*,max_audio_offset_ms=25.,max_av_offset_ms=45.,search_ms=80.,threshold=.025,min_energy_ratio=None,effect_tail_seconds=.24):
+def assess_impact_onsets(samples,rate,audio_start,contacts,*,max_audio_offset_ms=25.,max_av_offset_ms=45.,search_ms=80.,threshold=.025,min_energy_ratio=None,effect_tail_seconds=.24,sustain_blocks=2):
     """Detect first sustained RMS crossing in a short window, not acoustic semantics.
 
     Inputs are a zero-based decoded PCM mono stream plus its presentation
@@ -15,7 +15,9 @@ def assess_impact_onsets(samples,rate,audio_start,contacts,*,max_audio_offset_ms
     if type(effect_tail_seconds) not in (int,float) or not math.isfinite(effect_tail_seconds) or not .01<=effect_tail_seconds<=1:raise ValueError("Invalid effect tail")
     samples=np.asarray(samples,dtype=np.float64)
     if samples.ndim!=1 or len(samples)>rate*3 or not np.all(np.isfinite(samples)):raise ValueError("Invalid preview PCM")
-    contacts=tuple(contacts)
+    if type(sustain_blocks) is not int or not 2<=sustain_blocks<=16:raise ValueError("Invalid sustain block count")
+    from itertools import islice
+    contacts=tuple(islice(contacts,17))
     if len(contacts)>16:raise ValueError("Too many contacts")
     origin_ok=type(audio_start) in (int,float) and math.isfinite(audio_start)
     rows=[];block=max(1,round(rate*.002));window=search_ms/1000
@@ -30,7 +32,7 @@ def assess_impact_onsets(samples,rate,audio_start,contacts,*,max_audio_offset_ms
             row.update(status="inconclusive",reason="overlapping_effect_window")
         else:
             lo=round((t-window-audio_start)*rate);hi=round((t+window-audio_start)*rate)
-            if lo<0 or hi>len(samples) or hi-lo<3*block:
+            if lo<0 or hi>len(samples) or hi-lo<(sustain_blocks+1)*block:
                 row.update(status="inconclusive",reason="insufficient_audio_coverage")
             else:
                 starts=range(lo,hi-block+1,block)
@@ -39,14 +41,15 @@ def assess_impact_onsets(samples,rate,audio_start,contacts,*,max_audio_offset_ms
                 if rms[0]>=threshold:
                     row.update(status="inconclusive",reason="energy_at_window_start")
                 else:
-                    idx=next((j for j in range(1,len(rms)-1) if rms[j]>=threshold and rms[j+1]>=threshold),None)
+                    hits=np.lib.stride_tricks.sliding_window_view(rms[1:]>=threshold,sustain_blocks).all(axis=1)
+                    idx=int(np.argmax(hits))+1 if hits.any() else None
                     if idx is None:
                         row.update(status="fail",reason="no_sustained_impulse")
                     else:
                         # Compare sustained onset energy to the immediately preceding window.
                         # Floor at a small positive value; this is a diagnostic, not a calibrated probability.
                         background=float(np.sqrt(np.mean(np.square(rms[:idx]))))
-                        active=float(np.sqrt(np.mean(np.square(rms[idx:idx+2]))))
+                        active=float(np.sqrt(np.mean(np.square(rms[idx:idx+sustain_blocks]))))
                         ratio=active/max(background,1e-9)
                         row.update(onset_rms=active,background_rms=background,energy_ratio=ratio)
                         if min_energy_ratio is not None and ratio<min_energy_ratio:
@@ -59,7 +62,7 @@ def assess_impact_onsets(samples,rate,audio_start,contacts,*,max_audio_offset_ms
         rows.append(row)
     status="fail" if any(x["status"]=="fail" for x in rows) else "pass" if rows and all(x["status"]=="pass" for x in rows) else "inconclusive"
     return {"status":status,"contacts":rows,"sample_rate":rate,"audio_stream_start_seconds":audio_start if origin_ok else None,
-            "max_audio_offset_ms":max_audio_offset_ms,"max_av_offset_ms":max_av_offset_ms,"search_ms":search_ms,"rms_threshold":threshold,"min_energy_ratio":min_energy_ratio,"effect_tail_seconds":effect_tail_seconds,
+            "max_audio_offset_ms":max_audio_offset_ms,"max_av_offset_ms":max_av_offset_ms,"search_ms":search_ms,"rms_threshold":threshold,"min_energy_ratio":min_energy_ratio,"effect_tail_seconds":effect_tail_seconds,"sustain_blocks":sustain_blocks,
             "notes":"Isolated impact-only audio; RMS crossing is approximate, not semantic or perceptual sync."}
 
 def inspect_duel_audio_sync(movie,contacts,**policy):
