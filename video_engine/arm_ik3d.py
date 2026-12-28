@@ -7,9 +7,12 @@ class ArmPose3D:
     elbow: tuple[float,float,float]
     hand: tuple[float,float,float]
     clamped: bool
+def _validate_xyz(v):
+    if len(v)!=3 or any(type(x) not in (int,float) or not isfinite(x) or abs(x)>1e6 for x in v):raise ValueError("Invalid 3D vector")
+
 def _vec(value):
     v=tuple(value)
-    if len(v)!=3 or any(type(x) not in (int,float) or not isfinite(x) or abs(x)>1e6 for x in v):raise ValueError("Invalid 3D vector")
+    _validate_xyz(v)
     return tuple(float(x) for x in v)
 def _dot(a,b):return sum(x*y for x,y in zip(a,b))
 def _scale(a,k):return tuple(x*k for x in a)
@@ -178,8 +181,8 @@ def pack_motion_contract(contract):
                 raise ValueError("Invalid pose fields")
             xyz=[]
             for joint in ("shoulder","elbow","hand"):
-                _vec(pose[joint]);xyz.extend(pose[joint])
-            out.append(xyz+[pose["clamped"]])
+                values=tuple(pose[joint]);_validate_xyz(values);xyz.extend(values)
+            xyz.append(pose["clamped"]);out.append(xyz)
         return out
     result["pose_rows"]=rows(contract.get("poses"))
     if "secondary_poses" in contract:
@@ -198,8 +201,9 @@ def unpack_motion_contract(contract):
         out=[]
         for row in rows:
             if not isinstance(row,list) or len(row)!=10 or type(row[9]) is not bool:raise ValueError("Invalid pose row")
-            for start in (0,3,6):_vec(row[start:start+3])
-            out.append({"shoulder":row[:3],"elbow":row[3:6],"hand":row[6:9],"clamped":row[9]})
+            shoulder,elbow,hand=row[:3],row[3:6],row[6:9]
+            for joint in (shoulder,elbow,hand):_validate_xyz(joint)
+            out.append({"shoulder":shoulder,"elbow":elbow,"hand":hand,"clamped":row[9]})
         return out
     result["poses"]=poses(contract.get("pose_rows"))
     if "secondary_rows" in contract:
