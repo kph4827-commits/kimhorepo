@@ -89,3 +89,16 @@ class FrameTimeline:
         if index==len(self.ranges):return None,0
         shot,first,_=self.ranges[index]
         return shot,frame-first
+
+    def iter_span(self,start,end):
+        """Yield (shot, absolute frame, local frame) for a half-open interval."""
+        from bisect import bisect_right
+        if type(start) is not int or type(end) is not int or not 0<=start<=end<=self.frame_count:raise ValueError("Invalid frame span")
+        if start==end:return
+        index=bisect_right(self.ends,start)
+        while index<len(self.ranges):
+            shot,first,last=self.ranges[index]
+            if first>=end:break
+            for frame in range(max(start,first),min(end,last)):
+                yield shot,frame,frame-first
+            index+=1
