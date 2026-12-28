@@ -49,3 +49,23 @@ class ShotTimeline:
             previous=t
             while i<len(self.ends) and t>=self.ends[i]:i+=1
             yield (self.shots[i],t-(self.ends[i-1] if i else 0)) if i<len(self.shots) else (None,0)
+
+    def frame_ranges(self,fps=24):
+        """Map cumulative shot boundaries to the scene contract's frame grid."""
+        from math import floor
+        if type(fps) is not int or not 1<=fps<=120:raise ValueError("Invalid frame rate")
+        start=0
+        for shot,end_seconds in zip(self.shots,self.ends):
+            end=floor(end_seconds*fps+.5)
+            if end<=start:raise ValueError("Scene has no frames at requested rate")
+            yield shot,start,end
+            start=end
+
+    def iter_frames(self,fps=24,*,max_frames=100000):
+        """Yield (shot, absolute frame index, local frame index) without a frame list."""
+        if type(max_frames) is not int or not 1<=max_frames<=100000:raise ValueError("Invalid frame limit")
+        ranges=tuple(self.frame_ranges(fps))
+        if ranges[-1][2]>max_frames:raise ValueError("Timeline frame limit exceeded")
+        for shot,first,end in ranges:
+            for absolute in range(first,end):
+                yield shot,absolute,absolute-first
