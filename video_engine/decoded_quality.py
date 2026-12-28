@@ -39,21 +39,24 @@ def _decode_rgb(path,w,h):
             if proc.poll() is None:proc.kill()
             raise
 
-def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2160,expected_fps=None,tolerance_ms=1.,av_tolerance_ms=None,require_audio=True,vfr_gap_limits=None,reference_timestamps=None,relative_timestamps=True,luminance=False,regions=None):
+def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2160,expected_fps=None,tolerance_ms=1.,av_tolerance_ms=None,require_audio=True,vfr_gap_limits=None,reference_timestamps=None,relative_timestamps=True,luminance=False,regions=None,hold_ranges=None,max_hold_change=.003):
     if expected_fps is not None and vfr_gap_limits is not None:raise ValueError("Choose CFR or VFR timing policy")
     path,w,h,codec=_metadata(path,max_pixels)
     acc=TemporalAccumulator(static_threshold=static_threshold,cut_threshold=cut_threshold)
     if type(luminance) is not bool:raise ValueError("Invalid luminance option")
     luma=LuminanceAccumulator() if luminance else None
     regional=RegionDifferenceAccumulator(regions) if regions is not None else None
+    holds=HoldDifferenceAccumulator(hold_ranges,max_change=max_hold_change) if hold_ranges is not None else None
     with closing(_decode_rgb(path,w,h)) as frames:
         for frame in frames:
             difference=acc.add(frame)
             if luma is not None:luma.add(frame)
             if regional is not None:regional.add(difference,frame.size)
+            if holds is not None:holds.add(difference)
     result={"width":w,"height":h,"codec":codec,"quality":acc.report()}
     if luma is not None:result["luminance"]=luma.report()
     if regional is not None:result["regions"]=regional.report()
+    if holds is not None:result["holds"]=holds.report()
     if expected_fps is not None:
         result["timing"]=inspect_frame_timing(path,expected_fps=expected_fps,tolerance_ms=tolerance_ms,
                                                expected_frames=result["quality"]["frames"])
@@ -173,14 +176,14 @@ def compare_timed_mp4(path,reference,*,tolerance_ms=1.,max_frame_mae=8.,relative
         result.update(shots.report());result["passed"]=result["passed"] and result["shot_coverage"]["coverage_passed"]
     return result
 
-def validate_render_delivery(path,*,width,height,frames,fps,max_dark_fraction=0.,max_flicker_candidates=0,regions=None):
+def validate_render_delivery(path,*,width,height,frames,fps,max_dark_fraction=0.,max_flicker_candidates=0,regions=None,hold_ranges=None,max_hold_change=.003):
     """Check actual decoded delivery against a requested CFR video format."""
     from math import isfinite
     if any(type(v) is not int or v<1 for v in (width,height,frames,fps)) or frames<2 or fps>120:
         raise ValueError("Invalid delivery target")
     if not isfinite(max_dark_fraction) or not 0<=max_dark_fraction<=1 or type(max_flicker_candidates) is not int or max_flicker_candidates<0:
         raise ValueError("Invalid quality limits")
-    r=inspect_mp4(path,expected_fps=fps,luminance=True,regions=regions)
+    r=inspect_mp4(path,expected_fps=fps,luminance=True,regions=regions,hold_ranges=hold_ranges,max_hold_change=max_hold_change)
     reasons=[]
     if (r["width"],r["height"])!=(width,height):reasons.append("resolution")
     if r["codec"]!="h264":reasons.append("codec")
@@ -188,6 +191,7 @@ def validate_render_delivery(path,*,width,height,frames,fps,max_dark_fraction=0.
     if not r["timing"]["passed"]:reasons.append("cadence")
     if r["luminance"]["dark_fraction"]>max_dark_fraction:reasons.append("dark_frames")
     if r["luminance"]["alternating_brightness_candidates"]>max_flicker_candidates:reasons.append("flicker_candidates")
+    if hold_ranges is not None and not r["holds"]["passed"]:reasons.append("hold_motion")
     return {"passed":not reasons,"reasons":reasons,"inspection":r}
 
 def inspect_clip_seams(path,boundaries,*,max_change=.08,max_pixels=3840*2160):
@@ -278,3 +282,28 @@ def inspect_multi_region_motion(path,regions,*,active_threshold=.003,max_pixels=
     path,w,h,_=_metadata(path,max_pixels)
     with closing(_decode_rgb(path,w,h)) as decoded:
         return multi_region_motion_report(decoded,regions,active_threshold=active_threshold)
+
+class HoldDifferenceAccumulator:
+    """Validate authored half-open freeze ranges using already computed RGB differences."""
+    def __init__(self,ranges,*,max_change=.003):
+        from math import isfinite
+        if not isfinite(max_change) or not 0<=max_change<=1:raise ValueError("Invalid hold threshold")
+        self.ranges=[];last=0
+        for a,b in ranges:
+            if type(a) is not int or type(b) is not int or not last<=a<a+1<b<=100000:
+                raise ValueError("Invalid or overlapping hold ranges")
+            self.ranges.append((a,b));last=b
+        self.threshold=max_change;self.index=0;self.count=0;self.pairs=0;self.bad=0;self.peak=0.
+    def add(self,difference):
+        i=self.count
+        while self.index<len(self.ranges) and self.ranges[self.index][1]<=i:self.index+=1
+        if self.index<len(self.ranges):
+            a,b=self.ranges[self.index]
+            if a<i<b:
+                if difference is None:raise ValueError("Missing hold difference")
+                v=float(difference.mean()/255);self.pairs+=1;self.bad+=v>self.threshold;self.peak=max(self.peak,v)
+        self.count+=1
+    def report(self):
+        expected=sum(b-a-1 for a,b in self.ranges)
+        if self.pairs!=expected:raise ValueError("Hold range outside video")
+        return {"passed":not self.bad,"expected_pairs":expected,"bad_pairs":self.bad,"peak_change":self.peak}
