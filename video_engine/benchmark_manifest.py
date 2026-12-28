@@ -1,5 +1,6 @@
 """Bounded local PNG scene manifests for CPU benchmark input."""
 import json
+import hashlib
 from pathlib import Path
 from math import isfinite
 from PIL import Image
@@ -35,10 +36,15 @@ def load_benchmark_manifest(manifest):
             p=(root/file).resolve(strict=True)
             if not p.is_relative_to(root) or not p.is_file() or p.suffix.lower()!=".png":raise ValueError("Expected contained local PNG")
             paths.append(p);sources.add(p)
-        geometry,_=image_at(paths[0])
-        def frames(paths=tuple(paths),geometry=geometry):
-            for p in paths:
+        geometry,first=image_at(paths[0])
+        hashes=[hashlib.sha256(first).digest()]
+        for p in paths[1:]:
+            hashes.append(hashlib.sha256(image_at(p,geometry)[1]).digest())
+        def frames(paths=tuple(paths),geometry=geometry,hashes=tuple(hashes)):
+            for p,expected in zip(paths,hashes):
                 if p.resolve(strict=True)!=p:raise ValueError("Frame path changed")
-                yield image_at(p,geometry)[1]
+                raw=image_at(p,geometry)[1]
+                if hashlib.sha256(raw).digest()!=expected:raise ValueError("Frame changed since preflight")
+                yield raw
         scenes.append(BenchmarkScene(name,frames,*geometry,fps))
     return tuple(scenes),sources

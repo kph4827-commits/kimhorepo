@@ -5,6 +5,8 @@ Run with python -m video_engine.benchmark_cli. Exit 0: stable measurement,
 Optional baseline comparison uses matching input and environment identity.
 """
 import argparse
+import hashlib
+from tempfile import TemporaryDirectory
 import json
 import sys
 import subprocess
@@ -47,17 +49,29 @@ def main(argv=None):
                 draw.rectangle((x,y,x+box-1,y+box-1),fill=(220,80,40,255))
                 yield image.tobytes()
         scene=BenchmarkScene("synthetic-moving-box-v1",frames,w,h,args.fps)
-        scenes=[scene];limit=n;protected=set();baseline=None
+        scenes=[scene];limit=n;protected=set();baseline=None;manifest_digest=None
         if args.scene_manifest is not None:
             from .benchmark_manifest import load_benchmark_manifest
+            if args.scene_manifest.stat().st_size>65536:raise ValueError("Manifest too large")
+            manifest_digest=hashlib.sha256(args.scene_manifest.read_bytes()).hexdigest()
             scenes,protected=load_benchmark_manifest(args.scene_manifest);limit=120
+            if hashlib.sha256(args.scene_manifest.read_bytes()).hexdigest()!=manifest_digest:raise ValueError("Manifest changed during preflight")
         if args.baseline is not None:
             b=args.baseline.resolve(strict=True);protected.add(b)
             if b.stat().st_size>16*1024**2:raise ValueError("Baseline report too large")
             baseline=json.loads(b.read_text(encoding="utf-8"))
         if args.destination.resolve() in protected:raise ValueError("Report destination aliases input")
-        report=run_stable_benchmark_report(scenes,[profile],args.destination,repetitions=args.repetitions,max_frames=limit,
-            max_relative_mad=args.max_relative_mad,max_suites=args.max_suites,time_budget_seconds=args.time_budget)
+        def run(dest):
+            return run_stable_benchmark_report(scenes,[profile],dest,repetitions=args.repetitions,max_frames=limit,
+                max_relative_mad=args.max_relative_mad,max_suites=args.max_suites,time_budget_seconds=args.time_budget)
+        staged=baseline is not None or args.scene_manifest is not None
+        if staged:
+            with TemporaryDirectory(dir=args.destination.parent) as d:report=run(Path(d)/"staged.json")
+        else:report=run(args.destination)
+        if manifest_digest is not None:
+            if hashlib.sha256(args.scene_manifest.read_bytes()).hexdigest()!=manifest_digest:raise ValueError("Manifest changed during benchmark")
+            report["manifest_provenance"]={"sha256":manifest_digest,"scene_count":len(scenes)}
+
         output={"stability":report["stability"]}
         code=0 if report["stability"]["status"]=="stable" else 3
         if baseline is not None:
@@ -67,6 +81,10 @@ def main(argv=None):
             output["comparison"]=comparison
             if any(row["regressions"] for row in comparison["comparisons"]):code=4
             elif not comparison["passed"]:code=3
+        if staged:
+            from .benchmark_report import _atomic_report
+            if baseline is not None:report["baseline_comparison"]=comparison
+            _atomic_report(report,args.destination)
         print(json.dumps(output,allow_nan=False))
         return code
     except (OSError,ValueError,RuntimeError,KeyError,TypeError,subprocess.SubprocessError) as exc:
