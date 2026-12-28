@@ -1,6 +1,7 @@
-import copy,tempfile,unittest
+import copy,tempfile,unittest,json,hashlib
 from pathlib import Path
 from video_engine.benchmark_ranking import rank_benchmark_profiles
+from video_engine.benchmark_rank_cli import main,write_benchmark_ranking
 from video_engine.benchmark_report import run_benchmark_report
 from video_engine.encoding_suite import BenchmarkScene
 from video_engine.encode import CPUEncodingProfile
@@ -15,6 +16,19 @@ class BenchmarkRankingTests(unittest.TestCase):
             self.assertTrue(r["frontier"]);self.assertTrue(all(p["sum_median_bytes"]>0 for p in r["profiles"]))
             bad=copy.deepcopy(report);bad["scenes"][0]["measurements"][0]["input_sha256"]="bad"
             with self.assertRaises(ValueError):rank_benchmark_profiles(bad)
+            source=Path(d)/"r.json";out=Path(d)/"ranking.json"
+            actual=write_benchmark_ranking(source,out,max_relative_mad=1.)
+            self.assertEqual(actual["source_sha256"],hashlib.sha256(source.read_bytes()).hexdigest())
+            self.assertEqual(actual["result"]["scenes"],2)
+            self.assertEqual(main([str(source),str(out),"--max-relative-mad","1"]),0)
+            report["scenes"][0]["measurements"][0]["median_absolute_deviation_seconds"]=None
+            source.write_text(json.dumps(report))
+            self.assertEqual(main([str(source),str(out)]),3)
+            prior=out.read_bytes()
+            source.write_text(json.dumps(bad))
+            self.assertEqual(main([str(source),str(out)]),2)
+            self.assertEqual(out.read_bytes(),prior)
+            with self.assertRaises(ValueError):write_benchmark_ranking(source,source)
             print("PROFILE_RANK",r)
     def test_dominance_and_noise(self):
         rows=[]
