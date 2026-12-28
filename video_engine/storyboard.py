@@ -111,15 +111,18 @@ class FrameTimeline:
             for frame in range(sample,last,step):
                 yield shot,frame,local+frame-first
 
-    def iter_batches(self,start,end,*,max_frames=24,min_frames=1):
+    def iter_batches(self,start,end,*,max_frames=24,min_frames=1,max_batches=None):
         """Yield bounded shot-local ranges; optional minimum avoids undersized tails."""
         if type(max_frames) is not int or type(min_frames) is not int or not 1<=min_frames<=max_frames<=100000:raise ValueError("Invalid batch size")
+        if max_batches is not None and (type(max_batches) is not int or max_batches<1):raise ValueError("Invalid batch count limit")
         spans=self.iter_shot_spans(start,end)
-        if min_frames>1:
-            spans=tuple(spans)
+        if min_frames>1 or max_batches is not None:
+            spans=tuple(spans);total=0
             for _,first,last,_ in spans:
                 n=last-first;chunks=(n+max_frames-1)//max_frames
                 if n<chunks*min_frames:raise ValueError("Shot span cannot satisfy batch bounds")
+                total+=chunks
+                if max_batches is not None and total>max_batches:raise ValueError("Batch count limit exceeded")
         for shot,first,last,local in spans:
             n=last-first;chunks=(n+max_frames-1)//max_frames
             batch=first
