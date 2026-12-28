@@ -3,14 +3,16 @@ import json,os,tempfile
 from pathlib import Path
 from .stage_artifact import stage_cache_key,build_stage_cache_manifest,verify_stage_artifact
 
-def materialize_render_job(cache_root,version,inputs,renderer):
+def materialize_render_job(cache_root,version,inputs,renderer,*,cache_only=False):
     """Call renderer(output_path) on a miss; verify and reuse exact bytes on hit.
 
     A complete directory is published only after rendering and fingerprinting.
     Invalid cached content is rejected, never overwritten or silently reused.
     Concurrent publishers can reuse the winner; caller owns trusted cache root.
     """
-    root=Path(cache_root);root.mkdir(parents=True,exist_ok=True)
+    if type(cache_only) is not bool:raise ValueError("Invalid cache-only policy")
+    root=Path(cache_root)
+    if not cache_only:root.mkdir(parents=True,exist_ok=True)
     key=stage_cache_key("render",version,inputs)
     dest=root/key
     def read():
@@ -21,6 +23,7 @@ def materialize_render_job(cache_root,version,inputs,renderer):
         if not isinstance(manifest,dict) or manifest.get("schema_version")!=1 or manifest.get("cache_key")!=key or not verify_stage_artifact(artifact,manifest.get("artifact")):raise ValueError("Invalid cached render")
         return {"path":artifact,"manifest":manifest,"cache_hit":True}
     if dest.exists() or dest.is_symlink():return read()
+    if cache_only:raise FileNotFoundError("Verified render cache entry not found: "+key)
     with tempfile.TemporaryDirectory(dir=root) as d:
         staged=Path(d)/"entry";staged.mkdir()
         artifact=staged/"clip.mp4"
@@ -64,17 +67,17 @@ def _prepare_scene_job(job,motion,*,resolution=(96,96),samples=2,lighting="neutr
     # Nonvisual dialogue/transition metadata is deliberately not rendered here.
     return settings
 
-def _materialize_prepared(cache_root,version,settings,renderer):
-    if renderer is None:
+def _materialize_prepared(cache_root,version,settings,renderer,*,cache_only=False):
+    if renderer is None and not cache_only:
         from .blender_smoke import render_blender_motion_smoke
         renderer=render_blender_motion_smoke
-    return materialize_render_job(cache_root,version,settings,lambda p:renderer(**settings,output_path=p,encode=True))
+    return materialize_render_job(cache_root,version,settings,lambda p:renderer(**settings,output_path=p,encode=True),cache_only=cache_only)
 
-def materialize_scene_job(cache_root,version,job,motion,*,renderer=None,**settings):
+def materialize_scene_job(cache_root,version,job,motion,*,renderer=None,cache_only=False,**settings):
     prepared=_prepare_scene_job(job,motion,**settings)
-    return _materialize_prepared(cache_root,version,prepared,renderer)
+    return _materialize_prepared(cache_root,version,prepared,renderer,cache_only=cache_only)
 
-def materialize_scene_jobs(cache_root,version,jobs,motion,*,max_jobs=32,max_total_frames=None,**settings):
+def materialize_scene_jobs(cache_root,version,jobs,motion,*,max_jobs=32,max_total_frames=None,cache_only=False,**settings):
     """Bounded sequential batch; each clip can be resumed independently."""
     from itertools import islice
     if type(max_jobs) is not int or not 1<=max_jobs<=32:raise ValueError("Invalid render job limit")
@@ -94,4 +97,4 @@ def materialize_scene_jobs(cache_root,version,jobs,motion,*,max_jobs=32,max_tota
         _,_,frames,_=_validate_scene_job(job,motion)
         total+=frames
         if max_total_frames is not None and total>max_total_frames:raise ValueError("Total frame budget exceeded")
-    return [_materialize_prepared(cache_root,version,_prepare_scene_job(job,motion,**settings),renderer) for job in jobs]
+    return [_materialize_prepared(cache_root,version,_prepare_scene_job(job,motion,**settings),renderer,cache_only=cache_only) for job in jobs]
