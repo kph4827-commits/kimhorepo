@@ -16,12 +16,14 @@ def fingerprint_stage_artifact(path,*,max_bytes=512*1024*1024):
     with os.fdopen(fd,"rb") as f:
         opened=os.fstat(f.fileno())
         if not stat.S_ISREG(opened.st_mode) or identity(before)!=identity(opened):raise ValueError("Artifact changed before read")
+        buffer=bytearray(min(1024*1024,opened.st_size,max_bytes))
+        view=memoryview(buffer)
         while True:
-            block=f.read(1024*1024)
-            if not block:break
-            total+=len(block)
+            count=f.readinto(buffer)
+            if not count:break
+            total+=count
             if total>max_bytes:raise ValueError("Artifact exceeded byte limit")
-            digest.update(block)
+            digest.update(view[:count])
         after=os.fstat(f.fileno())
     if total!=opened.st_size or identity(opened)!=identity(after) or identity(after)!=identity(path.lstat()):
         raise ValueError("Artifact changed during fingerprint")

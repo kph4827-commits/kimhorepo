@@ -5,7 +5,7 @@ from unittest.mock import patch
 from video_engine.arm_ik3d import arm_motion_contract
 from video_engine.blender_smoke import render_blender_motion_smoke
 from video_engine.render_job_cache import materialize_scene_job
-from video_engine.decoded_quality import compare_mp4,_decode_rgb
+from video_engine.decoded_quality import compare_mp4,_decode_rgb,inspect_mp4
 from video_engine import clip_assembly
 from video_engine.story_scene_contract import build_frame_scene_contract,scene_render_jobs
 from video_engine.story_continuity import Scene
@@ -23,6 +23,11 @@ class RepeatPosePipeline(unittest.TestCase):
             baseline=materialize_scene_job(**common)
             repeated=materialize_scene_job(**common,reuse_repeated_frames=True)
             self.assertEqual([r["rendered_frames"] for r in reports],[4,2])
+            self.assertEqual([r["validated_png_decodes"] for r in reports],[4,2])
+            qa=inspect_mp4(baseline["path"],luminance=True)
+            qb=inspect_mp4(repeated["path"],luminance=True)
+            self.assertEqual(qa,qb)
+            print("PNG_DECODES",[r["validated_png_decodes"] for r in reports],"LUMA_PARITY",qa["luminance"]==qb["luminance"])
             q=compare_mp4(repeated["path"],_decode_rgb(baseline["path"],96,96),structural=True)
             self.assertTrue(q["exact"],q);self.assertEqual(q["block_luma_ssim"],1.)
             self.assertNotEqual(baseline["path"],repeated["path"])
