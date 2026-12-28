@@ -1,8 +1,8 @@
 """Bounded deterministic CPU encoding benchmark command.
 
 Run with python -m video_engine.benchmark_cli. Exit 0: stable measurement,
-2: invalid input/execution error, 3: inconclusive. Stability is not a
-performance-regression verdict.
+2: invalid input/execution error, 3: inconclusive, 4: regression.
+Optional baseline comparison uses matching input and environment identity.
 """
 import argparse
 import json
@@ -26,6 +26,11 @@ def main(argv=None):
     parser.add_argument("--max-suites",type=int,default=3)
     parser.add_argument("--max-relative-mad",type=float,default=.1)
     parser.add_argument("--time-budget",type=float)
+    parser.add_argument("--scene-manifest",type=Path)
+    parser.add_argument("--baseline",type=Path)
+    parser.add_argument("--max-time-increase",type=float,default=.2)
+    parser.add_argument("--max-size-increase",type=float,default=.1)
+    parser.add_argument("--max-mse-increase",type=float,default=1.)
     args=parser.parse_args(argv)
     try:
         w,h,n=args.width,args.height,args.frames
@@ -42,11 +47,29 @@ def main(argv=None):
                 draw.rectangle((x,y,x+box-1,y+box-1),fill=(220,80,40,255))
                 yield image.tobytes()
         scene=BenchmarkScene("synthetic-moving-box-v1",frames,w,h,args.fps)
-        report=run_stable_benchmark_report([scene],[profile],args.destination,repetitions=args.repetitions,max_frames=n,
+        scenes=[scene];limit=n;protected=set();baseline=None
+        if args.scene_manifest is not None:
+            from .benchmark_manifest import load_benchmark_manifest
+            scenes,protected=load_benchmark_manifest(args.scene_manifest);limit=120
+        if args.baseline is not None:
+            b=args.baseline.resolve(strict=True);protected.add(b)
+            if b.stat().st_size>16*1024**2:raise ValueError("Baseline report too large")
+            baseline=json.loads(b.read_text(encoding="utf-8"))
+        if args.destination.resolve() in protected:raise ValueError("Report destination aliases input")
+        report=run_stable_benchmark_report(scenes,[profile],args.destination,repetitions=args.repetitions,max_frames=limit,
             max_relative_mad=args.max_relative_mad,max_suites=args.max_suites,time_budget_seconds=args.time_budget)
-        print(json.dumps(report["stability"],allow_nan=False))
-        return 0 if report["stability"]["status"]=="stable" else 3
-    except (OSError,ValueError,RuntimeError,subprocess.SubprocessError) as exc:
+        output={"stability":report["stability"]}
+        code=0 if report["stability"]["status"]=="stable" else 3
+        if baseline is not None:
+            from .benchmark_regression import compare_benchmark_reports
+            comparison=compare_benchmark_reports(baseline,report,max_time_increase=args.max_time_increase,
+                max_size_increase=args.max_size_increase,max_mse_increase=args.max_mse_increase,max_relative_mad=args.max_relative_mad)
+            output["comparison"]=comparison
+            if any(row["regressions"] for row in comparison["comparisons"]):code=4
+            elif not comparison["passed"]:code=3
+        print(json.dumps(output,allow_nan=False))
+        return code
+    except (OSError,ValueError,RuntimeError,KeyError,TypeError,subprocess.SubprocessError) as exc:
         print(f"Benchmark error: {exc}",file=sys.stderr);return 2
 
 if __name__=="__main__":raise SystemExit(main())
