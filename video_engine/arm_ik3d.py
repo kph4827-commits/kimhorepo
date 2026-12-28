@@ -280,25 +280,33 @@ def insert_motion_holds(contract,holds):
     return result
 
 
-def motion_speed_report(contract,*,max_speed=None):
+def motion_speed_report(contract,*,max_speed=None,max_idle_pairs=None):
     """Stream hand speeds in world coordinate units/sec, without per-frame arrays."""
     from math import dist
     if max_speed is not None and (type(max_speed) not in (int,float) or not isfinite(max_speed) or max_speed<0):raise ValueError("Invalid speed limit")
+    if max_idle_pairs is not None and (type(max_idle_pairs) is not int or max_idle_pairs<0):raise ValueError("Invalid idle limit")
     if not isinstance(contract,dict) or contract.get("schema_version")!=1 or type(contract.get("fps")) is not int or not 24<=contract["fps"]<=60:raise ValueError("Invalid motion contract")
     primary=contract.get("poses");secondary=contract.get("secondary_poses");fps=contract["fps"]
     if not isinstance(primary,list) or not 2<=len(primary)<=100000:raise ValueError("Invalid poses")
     if secondary is not None and (not isinstance(secondary,list) or len(secondary)!=len(primary)):raise ValueError("Unsynchronized arms")
     def summarize(poses):
-        previous=None;peak=total=0.;over=0
+        previous=None;peak=total=0.;over=idle=longest_idle=0
         for pose in poses:
             if not isinstance(pose,dict) or not isinstance(pose.get("hand"),(list,tuple)):raise ValueError("Invalid hand pose")
             hand=tuple(pose["hand"]);_validate_xyz(hand)
-            if previous is not None and previous!=hand:
-                speed=dist(previous,hand)*fps
-                total+=speed;peak=max(peak,speed)
-                over+=max_speed is not None and speed>max_speed
+            if previous is not None:
+                if previous==hand:
+                    idle+=1;longest_idle=max(longest_idle,idle)
+                else:
+                    idle=0;speed=dist(previous,hand)*fps
+                    total+=speed;peak=max(peak,speed)
+                    over+=max_speed is not None and speed>max_speed
             previous=hand
-        return {"peak_speed":peak,"mean_speed":total/(len(poses)-1),"over_limit_pairs":over,"passed":over==0}
+        result={"peak_speed":peak,"mean_speed":total/(len(poses)-1),"over_limit_pairs":over,"passed":over==0}
+        if max_idle_pairs is not None:
+            result.update(longest_idle_pairs=longest_idle,idle_passed=longest_idle<=max_idle_pairs)
+            result["passed"]=result["passed"] and result["idle_passed"]
+        return result
     hands={"primary":summarize(primary)}
     if secondary is not None:hands["secondary"]=summarize(secondary)
     return {"frames":len(primary),"fps":fps,"max_speed":max_speed,"hands":hands,"passed":all(h["passed"] for h in hands.values())}
