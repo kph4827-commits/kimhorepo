@@ -280,11 +280,12 @@ def insert_motion_holds(contract,holds):
     return result
 
 
-def motion_speed_report(contract,*,max_speed=None,max_idle_pairs=None,max_acceleration=None,max_path_length=None):
+def motion_speed_report(contract,*,max_speed=None,max_idle_pairs=None,max_acceleration=None,max_path_length=None,max_clamped_fraction=None):
     """Stream hand speeds in world coordinate units/sec, without per-frame arrays."""
     from math import dist
     if max_speed is not None and (type(max_speed) not in (int,float) or not isfinite(max_speed) or max_speed<0):raise ValueError("Invalid speed limit")
     if max_idle_pairs is not None and (type(max_idle_pairs) is not int or max_idle_pairs<0):raise ValueError("Invalid idle limit")
+    if max_clamped_fraction is not None and (type(max_clamped_fraction) not in (int,float) or not isfinite(max_clamped_fraction) or not 0<=max_clamped_fraction<=1):raise ValueError("Invalid clamped fraction limit")
     if max_path_length is not None and (type(max_path_length) not in (int,float) or not isfinite(max_path_length) or max_path_length<0):raise ValueError("Invalid path length limit")
     if max_acceleration is not None and (type(max_acceleration) not in (int,float) or not isfinite(max_acceleration) or max_acceleration<0):raise ValueError("Invalid acceleration limit")
     if not isinstance(contract,dict) or contract.get("schema_version")!=1 or type(contract.get("fps")) is not int or not 24<=contract["fps"]<=60:raise ValueError("Invalid motion contract")
@@ -294,7 +295,7 @@ def motion_speed_report(contract,*,max_speed=None,max_idle_pairs=None,max_accele
     if not isinstance(primary,list) or not 2<=len(primary)<=100000:raise ValueError("Invalid poses")
     if secondary is not None and (not isinstance(secondary,list) or len(secondary)!=len(primary)):raise ValueError("Unsynchronized arms")
     def summarize(poses):
-        previous=previous_velocity=None;peak=total=peak_acceleration=0.;over=idle=longest_idle=acceleration_over=0
+        previous=previous_velocity=None;peak=total=peak_acceleration=0.;over=idle=longest_idle=acceleration_over=clamped=0
         for pose in poses:
             if packed:
                 if not isinstance(pose,list) or len(pose)!=10 or type(pose[9]) is not bool:raise ValueError("Invalid pose row")
@@ -304,6 +305,10 @@ def motion_speed_report(contract,*,max_speed=None,max_idle_pairs=None,max_accele
                 if not isinstance(pose,dict) or not isinstance(pose.get("hand"),(list,tuple)):raise ValueError("Invalid hand pose")
                 hand=tuple(pose["hand"])
             _validate_xyz(hand)
+            if max_clamped_fraction is not None:
+                flag=pose[9] if packed else pose.get("clamped")
+                if type(flag) is not bool:raise ValueError("Invalid clamped flag")
+                clamped+=flag
             if previous is not None:
                 if max_acceleration is not None:
                     velocity=tuple((a-b)*fps for a,b in zip(hand,previous))
@@ -331,6 +336,10 @@ def motion_speed_report(contract,*,max_speed=None,max_idle_pairs=None,max_accele
             distance=total/fps
             result.update(path_length=distance,path_length_passed=distance<=max_path_length)
             result["passed"]=result["passed"] and result["path_length_passed"]
+        if max_clamped_fraction is not None:
+            fraction=clamped/len(poses)
+            result.update(clamped_frames=clamped,clamped_fraction=fraction,clamped_passed=fraction<=max_clamped_fraction)
+            result["passed"]=result["passed"] and result["clamped_passed"]
         return result
     hands={"primary":summarize(primary)}
     if secondary is not None:hands["secondary"]=summarize(secondary)
