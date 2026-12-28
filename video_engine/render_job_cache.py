@@ -50,7 +50,7 @@ def _validate_scene_job(job,motion):
     if other is not None and (not isinstance(other,list) or len(other)!=len(motion["poses"])):raise ValueError("Invalid secondary motion")
     return start,end,frames,fps
 
-def _prepare_scene_job(job,motion,*,resolution=(96,96),samples=2,lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False):
+def _prepare_scene_job(job,motion,*,resolution=(96,96),samples=2,lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False,denoise_edge_threshold=None):
     if isinstance(motion,dict) and motion.get("format")=="packed_pose_v1":
         from .arm_ik3d import unpack_motion_contract
         motion=unpack_motion_contract(motion)
@@ -63,7 +63,9 @@ def _prepare_scene_job(job,motion,*,resolution=(96,96),samples=2,lighting="neutr
     settings={"frames":frames,"fps":fps,"motion":sliced,"resolution":list(resolution),"samples":samples,
               "camera":job.get("camera","wide"),"lighting":lighting,"persistent_data":persistent_data,"png_compression":png_compression,"reuse_static_frames":reuse_static_frames}
     if type(denoise) is not bool:raise ValueError("Invalid denoise setting")
+    if denoise_edge_threshold is not None and (not denoise or type(denoise_edge_threshold) is not int or not 0<=denoise_edge_threshold<=255):raise ValueError("Invalid denoise edge threshold")
     if denoise:settings["denoise"]=True
+    if denoise_edge_threshold is not None:settings["denoise_edge_threshold"]=denoise_edge_threshold
     if reuse_repeated_frames:settings["reuse_repeated_frames"]=True
     if min_motion_change!=.001:settings["min_motion_change"]=min_motion_change
     if max_rendered_frames is not None:
