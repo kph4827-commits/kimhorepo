@@ -165,7 +165,7 @@ def unpack_scene_render_plan(plan):
                 expanded.update(camera=fast[0],character_ids=list(fast[1]),fps=plan["fps"])
                 out.append(expanded);continue
         else:
-            shared=scenes.get(row["scene_id"]);expanded=deepcopy(row)
+            shared=scenes.get(row["scene_id"]);expanded=_copy_job_fields(row,())
             if not isinstance(shared,dict) or set(shared)!={"camera","character_ids"}:raise ValueError("Missing scene metadata")
         expanded.update(deepcopy(shared),fps=plan["fps"])
         out.append(expanded)
