@@ -45,19 +45,15 @@ def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2
     acc=TemporalAccumulator(static_threshold=static_threshold,cut_threshold=cut_threshold)
     if type(luminance) is not bool:raise ValueError("Invalid luminance option")
     luma=LuminanceAccumulator() if luminance else None
-    regional=None
+    regional=RegionDifferenceAccumulator(regions) if regions is not None else None
     with closing(_decode_rgb(path,w,h)) as frames:
-        def track():
-            for frame in frames:
-                acc.add(frame)
-                if luma is not None:luma.add(frame)
-                yield frame
-        if regions is not None:regional=multi_region_motion_report(track(),regions)
-        else:
-            for _ in track():pass
+        for frame in frames:
+            difference=acc.add(frame)
+            if luma is not None:luma.add(frame)
+            if regional is not None:regional.add(difference,frame.size)
     result={"width":w,"height":h,"codec":codec,"quality":acc.report()}
     if luma is not None:result["luminance"]=luma.report()
-    if regional is not None:result["regions"]=regional
+    if regional is not None:result["regions"]=regional.report()
     if expected_fps is not None:
         result["timing"]=inspect_frame_timing(path,expected_fps=expected_fps,tolerance_ms=tolerance_ms,
                                                expected_frames=result["quality"]["frames"])
@@ -239,28 +235,44 @@ def inspect_region_motion(path,region,*,active_threshold=.003,max_pixels=3840*21
     with closing(_decode_rgb(path,w,h)) as decoded:
         return region_motion_report(decoded,region,active_threshold=active_threshold)
 
-def multi_region_motion_report(frames,regions,*,active_threshold=.003):
-    """Evaluate named normalized regions in one RGB difference pass per frame."""
-    from math import isfinite,floor,ceil
-    if not isinstance(regions,dict) or not 1<=len(regions)<=32:raise ValueError("Invalid region collection")
-    if not isfinite(active_threshold) or not 0<=active_threshold<=1:raise ValueError("Invalid motion threshold")
-    for name,region in regions.items():
-        if not isinstance(name,str) or not name or len(region)!=4 or any(not isfinite(v) or not 0<=v<=1 for v in region) or not region[0]<region[2] or not region[1]<region[3]:
-            raise ValueError("Invalid normalized region")
-    stats={name:[0.,0.,0] for name in regions};previous=None;count=0;shape=None
-    for image in frames:
-        w,h=image.size
-        if shape is not None and shape!=(w,h):raise ValueError("Inconsistent frame dimensions")
-        shape=(w,h);current=np.asarray(image.convert("RGB"),dtype=np.int16)
-        if previous is not None:
-            difference=np.abs(current-previous)
-            for name,(l,t,r,b) in regions.items():
+class RegionDifferenceAccumulator:
+    """Consume shared RGB difference arrays without repeating subtraction."""
+    def __init__(self,regions,*,active_threshold=.003):
+        from math import isfinite
+        if not isinstance(regions,dict) or not 1<=len(regions)<=32:raise ValueError("Invalid region collection")
+        if not isfinite(active_threshold) or not 0<=active_threshold<=1:raise ValueError("Invalid motion threshold")
+        for name,region in regions.items():
+            if not isinstance(name,str) or not name or len(region)!=4 or any(not isfinite(v) or not 0<=v<=1 for v in region) or not region[0]<region[2] or not region[1]<region[3]:
+                raise ValueError("Invalid normalized region")
+        self.regions=regions;self.stats={name:[0.,0.,0] for name in regions}
+        self.threshold=active_threshold;self.count=0;self.shape=None
+    def add(self,difference,size):
+        from math import floor,ceil
+        w,h=size
+        if self.shape is not None and self.shape!=(w,h):raise ValueError("Inconsistent frame dimensions")
+        self.shape=(w,h)
+        if difference is not None:
+            if difference.shape!=(h,w,3):raise ValueError("Invalid difference shape")
+            for name,(l,t,r,b) in self.regions.items():
                 v=float(difference[floor(t*h):ceil(b*h),floor(l*w):ceil(r*w)].mean()/255)
-                row=stats[name];row[0]+=v;row[1]=max(row[1],v);row[2]+=v>active_threshold
-        previous=current;count+=1
-    if count<2:raise ValueError("At least two frames required")
-    return {name:{"frames":count,"mean_change":total/(count-1),"peak_change":peak,
-        "active_pairs":active,"active_fraction":active/(count-1)} for name,(total,peak,active) in stats.items()}
+                row=self.stats[name];row[0]+=v;row[1]=max(row[1],v);row[2]+=v>self.threshold
+        self.count+=1
+    def report(self):
+        count=self.count
+        if count<2:raise ValueError("At least two frames required")
+        return {name:{"frames":count,"mean_change":total/(count-1),"peak_change":peak,
+            "active_pairs":active,"active_fraction":active/(count-1)} for name,(total,peak,active) in self.stats.items()}
+
+def multi_region_motion_report(frames,regions,*,active_threshold=.003):
+    """Evaluate named regions via one RGB difference pass."""
+    acc=RegionDifferenceAccumulator(regions,active_threshold=active_threshold)
+    previous=None
+    for image in frames:
+        current=np.asarray(image.convert("RGB"),dtype=np.int16)
+        if previous is not None and previous.shape!=current.shape:raise ValueError("Inconsistent frame dimensions")
+        acc.add(np.abs(current-previous) if previous is not None else None,image.size)
+        previous=current
+    return acc.report()
 
 def inspect_multi_region_motion(path,regions,*,active_threshold=.003,max_pixels=3840*2160):
     path,w,h,_=_metadata(path,max_pixels)

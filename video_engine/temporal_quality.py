@@ -20,10 +20,12 @@ class TemporalAccumulator:
         current=np.asarray(frame.convert("RGB"),dtype=np.int16)
         if current.size==0:
             raise ValueError("Empty frame")
+        difference=None
         if self.previous is not None:
             if current.shape!=self.previous.shape:
                 raise ValueError("Inconsistent frame size")
-            change=float(np.abs(current-self.previous).mean()/255)
+            difference=np.abs(current-self.previous)
+            change=float(difference.mean()/255)
             if change>=self.cut_threshold:
                 self.cuts+=1;self.run=0
             else:
@@ -34,6 +36,7 @@ class TemporalAccumulator:
                 else:self.run=0
         self.previous=current
         self.count+=1
+        return difference
 
     def report(self):
         if self.count<2:raise ValueError("At least two frames required")
