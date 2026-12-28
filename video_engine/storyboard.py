@@ -69,3 +69,23 @@ class ShotTimeline:
         for shot,first,end in ranges:
             for absolute in range(first,end):
                 yield shot,absolute,absolute-first
+
+    def frame_index(self,fps=24,*,max_frames=100000):
+        """Compile reusable frame-index lookup on the same rounded shot grid."""
+        return FrameTimeline(self,fps=fps,max_frames=max_frames)
+
+
+class FrameTimeline:
+    def __init__(self,timeline,*,fps=24,max_frames=100000):
+        if type(max_frames) is not int or not 1<=max_frames<=100000:raise ValueError("Invalid frame limit")
+        self.ranges=tuple(timeline.frame_ranges(fps))
+        self.ends=tuple(end for _,_,end in self.ranges)
+        self.frame_count=self.ends[-1]
+        if self.frame_count>max_frames:raise ValueError("Timeline frame limit exceeded")
+    def at(self,frame):
+        from bisect import bisect_right
+        if type(frame) is not int or frame<0:raise ValueError("Invalid frame index")
+        index=bisect_right(self.ends,frame)
+        if index==len(self.ranges):return None,0
+        shot,first,_=self.ranges[index]
+        return shot,frame-first
