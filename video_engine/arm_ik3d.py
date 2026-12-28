@@ -150,7 +150,7 @@ def moving_shoulder_contract(keyframes,pole_direction,*,fps=24,upper=1.,lower=1.
         for joint in ("shoulder","elbow","hand"):pose[joint]=list(_add(pose[joint],origin))
     return local
 
-def combine_bimanual_motion(primary,secondary,*,contact_distance=.15,release_distance=None,min_contact_frames=1):
+def combine_bimanual_motion(primary,secondary,*,contact_distance=.15,release_distance=None,min_contact_frames=1,min_approach_speed=None):
     """Flag close-hand contacts; optional release hysteresis avoids event chatter."""
     from copy import deepcopy
     from math import dist
@@ -159,6 +159,7 @@ def combine_bimanual_motion(primary,secondary,*,contact_distance=.15,release_dis
     if release_distance is None:release_distance=contact_distance
     if type(release_distance) not in (int,float) or not isfinite(release_distance) or not contact_distance<=release_distance<=2:raise ValueError("Invalid release distance")
     if type(min_contact_frames) is not int or not 1<=min_contact_frames<=100000:raise ValueError("Invalid minimum contact frames")
+    if min_approach_speed is not None and (type(min_approach_speed) not in (int,float) or not isfinite(min_approach_speed) or min_approach_speed<0):raise ValueError("Invalid minimum approach speed")
     for c in (primary,secondary):
         if not isinstance(c,dict) or c.get("schema_version")!=1 or type(c.get("fps")) is not int or not 24<=c["fps"]<=60 or not isinstance(c.get("poses"),list) or not 2<=len(c["poses"])<=100000:
             raise ValueError("Invalid motion contract")
@@ -168,7 +169,7 @@ def combine_bimanual_motion(primary,secondary,*,contact_distance=.15,release_dis
                 values=p[name]
                 _validate_xyz(values if type(values) in (list,tuple) else tuple(values))
     if primary["fps"]!=secondary["fps"] or len(primary["poses"])!=len(secondary["poses"]):raise ValueError("Unsynchronized arms")
-    contacts=[];active=False;previous=None;start=None
+    contacts=[];active=False;previous=None;start=None;previous_distance=None
     def close_contact(end):
         if end-start>=min_contact_frames:
             contacts.extend(({"frame":start,"event":"contact_candidate_start"},{"frame":end,"event":"contact_candidate_end"}))
@@ -177,7 +178,13 @@ def combine_bimanual_motion(primary,secondary,*,contact_distance=.15,release_dis
         if pair!=previous:
             distance=dist(*pair);previous=pair
         close=distance<=(release_distance if active else contact_distance)
-        if close and not active:start=i
+        # Optional approach gate at candidate onset, in coordinate units/sec.
+        # A first sample has no velocity evidence; existing active contacts
+        # still use release hysteresis rather than a velocity gate.
+        if close and not active:
+            if min_approach_speed is not None and (previous_distance is None or (previous_distance-distance)*primary["fps"]<min_approach_speed):close=False
+            else:start=i
+        previous_distance=distance
         if active and not close:close_contact(i)
         active=close
     if active:close_contact(len(primary["poses"]))
