@@ -70,7 +70,23 @@ def compare_attempt_history_snapshots(baseline,current):
                 "buckets":rows,"matched_summary":summary,"notes":"Observed file-mtime snapshots; retention, updates and sampling affect counts. No causal or runtime-performance claim."}
     except (KeyError,TypeError,AttributeError) as exc:raise ValueError("Invalid history snapshot") from exc
 
-def write_attempt_history_comparison(baseline,current,destination):
+def export_attempt_history_trend(baseline,current):
+    """Compact fixed UTC epoch buckets; missing observations remain null."""
+    comparison=compare_attempt_history_snapshots(baseline,current)
+    _,a=_bucket_index(baseline);_,b=_bucket_index(current)
+    def values(row):
+        if row is None:return None
+        return {"observed_runs":sum(row["runs"].values()),
+                "retried_terminal_runs":row["retried_terminal_runs"],
+                "recovered_runs":row["recovered_runs"],"recovery_rate":row["recovery_rate"]}
+    return {"schema_version":1,"report_type":"attempt_history_trend",
+            "bucket_seconds":comparison["bucket_seconds"],"time_basis":"UTC epoch file mtime",
+            "status":comparison["status"],"coverage":comparison["matched_summary"],
+            "buckets":[{"start_epoch":r["start_epoch"],"end_epoch":r["end_epoch"],
+                        "status":r["status"],"baseline":values(a.get(r["start_epoch"])),
+                        "current":values(b.get(r["start_epoch"]))} for r in comparison["buckets"]]}
+
+def write_attempt_history_comparison(baseline,current,destination,*,compact_trend=False):
     dest=Path(destination)
     if dest.resolve() in (Path(baseline).resolve(),Path(current).resolve()):raise ValueError("Output aliases input")
     def read(p):
@@ -78,7 +94,7 @@ def write_attempt_history_comparison(baseline,current,destination):
         if len(raw)>16*1024**2:raise ValueError("History report exceeds 16 MiB")
         return json.loads(raw),hashlib.sha256(raw).hexdigest()
     a,ad=read(baseline);b,bd=read(current)
-    r=compare_attempt_history_snapshots(a,b);r.update(baseline_sha256=ad,current_sha256=bd)
+    r=(export_attempt_history_trend if compact_trend else compare_attempt_history_snapshots)(a,b);r.update(baseline_sha256=ad,current_sha256=bd)
     data=json.dumps(r,allow_nan=False,indent=2)+"\n";tmp=None
     try:
         with NamedTemporaryFile(dir=dest.parent,delete=False,mode="w",encoding="utf-8") as f:tmp=Path(f.name);f.write(data)
@@ -90,9 +106,10 @@ def write_attempt_history_comparison(baseline,current,destination):
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
     for name in ("baseline","current","destination"):p.add_argument(name,type=Path)
+    p.add_argument("--compact-trend",action="store_true")
     a=p.parse_args(argv)
     try:
-        r=write_attempt_history_comparison(a.baseline,a.current,a.destination)
+        r=write_attempt_history_comparison(a.baseline,a.current,a.destination,compact_trend=a.compact_trend)
         print(json.dumps({"status":r["status"],"buckets":len(r["buckets"])}));return 0 if r["status"]=="comparable" else 3
     except (OSError,ValueError,KeyError,TypeError,AttributeError,OverflowError):
         print("Invalid history comparison",file=sys.stderr);return 2
