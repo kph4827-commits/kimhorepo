@@ -105,10 +105,10 @@ def materialize_scene_job(cache_root,version,job,motion,*,renderer=None,cache_on
     prepared=_prepare_scene_job(job,motion,**settings)
     return _materialize_prepared(cache_root,version,prepared,renderer,cache_only=cache_only,max_output_bytes=max_output_bytes)
 
-def iter_materialize_scene_jobs(cache_root,version,jobs,motion,*,max_jobs=32,max_total_frames=None,cache_only=False,max_output_bytes=None,**settings):
+def iter_materialize_scene_jobs(cache_root,version,jobs,motion,*,max_jobs=32,max_total_frames=None,cache_only=False,max_output_bytes=None,max_total_output_bytes=None,**settings):
     """Bounded sequential batch; each clip can be resumed independently."""
     from itertools import islice
-    _validate_output_budget(max_output_bytes)
+    _validate_output_budget(max_output_bytes);_validate_output_budget(max_total_output_bytes)
     if type(max_jobs) is not int or not 1<=max_jobs<=32:raise ValueError("Invalid render job limit")
     if max_total_frames is not None and (type(max_total_frames) is not int or max_total_frames<1):raise ValueError("Invalid total frame budget")
     if isinstance(jobs,dict) and jobs.get("format") in ("packed_scene_jobs_v1","packed_scene_jobs_v2"):
@@ -126,8 +126,14 @@ def iter_materialize_scene_jobs(cache_root,version,jobs,motion,*,max_jobs=32,max
         _,_,frames,_=_validate_scene_job(job,motion)
         total+=frames
         if max_total_frames is not None and total>max_total_frames:raise ValueError("Total frame budget exceeded")
+    remaining=max_total_output_bytes
     for job in jobs:
-        yield _materialize_prepared(cache_root,version,_prepare_scene_job(job,motion,**settings),renderer,cache_only=cache_only,max_output_bytes=max_output_bytes)
+        if remaining is not None and remaining<=0:raise ValueError("Total output byte budget exhausted")
+        limit=max_output_bytes
+        if remaining is not None:limit=remaining if limit is None else min(limit,remaining)
+        result=_materialize_prepared(cache_root,version,_prepare_scene_job(job,motion,**settings),renderer,cache_only=cache_only,max_output_bytes=limit)
+        if remaining is not None:remaining-=result["manifest"]["artifact"]["bytes"]
+        yield result
 
 def materialize_scene_jobs(cache_root,version,jobs,motion,*,max_jobs=32,max_total_frames=None,cache_only=False,**settings):
     """Compatibility list wrapper; iterator API permits incremental consumption."""
