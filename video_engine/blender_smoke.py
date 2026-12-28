@@ -127,7 +127,11 @@ def _write_motion_input(path,motion,*,reuse_sources=None):
     """Serialize only fields consumed by the Blender script, without a JSON string copy."""
     payload={"poses":motion["poses"]}
     if motion.get("secondary_poses") is not None:payload["secondary_poses"]=motion["secondary_poses"]
-    if reuse_sources is not None:payload["reuse_sources"]=reuse_sources
+    if reuse_sources is not None:
+        if len(reuse_sources)!=len(motion["poses"]) or any(s is not None and (type(s) is not int or not 0<=s<i) for i,s in enumerate(reuse_sources)):raise ValueError("Invalid reuse source plan")
+        payload["reuse_sources"]=reuse_sources
+        for name in ("poses","secondary_poses"):
+            if name in payload:payload[name]=[p if s is None else None for p,s in zip(payload[name],reuse_sources)]
     with path.open("w",encoding="utf-8") as f:json.dump(payload,f,separators=(",",":"))
     return path.stat().st_size
 
