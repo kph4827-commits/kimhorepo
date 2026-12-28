@@ -69,7 +69,7 @@ def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2
         result["av_alignment"]=inspect_av_alignment(path,tolerance_ms=av_tolerance_ms,require_audio=require_audio)
     return result
 
-def compare_mp4(path,reference_frames,*,max_pixels=3840*2160,structural=False,block=8,max_frames=None,max_mean_mae=None,max_frame_mae=None,max_bad_frame_fraction=None,max_consecutive_bad_frames=None,min_psnr_db=None,min_frame_psnr_db=None,region_px=None,pixel_error_threshold=None,max_error_pixel_fraction=None):
+def compare_mp4(path,reference_frames,*,max_pixels=3840*2160,structural=False,block=8,max_frames=None,max_mean_mae=None,max_frame_mae=None,max_bad_frame_fraction=None,max_consecutive_bad_frames=None,min_psnr_db=None,min_frame_psnr_db=None,region_px=None,pixel_error_threshold=None,max_error_pixel_fraction=None,max_worst_error_pixel_fraction=None):
     """Compare decoded RGB to exact, ordered reference images. One frame at a time.
 
     MSE/MAE and aggregate PSNR measure pixel error, not perceived quality.
@@ -85,6 +85,7 @@ def compare_mp4(path,reference_frames,*,max_pixels=3840*2160,structural=False,bl
     if max_consecutive_bad_frames is not None and (max_bad_frame_fraction is None or type(max_consecutive_bad_frames) is not int or max_consecutive_bad_frames<0):raise ValueError("Invalid consecutive bad frame limit (requires fraction policy)")
     if (pixel_error_threshold is None)!=(max_error_pixel_fraction is None):raise ValueError("Pixel error threshold and fraction required together")
     if pixel_error_threshold is not None and (type(pixel_error_threshold) is not int or not 0<=pixel_error_threshold<=255 or type(max_error_pixel_fraction) not in (int,float) or not isfinite(max_error_pixel_fraction) or not 0<=max_error_pixel_fraction<=1):raise ValueError("Invalid pixel error limits")
+    if max_worst_error_pixel_fraction is not None and (pixel_error_threshold is None or type(max_worst_error_pixel_fraction) not in (int,float) or not isfinite(max_worst_error_pixel_fraction) or not 0<=max_worst_error_pixel_fraction<=1):raise ValueError("Invalid worst pixel fraction limit")
     path,w,h,codec=_metadata(path,max_pixels)
     pixels=w*h*3
     if region_px is not None:
@@ -161,6 +162,9 @@ def compare_mp4(path,reference_frames,*,max_pixels=3840*2160,structural=False,bl
     if pixel_error_threshold is not None:
         fraction=error_pixels/(values//3);pixel_passed=fraction<=max_error_pixel_fraction
         result.update(error_pixels=error_pixels,error_pixel_fraction=fraction,worst_error_pixel_fraction=worst_error_count/(pixels//3),worst_error_pixel_frame=worst_error_pixel_frame,pixel_fraction_passed=pixel_passed,passed=result.get("passed",True) and pixel_passed)
+    if max_worst_error_pixel_fraction is not None:
+        worst_passed=result["worst_error_pixel_fraction"]<=max_worst_error_pixel_fraction
+        result.update(worst_pixel_fraction_passed=worst_passed,passed=result["passed"] and worst_passed)
     return result
 
 def compare_timed_mp4(path,reference,*,tolerance_ms=1.,max_frame_mae=8.,relative=True,max_pixels=3840*2160,max_frames=100000,shot_windows=None,min_frame_block_ssim=None,block=8,max_unassigned_fraction=None,require_all_shots=False,max_reference_gap_ms=None,high_failure_fraction=.25,max_gap_events=100,max_mean_mae=None,max_mean_timing_error_ms=None):
