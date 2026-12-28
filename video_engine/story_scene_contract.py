@@ -32,3 +32,26 @@ def build_scene_contract(characters,scenes,initial_facts=()):
     return {"schema_version":1,"type":"kimho_scene_contract","duration_seconds":story.duration,
             "characters":[{"id":cast_map[c],"name":c} for c in characters],
             "scenes":timeline,"final_facts":dict(story.final_facts)}
+
+def build_frame_scene_contract(characters,scenes,initial_facts=(),*,fps=24):
+    """Convert absolute scene boundaries to half-open integer frame ranges.
+
+    Rounding cumulative boundaries (rather than each duration) avoids drift.
+    A shot shorter than the frame grid is rejected, not silently dropped.
+    Dialogue intervals remain null if unknown; a known sub-frame cue may
+    have zero frame duration but its exact seconds are retained.
+    """
+    from math import floor
+    if type(fps) is not int or not 1<=fps<=120:raise ValueError("Invalid frame rate")
+    result=build_scene_contract(characters,scenes,initial_facts)
+    def frame(t):return floor(t*fps+.5)
+    for scene in result["scenes"]:
+        first,last=frame(scene["start_seconds"]),frame(scene["end_seconds"])
+        if last<=first:raise ValueError("Scene has no frames at requested rate")
+        scene.update(start_frame=first,end_frame_exclusive=last)
+        for cue in scene["dialogue"]:
+            a,b=cue["start_seconds"],cue["end_seconds"]
+            cue.update(start_frame=frame(a) if a is not None else None,
+                       end_frame_exclusive=frame(b) if b is not None else None)
+    result.update(fps=fps,frame_count=frame(result["duration_seconds"]))
+    return result
