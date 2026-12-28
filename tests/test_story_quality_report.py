@@ -42,6 +42,10 @@ class StoryQualityReportTests(unittest.TestCase):
             bb.write_text(json.dumps(cue_shift))
             self.assertEqual(main([str(aa),str(bb),str(comp),"--cue-level-drift-db",f"{cue_id}=1"]),4)
             action=json.loads(comp.read_text())["result"]["actionable_drift"]
+            self.assertEqual(main([str(aa),str(bb),str(comp),"--compact-review","--cue-level-drift-db",f"{cue_id}=1"]),4)
+            compact=json.loads(comp.read_text())["result"]
+            self.assertEqual(compact["actionable_cue_metrics"][0]["cue_index"],cue_id)
+            self.assertNotIn("private words",comp.read_text())
             self.assertEqual(action[0]["scope"],f"cue:{cue_id}");self.assertEqual(action[0]["metric"],"rms_dbfs")
             self.assertEqual(main([str(aa),str(bb),str(comp),"--cue-level-drift-db",f"{cue_id}=3"]),0)
             self.assertEqual(main([str(aa),str(bb),str(comp),"--cue-level-drift-db","999=1"]),2)

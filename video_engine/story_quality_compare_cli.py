@@ -22,16 +22,17 @@ def compact_cue_review(result,voice_manifest):
         i,start,end=(cue[k] for k in ("index","start_sample","end_sample"))
         if any(type(v) is not int for v in (i,start,end)) or i<0 or start<0 or end<=start or i in times:raise ValueError("Invalid cue timeline")
         times[i]=(start/rate,end/rate)
-    rows=[]
+    rows=[];other=[]
     for row in result["actionable_drift"]:
         scope=row["scope"]
-        if not scope.startswith("cue:"):continue
+        if not scope.startswith("cue:"):
+            other.append({k:row[k] for k in ("scope","metric","absolute_delta","maximum","status")});continue
         i=int(scope.split(":",1)[1])
         if i not in times:raise ValueError("Unknown cue index")
         start,end=times[i]
         rows.append({"cue_index":i,"start_seconds":start,"end_seconds":end,
                      **{k:row[k] for k in ("metric","absolute_delta","maximum","status")}})
-    return {"status":result["status"],"drift_status":result["drift_status"],"actionable_cue_metrics":rows}
+    return {"status":result["status"],"drift_status":result["drift_status"],"actionable_cue_metrics":rows,"actionable_other_metrics":other}
 
 def write_story_quality_comparison(baseline_path,current_path,destination,*,compact_review=False,**drift_policy):
     """Atomic identity-matched report comparison; do not serialize dialogue or source paths."""
@@ -67,7 +68,7 @@ def main(argv=None):
             overrides[int(index)]=float(value)
         r=write_story_quality_comparison(a.baseline,a.current,a.destination,compact_review=a.compact_review,max_timing_drift_ms=a.max_timing_drift_ms,max_level_drift_db=a.max_level_drift_db,max_packet_drift_ms=a.max_packet_drift_ms,cue_level_drift_db=overrides)["result"]
         if a.compact_review:
-            print(json.dumps({"status":r["status"],"actionable_cue_metrics":len(r["actionable_cue_metrics"])}))
+            print(json.dumps({"status":r["status"],"actionable_cue_metrics":len(r["actionable_cue_metrics"]),"actionable_other_metrics":len(r["actionable_other_metrics"])}))
             return {"pass":0,"inconclusive":3,"fail":4}[r["status"]]
         print(json.dumps({"status":r["status"],"global_regression":r["global_regression"],"comparisons":len(r["comparisons"])}))
         return {"pass":0,"inconclusive":3,"fail":4}[r["status"]]
