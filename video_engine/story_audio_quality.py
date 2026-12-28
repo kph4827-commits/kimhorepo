@@ -57,3 +57,50 @@ def inspect_story_audio_levels(movie,voice_track,*,max_rms_delta_db=2.,max_peak_
                 rows.append(dict(row,passed=ok,reason="pass" if ok else "level_mismatch",
                     rms_dbfs=rms,peak_dbfs=peak_db,rms_delta_db=rd,peak_delta_db=pd))
     return {"passed":all(r["passed"] for r in rows),"decoded_samples":decoded,"sample_rate":rate,"cues":rows}
+
+def story_audio_timing_report(stream,voice_track,decoded_samples,*,max_start_offset_ms=40.,max_duration_delta_ms=80.,max_decoded_shortfall_ms=80.,expected_playback_seconds=None):
+    """Independently gate stream start, metadata duration and decoded coverage.
+
+    A decoded length may be bounded by the level inspection; excess duration
+    is assessed via stream metadata. Unknown boundaries fail explicitly.
+    """
+    from .av_alignment import _boundary
+    if not isinstance(voice_track,VoiceTrackResult) or not 8000<=voice_track.sample_rate<=48000 or not 0<voice_track.total_samples<=voice_track.sample_rate*3600:raise ValueError("Invalid voice manifest")
+    if any(type(x) not in (int,float) or not isfinite(x) or x<0 for x in (max_start_offset_ms,max_duration_delta_ms,max_decoded_shortfall_ms)):raise ValueError("Invalid timing tolerance")
+    if decoded_samples is not None and (type(decoded_samples) is not int or decoded_samples<0):raise ValueError("Invalid decoded sample count")
+    nominal=voice_track.total_samples/voice_track.sample_rate
+    expected=nominal if expected_playback_seconds is None else expected_playback_seconds
+    if type(expected) not in (int,float) or not isfinite(expected) or expected<=0 or expected+1/voice_track.sample_rate<nominal:raise ValueError("Invalid expected playback duration")
+    reasons=[];start=duration=None
+    boundary=_boundary(stream) if stream is not None else None
+    if stream is None:reasons.append("audio_missing")
+    elif boundary is None:reasons.append("audio_boundary_unknown")
+    else:
+        start=boundary[0]*1000;duration=(boundary[2]-expected)*1000
+        if abs(start)>max_start_offset_ms:reasons.append("audio_start_offset")
+        if abs(duration)>max_duration_delta_ms:reasons.append("audio_duration_difference")
+    shortfall=None if decoded_samples is None else max(0.,(voice_track.total_samples-decoded_samples)/voice_track.sample_rate*1000)
+    if shortfall is None:reasons.append("decoded_length_unknown")
+    elif shortfall>max_decoded_shortfall_ms:reasons.append("decoded_audio_shortfall")
+    return {"passed":not reasons,"reasons":reasons,"expected_duration_seconds":expected,"nominal_dialogue_seconds":nominal,
+            "start_offset_ms":start,"duration_delta_ms":duration,"decoded_shortfall_ms":shortfall}
+
+def inspect_story_audio_quality(movie,voice_track,*,timing_options=None,**level_options):
+    """Combine timing and per-cue PCM level gates; neither masks the other."""
+    import json
+    args=["ffprobe","-v","error","-select_streams","a:0","-show_entries","stream=codec_type,start_time,duration","-of","json",str(movie)]
+    meta=json.loads(subprocess.check_output(args,timeout=30))
+    stream=next(iter(meta.get("streams",[])),None)
+    levels=inspect_story_audio_levels(movie,voice_track,**level_options) if stream is not None else None
+    timing=story_audio_timing_report(stream,voice_track,None if levels is None else levels["decoded_samples"],**(timing_options or {}))
+    return {"passed":timing["passed"] and levels is not None and levels["passed"],"timing":timing,"levels":levels}
+
+
+def inspect_story_movie_audio_quality(movie,result,*,timing_options=None,**level_options):
+    """Use known frame-rounded movie duration, while retaining nominal cue coverage."""
+    from .story_movie import StoryMovieResult
+    if not isinstance(result,StoryMovieResult) or result.voice_track is None or result.playback_duration_seconds is None:raise ValueError("Expected story movie result with measured dialogue")
+    options=dict(timing_options or {})
+    if "expected_playback_seconds" in options:raise ValueError("Playback duration comes from movie result")
+    options["expected_playback_seconds"]=result.playback_duration_seconds
+    return inspect_story_audio_quality(movie,result.voice_track,timing_options=options,**level_options)

@@ -17,6 +17,7 @@ class StoryMovieResult:
     frames: int
     shots: tuple[tuple[str,int],...]
     voice_track: VoiceTrackResult | None = None
+    playback_duration_seconds: float | None = None
 
 def export_story_movie(story,renderers,destination,*,width,height,fps,
                        memory_bytes=128*1024**2,transition_seconds=0.,
@@ -85,5 +86,5 @@ def export_story_movie(story,renderers,destination,*,width,height,fps,
             audio=Path(d)/"dialogue.wav";video=Path(d)/"video.mp4"
             voice_result=write_dialogue_track(story,dialogue_audio,audio,sample_rate=audio_sample_rate,resample=dialogue_resample,target_rms_dbfs=dialogue_target_rms_dbfs,voice_fade_ms=dialogue_fade_ms,voice_release_ms=dialogue_release_ms,cue_fades=dialogue_cue_fades,cue_gain_caps_db=dialogue_cue_gain_caps_db,cue_target_rms_dbfs=dialogue_cue_target_rms_dbfs,measure_output_levels=dialogue_measure_output_levels)
             n=encode_mp4(frames,video,width,height,fps)
-            mux_audio(video,audio,destination)
-    return StoryMovieResult(n,tuple(counts.items()),voice_result)
+            mux_audio(video,audio,destination,duration_seconds=n/fps)
+    return StoryMovieResult(n,tuple(counts.items()),voice_result,n/fps)
