@@ -52,13 +52,15 @@ def write_story_quality_report(movie,result,destination,*,timing_options=None,pa
         if tmp is not None:tmp.unlink(missing_ok=True)
     return json.loads(data)
 
-def compare_story_quality_reports(baseline,current):
+def compare_story_quality_reports(baseline,current,*,max_timing_drift_ms=None,max_level_drift_db=None,max_packet_drift_ms=None):
     """Compare repeated inspections of identical movie, cue manifest and policy.
 
     This is repeatability/regression evidence, not new-media comparison.
     Reports are observations, not authenticated measurements.
     """
     import re,math
+    drift_policy={"timing":max_timing_drift_ms,"cue":max_level_drift_db,"packets":max_packet_drift_ms}
+    if any(v is not None and (type(v) not in (int,float) or not math.isfinite(v) or v<0) for v in drift_policy.values()):raise ValueError("Invalid drift thresholds")
     identity=("source_sha256","source_bytes","frames","playback_duration_seconds","voice_manifest","policy")
     def validate(report):
         if report.get("schema_version")!=1 or report.get("report_type")!="story_quality" or not re.fullmatch("[0-9a-f]{64}",report.get("source_sha256","")):raise ValueError("Invalid story report identity")
@@ -104,6 +106,18 @@ def compare_story_quality_reports(baseline,current):
             for x,y in zip(a["levels"]["cues"],b["levels"]["cues"]):
                 changes.append(compare_scope("cue:"+str(y["index"]),x,y,("rms_dbfs","peak_dbfs","rms_delta_db","peak_delta_db")))
         for key in ("video","audio"):changes.append(compare_scope("packets:"+key,a["packets"]["streams"][key],b["packets"]["streams"][key],("head_shortfall_ms","tail_shortfall_ms","max_gap_ms")))
-        return {"passed":b["passed"],"baseline_status":a["status"],"status":b["status"],
-                "global_regression":a["passed"] and not b["passed"],"comparisons":changes}
+        drift=[];unknown=False;failed=False
+        for row in changes:
+            kind=row["scope"].split(":",1)[0];limit=drift_policy[kind]
+            if limit is None:continue
+            for key,delta in row["deltas"].items():
+                status="inconclusive" if delta is None else "fail" if abs(delta)>limit+1e-9 else "pass"
+                drift.append({"scope":row["scope"],"metric":key,"absolute_delta":None if delta is None else abs(delta),"maximum":limit,"status":status})
+                failed|=status=="fail";unknown|=status=="inconclusive"
+        if max_level_drift_db is not None and (a["levels"] is None or b["levels"] is None):
+            drift.append({"scope":"levels","metric":"cue_coverage","absolute_delta":None,"maximum":max_level_drift_db,"status":"inconclusive"});unknown=True
+        drift_status="fail" if failed else "inconclusive" if unknown else "pass" if any(v is not None for v in drift_policy.values()) else "not_requested"
+        status="fail" if b["status"]=="fail" or failed else "inconclusive" if b["status"]=="inconclusive" or unknown else "pass"
+        return {"passed":status=="pass","baseline_status":a["status"],"current_report_status":b["status"],"status":status,
+                "global_regression":a["passed"] and status!="pass","comparisons":changes,"drift_policy":drift_policy,"drift_status":drift_status,"drift_metrics":drift}
     except (KeyError,TypeError,AttributeError) as exc:raise ValueError("Invalid story quality report") from exc

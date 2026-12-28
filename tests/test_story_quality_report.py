@@ -36,6 +36,16 @@ class StoryQualityReportTests(unittest.TestCase):
             aa=root/"a.json";bb=root/"b.json";comp=root/"compare.json"
             aa.write_text(json.dumps(a));bb.write_text(json.dumps(again))
             self.assertEqual(main([str(aa),str(bb),str(comp)]),0)
+            self.assertEqual(main([str(aa),str(bb),str(comp),"--max-timing-drift-ms","0.1","--max-level-drift-db","0.1","--max-packet-drift-ms","0.1"]),0)
+            shifted=copy.deepcopy(again);shifted["result"]["timing"]["start_offset_ms"]+=2.
+            bb.write_text(json.dumps(shifted))
+            self.assertEqual(main([str(aa),str(bb),str(comp),"--max-timing-drift-ms","1"]),4)
+            self.assertEqual(json.loads(comp.read_text())["result"]["drift_status"],"fail")
+            missing=copy.deepcopy(again);missing["result"]["timing"]["start_offset_ms"]=None
+            bb.write_text(json.dumps(missing))
+            self.assertEqual(main([str(aa),str(bb),str(comp),"--max-timing-drift-ms","1"]),3)
+            bb.write_text(json.dumps(again))
+            self.assertEqual(main([str(aa),str(bb),str(comp)]),0)
             got=json.loads(comp.read_text())
             self.assertEqual(got["baseline_report_sha256"],hashlib.sha256(aa.read_bytes()).hexdigest())
             bb.write_text(json.dumps(failed));self.assertEqual(main([str(aa),str(bb),str(comp)]),4)
