@@ -90,3 +90,20 @@ def timed_arm_motion_contract(shoulder,keyframes,pole_direction,*,fps=24,upper=1
     poses.append(solve_arm_3d(shoulder,parsed[-1][1],pole_direction,upper,lower))
     return {"schema_version":1,"fps":fps,"poses":[{"shoulder":list(p.shoulder),
         "elbow":list(p.elbow),"hand":list(p.hand),"clamped":p.clamped} for p in poses]}
+
+def moving_shoulder_contract(keyframes,pole_direction,*,fps=24,upper=1.,lower=1.):
+    """Keyframes (frame, world shoulder, shoulder-relative hand target)."""
+    from itertools import islice
+    keys=list(islice(keyframes,129))
+    if not 2<=len(keys)<=128:raise ValueError("Expected 2 to 128 keyframes")
+    parsed=[(i,_vec(s),_vec(t)) for i,s,t in keys]
+    local=timed_arm_motion_contract((0,0,0),[(i,t) for i,_,t in parsed],pole_direction,fps=fps,upper=upper,lower=lower)
+    origins=[]
+    for (a,sa,_),(b,sb,_) in zip(parsed,parsed[1:]):
+        for frame in range(a,b):
+            t=(frame-a)/(b-a);u=t*t*(3-2*t)
+            origins.append(_add(sa,_scale(_sub(sb,sa),u)))
+    origins.append(parsed[-1][1])
+    for pose,origin in zip(local["poses"],origins):
+        for joint in ("shoulder","elbow","hand"):pose[joint]=list(_add(pose[joint],origin))
+    return local
