@@ -64,9 +64,10 @@ def render_blender_cpu_smoke(*,timeout=60):
         return {"status":"pass","device":"CPU","resolution":size,"contrast":contrast,"bytes":output.stat().st_size,"blender":version}
 
 def _inspect_motion_pngs(root,frames,resolution):
-    """Validate each unique consecutive inode once; copied files still decode."""
+    """Reuse the two most recently decoded PNGs by inode and stat identity."""
     from PIL import Image,ImageChops,ImageStat
-    previous=None;previous_key=None;changes=[];sizes=[];unique={};decoded=0
+    from collections import OrderedDict
+    previous=None;previous_key=None;changes=[];sizes=[];unique={};decoded=0;recent=OrderedDict()
     for index in range(frames):
         path=root/("frame_%03d.png"%index)
         st=path.stat();sizes.append(st.st_size)
@@ -76,9 +77,14 @@ def _inspect_motion_pngs(root,frames,resolution):
         if previous is not None and key==previous_key:
             changes.append(0.)
             continue
-        with Image.open(path) as image:rgb=image.convert("RGB")
-        decoded+=1
-        if rgb.size!=resolution or max(ImageStat.Stat(rgb).stddev)<5:raise ValueError("Invalid motion frame")
+        if key in recent:
+            rgb=recent[key];recent.move_to_end(key)
+        else:
+            if len(recent)==2:recent.popitem(last=False)
+            with Image.open(path) as image:rgb=image.convert("RGB")
+            decoded+=1
+            if rgb.size!=resolution or max(ImageStat.Stat(rgb).stddev)<5:raise ValueError("Invalid motion frame")
+            recent[key]=rgb
         if previous is not None:
             changes.append(sum(ImageStat.Stat(ImageChops.difference(rgb,previous)).mean)/(3*255))
         previous=rgb;previous_key=key
