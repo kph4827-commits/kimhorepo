@@ -2,7 +2,7 @@
 import subprocess
 from math import isfinite
 import numpy as np
-from .anime_duel import duel_frame
+from .anime_duel import duel_frame,duel_contact_screen_point
 
 def contact_sample_indices(pattern,frame_count):
     """Nearest decoded frame and adjacent frames for at most two contacts."""
@@ -57,12 +57,15 @@ def inspect_duel_fidelity(movie,pattern,frame_count,*,indices=None,max_frame_mae
                 pixels=int(mask.sum())
                 region[name]={"pixels":pixels,"mae":float(error[mask].mean()) if pixels>=100 else None}
             # Source impact zone around the scripted world-space contact,
-            # approximate pre-camera center; only measure adjacent times.
+            # projected through the exact preview camera; only adjacent times.
             for e in events:
                 if abs(i/24-e.phase)<=2/24:
-                    x,y=round(e.x/2),round(e.y/2)
-                    crop=error[max(0,y-32):min(h,y+33),max(0,x-32):min(w,x+33)]
-                    if crop.size:region["contact_zone"]={"pixels":crop.shape[0]*crop.shape[1],"mae":float(crop.mean())}
+                    sx,sy=duel_contact_screen_point(i/24,e,w,h,style=pattern)
+                    x,y=round(sx),round(sy)
+                    crop=error[max(0,y-32):max(0,min(h,y+33)),max(0,x-32):max(0,min(w,x+33))]
+                    pixels=crop.shape[0]*crop.shape[1]
+                    region["contact_zone"]={"pixels":pixels,"mae":float(crop.mean()) if pixels else None,
+                                            "center_xy":[sx,sy],"visible_fraction":pixels/(65*65)}
                     break
             for value in region.values():
                 value["passed"]=None if value["mae"] is None or max_region_mae is None else value["mae"]<=max_region_mae

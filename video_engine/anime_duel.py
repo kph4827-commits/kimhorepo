@@ -38,6 +38,11 @@ def duel_frame(t,width=640,height=360, *, ik=False, contact_vfx=False,style="cla
             im=impact(im,w/2,h*.63,(phase-.55)/.35,80*s)
         return spotlight(im,(w/2,h*.63),100*s,strength=strength*.5)
     frame=supersampled(draw,width,height,2)
+    zoom,px,py=duel_camera_parameters(t,width,height,ik=ik,contact_vfx=contact_vfx,style=style)
+    return camera_view(frame,width,height,zoom,px,py)
+
+def duel_camera_parameters(t,width,height,*,ik=False,contact_vfx=False,style="classic"):
+    """Shared camera parameters for drawing and contact-region inspection."""
     phase=t%2
     if contact_vfx:
         pulse,dx,dy=contact_camera_motion(phase,duel_contacts(width*2,height*2,ik,style=style),
@@ -45,4 +50,12 @@ def duel_frame(t,width=640,height=360, *, ik=False, contact_vfx=False,style="cla
     else:
         pulse=impact_envelope(phase,.65)
         dx,dy=shake_offset(max(0,phase-.65),amplitude=5,decay=12) if .65<=phase<=.9 else (0,0)
-    return camera_view(frame,width,height,1+.08*pulse,.5+dx/width,.5+dy/height)
+    return 1+.08*pulse,.5+dx/width,.5+dy/height
+
+
+def duel_contact_screen_point(t,event,width=640,height=360,*,style="classic",ik=True):
+    """Project a 2x supersampled world contact through the same camera crop."""
+    zoom,px,py=duel_camera_parameters(t,width,height,ik=ik,contact_vfx=True,style=style)
+    cw,ch=width/zoom,height/zoom
+    left=(width-cw)*max(0,min(1,px));top=(height-ch)*max(0,min(1,py))
+    return (event.x/2-left)*width/cw,(event.y/2-top)*height/ch
