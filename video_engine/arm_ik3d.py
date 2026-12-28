@@ -286,14 +286,22 @@ def motion_speed_report(contract,*,max_speed=None,max_idle_pairs=None):
     if max_speed is not None and (type(max_speed) not in (int,float) or not isfinite(max_speed) or max_speed<0):raise ValueError("Invalid speed limit")
     if max_idle_pairs is not None and (type(max_idle_pairs) is not int or max_idle_pairs<0):raise ValueError("Invalid idle limit")
     if not isinstance(contract,dict) or contract.get("schema_version")!=1 or type(contract.get("fps")) is not int or not 24<=contract["fps"]<=60:raise ValueError("Invalid motion contract")
-    primary=contract.get("poses");secondary=contract.get("secondary_poses");fps=contract["fps"]
+    packed=contract.get("format")=="packed_pose_v1"
+    if packed and ("poses" in contract or "secondary_poses" in contract):raise ValueError("Mixed motion formats")
+    primary=contract.get("pose_rows" if packed else "poses");secondary=contract.get("secondary_rows" if packed else "secondary_poses");fps=contract["fps"]
     if not isinstance(primary,list) or not 2<=len(primary)<=100000:raise ValueError("Invalid poses")
     if secondary is not None and (not isinstance(secondary,list) or len(secondary)!=len(primary)):raise ValueError("Unsynchronized arms")
     def summarize(poses):
         previous=None;peak=total=0.;over=idle=longest_idle=0
         for pose in poses:
-            if not isinstance(pose,dict) or not isinstance(pose.get("hand"),(list,tuple)):raise ValueError("Invalid hand pose")
-            hand=tuple(pose["hand"]);_validate_xyz(hand)
+            if packed:
+                if not isinstance(pose,list) or len(pose)!=10 or type(pose[9]) is not bool:raise ValueError("Invalid pose row")
+                _validate_xyz(pose[:3]);_validate_xyz(pose[3:6])
+                hand=tuple(pose[6:9])
+            else:
+                if not isinstance(pose,dict) or not isinstance(pose.get("hand"),(list,tuple)):raise ValueError("Invalid hand pose")
+                hand=tuple(pose["hand"])
+            _validate_xyz(hand)
             if previous is not None:
                 if previous==hand:
                     idle+=1;longest_idle=max(longest_idle,idle)
