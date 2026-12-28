@@ -50,7 +50,7 @@ def _validate_scene_job(job,motion):
     if other is not None and (not isinstance(other,list) or len(other)!=len(motion["poses"])):raise ValueError("Invalid secondary motion")
     return start,end,frames,fps
 
-def _prepare_scene_job(job,motion,*,resolution=(96,96),samples=2,lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001):
+def _prepare_scene_job(job,motion,*,resolution=(96,96),samples=2,lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None):
     if isinstance(motion,dict) and motion.get("format")=="packed_pose_v1":
         from .arm_ik3d import unpack_motion_contract
         motion=unpack_motion_contract(motion)
@@ -64,6 +64,9 @@ def _prepare_scene_job(job,motion,*,resolution=(96,96),samples=2,lighting="neutr
               "camera":job.get("camera","wide"),"lighting":lighting,"persistent_data":persistent_data,"png_compression":png_compression,"reuse_static_frames":reuse_static_frames}
     if reuse_repeated_frames:settings["reuse_repeated_frames"]=True
     if min_motion_change!=.001:settings["min_motion_change"]=min_motion_change
+    if max_rendered_frames is not None:
+        if type(max_rendered_frames) is not int or not 1<=max_rendered_frames<=frames:raise ValueError("Invalid rendered frame limit")
+        settings["max_rendered_frames"]=max_rendered_frames
     # Nonvisual dialogue/transition metadata is deliberately not rendered here.
     return settings
 
@@ -77,7 +80,7 @@ def materialize_scene_job(cache_root,version,job,motion,*,renderer=None,cache_on
     prepared=_prepare_scene_job(job,motion,**settings)
     return _materialize_prepared(cache_root,version,prepared,renderer,cache_only=cache_only)
 
-def materialize_scene_jobs(cache_root,version,jobs,motion,*,max_jobs=32,max_total_frames=None,cache_only=False,**settings):
+def iter_materialize_scene_jobs(cache_root,version,jobs,motion,*,max_jobs=32,max_total_frames=None,cache_only=False,**settings):
     """Bounded sequential batch; each clip can be resumed independently."""
     from itertools import islice
     if type(max_jobs) is not int or not 1<=max_jobs<=32:raise ValueError("Invalid render job limit")
@@ -97,4 +100,9 @@ def materialize_scene_jobs(cache_root,version,jobs,motion,*,max_jobs=32,max_tota
         _,_,frames,_=_validate_scene_job(job,motion)
         total+=frames
         if max_total_frames is not None and total>max_total_frames:raise ValueError("Total frame budget exceeded")
-    return [_materialize_prepared(cache_root,version,_prepare_scene_job(job,motion,**settings),renderer,cache_only=cache_only) for job in jobs]
+    for job in jobs:
+        yield _materialize_prepared(cache_root,version,_prepare_scene_job(job,motion,**settings),renderer,cache_only=cache_only)
+
+def materialize_scene_jobs(cache_root,version,jobs,motion,*,max_jobs=32,max_total_frames=None,cache_only=False,**settings):
+    """Compatibility list wrapper; iterator API permits incremental consumption."""
+    return list(iter_materialize_scene_jobs(cache_root,version,jobs,motion,max_jobs=max_jobs,max_total_frames=max_total_frames,cache_only=cache_only,**settings))
