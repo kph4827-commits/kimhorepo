@@ -101,11 +101,19 @@ def scene_render_jobs(contract,*,max_frames_per_job=24,min_frames_per_job=1):
     if cursor!=contract["frame_count"]:raise ValueError("Incomplete timeline")
     return jobs
 
+_SCALAR_TYPES=(str,int,float,bool,type(None))
+def _copy_job_fields(row,excluded):
+    """Reuse immutable JSON scalars, isolate every mutable field."""
+    from copy import deepcopy
+    return {k:v if type(v) in _SCALAR_TYPES else deepcopy(v) for k,v in row.items() if k not in excluded}
+
 def pack_scene_render_plan(jobs,*,indexed=False):
     """Factor common scene metadata and FPS out of job list for transport."""
     from copy import deepcopy
     if not isinstance(jobs,list) or not jobs or len(jobs)>100000:raise ValueError("Invalid jobs")
     fps=jobs[0]["fps"];scenes={};rows=[];indices={}
+    excluded={"fps","camera","character_ids"}
+    if indexed:excluded.add("scene_id")
     for job in jobs:
         if job["fps"]!=fps:raise ValueError("Mixed frame rates")
         sid=job["scene_id"];shared={k:job[k] for k in ("camera","character_ids")}
@@ -113,7 +121,7 @@ def pack_scene_render_plan(jobs,*,indexed=False):
         if sid not in scenes:
             if indexed:indices[sid]=len(scenes)
             scenes[sid]=deepcopy(shared)
-        row={k:deepcopy(v) for k,v in job.items() if k not in ("fps","camera","character_ids") and not (indexed and k=="scene_id")}
+        row=_copy_job_fields(job,excluded)
         if indexed:row["scene_index"]=indices[sid]
         rows.append(row)
     if indexed:
@@ -148,7 +156,7 @@ def unpack_scene_render_plan(plan):
             if type(i) is not int or not 0<=i<len(scenes) or "scene_id" in row:raise ValueError("Invalid scene index")
             if i not in indexed_metadata:indexed_metadata[i]=_indexed_scene_metadata(scenes[i])
             sid,shared,fast=indexed_metadata[i]
-            expanded={k:deepcopy(v) for k,v in row.items() if k!="scene_index"}
+            expanded=_copy_job_fields(row,("scene_index",))
             expanded["scene_id"]=sid
             if fast is not None:
                 expanded.update(camera=fast[0],character_ids=list(fast[1]),fps=plan["fps"])
