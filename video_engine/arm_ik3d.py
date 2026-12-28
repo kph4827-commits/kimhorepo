@@ -25,9 +25,15 @@ def solve_arm_3d(shoulder,target,pole_direction,upper=1.,lower=1.):
     least-aligned world axis; exact coincident targets use an arbitrary +X axis.
     """
     s,t,p=_vec(shoulder),_vec(target),_vec(pole_direction)
+    _validate_lengths(upper,lower)
+    return _solve_validated(s,t,p,upper,lower)
+
+def _validate_lengths(upper,lower):
     if any(type(x) not in (int,float) or not isfinite(x) or not 1e-6<=x<=1e6 for x in (upper,lower)):
         raise ValueError("Invalid segment lengths")
-    delta=_sub(t,s);distance=hypot(*delta);u=_unit(delta) or (1.,0.,0.)
+
+def _solve_validated(s,t,p,upper,lower):
+    delta=_sub(t,s);distance=hypot(*delta);u=_scale(delta,1/distance) if distance>1e-12 else (1.,0.,0.)
     minimum=abs(upper-lower);maximum=upper+lower
     d=min(max(distance,minimum),maximum)
     normal=_unit(_sub(p,_scale(u,_dot(p,u))))
@@ -55,12 +61,14 @@ def sample_arm_motion(shoulder,keyframes,pole_direction,*,steps_per_segment=12,u
     keys=tuple(_vec(v) for v in islice(keyframes,129))
     if not 2<=len(keys)<=128:raise ValueError("Expected 2 to 128 target keyframes")
     shoulder,pole_direction=_vec(shoulder),_vec(pole_direction)
-    poses=[solve_arm_3d(shoulder,keys[0],pole_direction,upper,lower)]
+    _validate_lengths(upper,lower)
+    poses=[_solve_validated(shoulder,keys[0],pole_direction,upper,lower)]
     for a,b in zip(keys,keys[1:]):
+        delta=_sub(b,a)
         for i in range(1,steps_per_segment+1):
             t=i/steps_per_segment;u=t*t*(3-2*t)
-            target=_add(a,_scale(_sub(b,a),u))
-            poses.append(solve_arm_3d(shoulder,target,pole_direction,upper,lower))
+            target=_add(a,_scale(delta,u))
+            poses.append(_solve_validated(shoulder,target,pole_direction,upper,lower))
     return tuple(poses)
 
 def arm_motion_contract(shoulder,keyframes,pole_direction,*,fps=24,steps_per_segment=12,upper=1.,lower=1.):
@@ -82,12 +90,15 @@ def timed_arm_motion_contract(shoulder,keyframes,pole_direction,*,fps=24,upper=1
             raise ValueError("Keyframe indices must strictly increase")
         parsed.append((index,_vec(target)))
     if parsed[0][0]!=0:raise ValueError("First keyframe must start at zero")
+    shoulder,pole_direction=_vec(shoulder),_vec(pole_direction)
+    _validate_lengths(upper,lower)
     poses=[]
     for (a,va),(b,vb) in zip(parsed,parsed[1:]):
+        delta=_sub(vb,va)
         for frame in range(a,b):
             t=(frame-a)/(b-a);u=t*t*(3-2*t)
-            poses.append(solve_arm_3d(shoulder,_add(va,_scale(_sub(vb,va),u)),pole_direction,upper,lower))
-    poses.append(solve_arm_3d(shoulder,parsed[-1][1],pole_direction,upper,lower))
+            poses.append(_solve_validated(shoulder,_add(va,_scale(delta,u)),pole_direction,upper,lower))
+    poses.append(_solve_validated(shoulder,parsed[-1][1],pole_direction,upper,lower))
     return {"schema_version":1,"fps":fps,"poses":[{"shoulder":list(p.shoulder),
         "elbow":list(p.elbow),"hand":list(p.hand),"clamped":p.clamped} for p in poses]}
 
