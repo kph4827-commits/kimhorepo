@@ -62,11 +62,17 @@ def _solve_validated(s,t,p,upper,lower):
     return ArmPose3D(s,elbow,hand,clamped)
 
 def _solve_targets(shoulder,targets,pole,upper,lower):
-    """Reuse the immutable solved pose for consecutive identical targets."""
-    previous=None
+    """Reuse solved poses with a bounded cache for recurring targets."""
+    from collections import OrderedDict
+    previous=None;cache=OrderedDict()
     for target in targets:
         if target!=previous:
-            pose=_solve_validated(shoulder,target,pole,upper,lower)
+            if target in cache:
+                pose=cache[target];cache.move_to_end(target)
+            else:
+                pose=_solve_validated(shoulder,target,pole,upper,lower)
+                cache[target]=pose
+                if len(cache)>16:cache.popitem(last=False)
             previous=target
         yield pose
 
@@ -82,12 +88,13 @@ def _eased_segment(a,b,steps,start,stop,easing="smooth"):
         yield _add(a,_scale(delta,u))
 
 
-def _sample_arm_poses(shoulder,keyframes,pole_direction,*,steps_per_segment=12,upper=1.,lower=1.):
+def _sample_arm_poses(shoulder,keyframes,pole_direction,*,steps_per_segment=12,upper=1.,lower=1.,easing="smooth"):
     """Interpolate hand targets with eased segment transitions, solving IK per sample.
 
     Keyframes are uniformly spaced; downstream consumers assign a frame rate.
     Includes both boundary poses, with shared segment boundaries emitted once.
     """
+    if easing not in ("smooth","linear"):raise ValueError("Invalid motion easing")
     if type(steps_per_segment) is not int or not 1<=steps_per_segment<=240:
         raise ValueError("Invalid motion sampling interval")
     from itertools import islice
@@ -98,21 +105,21 @@ def _sample_arm_poses(shoulder,keyframes,pole_direction,*,steps_per_segment=12,u
     def targets():
         yield keys[0]
         for a,b in zip(keys,keys[1:]):
-            yield from _eased_segment(a,b,steps_per_segment,1,steps_per_segment+1)
+            yield from _eased_segment(a,b,steps_per_segment,1,steps_per_segment+1,easing)
     yield from _solve_targets(shoulder,targets(),pole_direction,upper,lower)
 
-def sample_arm_motion(shoulder,keyframes,pole_direction,*,steps_per_segment=12,upper=1.,lower=1.):
+def sample_arm_motion(shoulder,keyframes,pole_direction,*,steps_per_segment=12,upper=1.,lower=1.,easing="smooth"):
     """Return immutable uniformly sampled poses; reuse consecutive equal targets."""
-    return tuple(_sample_arm_poses(shoulder,keyframes,pole_direction,steps_per_segment=steps_per_segment,upper=upper,lower=lower))
+    return tuple(_sample_arm_poses(shoulder,keyframes,pole_direction,steps_per_segment=steps_per_segment,upper=upper,lower=lower,easing=easing))
 
 def _pose_contract(fps,poses):
     return {"schema_version":1,"fps":fps,"poses":[{"shoulder":list(p.shoulder),
         "elbow":list(p.elbow),"hand":list(p.hand),"clamped":p.clamped} for p in poses]}
 
-def arm_motion_contract(shoulder,keyframes,pole_direction,*,fps=24,steps_per_segment=12,upper=1.,lower=1.):
+def arm_motion_contract(shoulder,keyframes,pole_direction,*,fps=24,steps_per_segment=12,upper=1.,lower=1.,easing="smooth"):
     """JSON-ready v1 poses in world coordinates, for a separate renderer."""
     if type(fps) is not int or not 24<=fps<=60:raise ValueError("Invalid motion FPS")
-    poses=_sample_arm_poses(shoulder,keyframes,pole_direction,steps_per_segment=steps_per_segment,upper=upper,lower=lower)
+    poses=_sample_arm_poses(shoulder,keyframes,pole_direction,steps_per_segment=steps_per_segment,upper=upper,lower=lower,easing=easing)
     return _pose_contract(fps,poses)
 
 def timed_arm_motion_contract(shoulder,keyframes,pole_direction,*,fps=24,upper=1.,lower=1.,easing="smooth"):
