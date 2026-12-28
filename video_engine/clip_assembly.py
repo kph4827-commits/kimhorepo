@@ -5,9 +5,15 @@ import json,os,subprocess,tempfile
 from .stage_artifact import verify_stage_artifact,fingerprint_stage_artifact
 
 def _check_copy_cadence(payload,fps,frames):
-    pts=[Fraction(row["best_effort_timestamp_time"]) for row in payload["frames"]]
-    if len(pts)!=frames or any(b<=a for a,b in zip(pts,pts[1:])) or any(abs(t-pts[0]-Fraction(i,fps))>Fraction(1,1000) for i,t in enumerate(pts)):
-        raise ValueError("Stream-copy cadence mismatch")
+    rows=payload["frames"]
+    if len(rows)!=frames:raise ValueError("Stream-copy cadence mismatch")
+    origin=previous=None;limit=Fraction(1,1000)
+    for i,row in enumerate(rows):
+        t=Fraction(row["best_effort_timestamp_time"])
+        if origin is None:origin=t
+        if (previous is not None and t<=previous) or abs(t-origin-Fraction(i,fps))>limit:
+            raise ValueError("Stream-copy cadence mismatch")
+        previous=t
 
 def _probe(path,timeout,*,cadence=None):
     entries="stream=codec_name,width,height,pix_fmt,avg_frame_rate,nb_read_frames"
