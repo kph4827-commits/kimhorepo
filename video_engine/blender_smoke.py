@@ -118,7 +118,7 @@ for index in range(FRAMES):
 """.replace("FPS",str(fps)).replace("FRAMES",str(frames))
     if motion is not None:
         tail=r"""
-import json,shutil
+import json,shutil,os
 contract=json.load(open(output+"/poses.json",encoding="utf8"))
 poses=contract["poses"]
 secondary=contract.get("secondary_poses")
@@ -138,7 +138,9 @@ def segment(obj,a,b):
 renders=0
 for index,pose in enumerate(poses):
     if REUSE and index and pose==poses[index-1] and (secondary is None or secondary[index]==secondary[index-1]):
-        shutil.copyfile(output+("/frame_%03d.png"%(index-1)),output+("/frame_%03d.png"%index))
+        source=output+("/frame_%03d.png"%(index-1));dest=output+("/frame_%03d.png"%index)
+        try:os.link(source,dest)
+        except OSError:shutil.copyfile(source,dest)
         continue
     scene.frame_set(index+1)
     segment(arm,pose["shoulder"],pose["elbow"])
@@ -179,7 +181,7 @@ if lighting=="dramatic":
                        capture_output=True,timeout=timeout,check=True)
         renders=json.loads((root/"render_stats.json").read_text())["renders"] if motion is not None else frames
         if type(renders) is not int or not 1<=renders<=frames:raise ValueError("Invalid render count")
-        previous=None;changes=[];sizes=[]
+        previous=None;changes=[];sizes=[];unique={}
         for index in range(frames):
             path=root/("frame_%03d.png"%index)
             with Image.open(path) as image:
@@ -187,10 +189,12 @@ if lighting=="dramatic":
             if rgb.size!=(width,height) or max(ImageStat.Stat(rgb).stddev)<5:raise ValueError("Invalid motion frame")
             if previous is not None:
                 changes.append(sum(ImageStat.Stat(ImageChops.difference(rgb,previous)).mean)/(3*255))
-            sizes.append(path.stat().st_size);previous=rgb
+            st=path.stat();sizes.append(st.st_size)
+            unique[(st.st_dev,st.st_ino) if st.st_ino else path]=st.st_size
+            previous=rgb
         if not changes or ((max(changes) if motion is not None else min(changes))<=.001 and not (reuse_static_frames and renders==1)):raise ValueError("Motion frames did not change")
         report={"status":"pass","device":"CPU","frames":frames,"fps":fps,"resolution":[width,height],"samples":samples,"camera":camera,"lighting":lighting,"persistent_data":persistent_data,"png_compression":png_compression,"rendered_frames":renders,"reused_frames":frames-renders,"arms":2 if motion is not None and motion.get("secondary_poses") is not None else 1,
-                "minimum_frame_change":min(changes),"mean_frame_change":sum(changes)/len(changes),"total_bytes":sum(sizes)}
+                "minimum_frame_change":min(changes),"mean_frame_change":sum(changes)/len(changes),"total_bytes":sum(sizes),"unique_png_bytes":sum(unique.values()),"unique_png_files":len(unique)}
         if encode:
             output=root/"motion.mp4"
             subprocess.run(["ffmpeg","-nostdin","-v","error","-threads","2","-framerate",str(fps),
