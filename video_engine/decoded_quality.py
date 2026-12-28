@@ -191,3 +191,23 @@ def validate_render_delivery(path,*,width,height,frames,fps,max_dark_fraction=0.
     if r["luminance"]["dark_fraction"]>max_dark_fraction:reasons.append("dark_frames")
     if r["luminance"]["alternating_brightness_candidates"]>max_flicker_candidates:reasons.append("flicker_candidates")
     return {"passed":not reasons,"reasons":reasons,"inspection":r}
+
+def inspect_clip_seams(path,boundaries,*,max_change=.08,max_pixels=3840*2160):
+    """Measure normalized decoded RGB changes at specified frame boundaries."""
+    from math import isfinite
+    from itertools import islice
+    points=list(islice(boundaries,1001))
+    if len(points)>1000 or any(type(p) is not int or p<1 for p in points) or points!=sorted(set(points)):
+        raise ValueError("Invalid ordered clip boundaries")
+    if not isfinite(max_change) or not 0<=max_change<=1:raise ValueError("Invalid seam limit")
+    path,w,h,_=_metadata(path,max_pixels)
+    wanted=set(points);measurements=[];previous=None;count=0
+    with closing(_decode_rgb(path,w,h)) as decoded:
+        for i,image in enumerate(decoded):
+            current=np.asarray(image,dtype=np.int16)
+            if i in wanted:
+                change=float(np.abs(current-previous).mean()/255)
+                measurements.append({"frame":i,"change":change,"passed":change<=max_change})
+            previous=current;count=i+1
+    if len(measurements)!=len(points):raise ValueError("Boundary outside decoded video")
+    return {"frames":count,"passed":all(m["passed"] for m in measurements),"seams":measurements}
