@@ -49,6 +49,15 @@ def _solve_validated(s,t,p,upper,lower):
         elbow=_add(_add(s,_scale(u,along)),_scale(normal,height))
     return ArmPose3D(s,elbow,hand,distance<minimum or distance>maximum)
 
+def _solve_targets(shoulder,targets,pole,upper,lower):
+    """Reuse the immutable solved pose for consecutive identical targets."""
+    previous=None
+    for target in targets:
+        if target!=previous:
+            pose=_solve_validated(shoulder,target,pole,upper,lower)
+            previous=target
+        yield pose
+
 def _sample_arm_poses(shoulder,keyframes,pole_direction,*,steps_per_segment=12,upper=1.,lower=1.):
     """Interpolate hand targets with eased segment transitions, solving IK per sample.
 
@@ -62,18 +71,14 @@ def _sample_arm_poses(shoulder,keyframes,pole_direction,*,steps_per_segment=12,u
     if not 2<=len(keys)<=128:raise ValueError("Expected 2 to 128 target keyframes")
     shoulder,pole_direction=_vec(shoulder),_vec(pole_direction)
     _validate_lengths(upper,lower)
-    previous=keys[0]
-    pose=_solve_validated(shoulder,previous,pole_direction,upper,lower)
-    yield pose
-    for a,b in zip(keys,keys[1:]):
-        delta=_sub(b,a)
-        for i in range(1,steps_per_segment+1):
-            t=i/steps_per_segment;u=t*t*(3-2*t)
-            target=_add(a,_scale(delta,u))
-            if target!=previous:
-                pose=_solve_validated(shoulder,target,pole_direction,upper,lower)
-                previous=target
-            yield pose
+    def targets():
+        yield keys[0]
+        for a,b in zip(keys,keys[1:]):
+            delta=_sub(b,a)
+            for i in range(1,steps_per_segment+1):
+                t=i/steps_per_segment;u=t*t*(3-2*t)
+                yield _add(a,_scale(delta,u))
+    yield from _solve_targets(shoulder,targets(),pole_direction,upper,lower)
 
 def sample_arm_motion(shoulder,keyframes,pole_direction,*,steps_per_segment=12,upper=1.,lower=1.):
     """Return immutable uniformly sampled poses; reuse consecutive equal targets."""
@@ -103,14 +108,14 @@ def timed_arm_motion_contract(shoulder,keyframes,pole_direction,*,fps=24,upper=1
     if parsed[0][0]!=0:raise ValueError("First keyframe must start at zero")
     shoulder,pole_direction=_vec(shoulder),_vec(pole_direction)
     _validate_lengths(upper,lower)
-    def poses():
+    def targets():
         for (a,va),(b,vb) in zip(parsed,parsed[1:]):
             delta=_sub(vb,va)
             for frame in range(a,b):
                 t=(frame-a)/(b-a);u=t*t*(3-2*t)
-                yield _solve_validated(shoulder,_add(va,_scale(delta,u)),pole_direction,upper,lower)
-        yield _solve_validated(shoulder,parsed[-1][1],pole_direction,upper,lower)
-    return _pose_contract(fps,poses())
+                yield _add(va,_scale(delta,u))
+        yield parsed[-1][1]
+    return _pose_contract(fps,_solve_targets(shoulder,targets(),pole_direction,upper,lower))
 
 def moving_shoulder_contract(keyframes,pole_direction,*,fps=24,upper=1.,lower=1.):
     """Keyframes (frame, world shoulder, shoulder-relative hand target)."""
