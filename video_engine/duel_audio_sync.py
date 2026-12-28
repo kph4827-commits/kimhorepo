@@ -2,7 +2,7 @@
 import json,subprocess,math
 import numpy as np
 
-def assess_impact_onsets(samples,rate,audio_start,contacts,*,max_audio_offset_ms=25.,max_av_offset_ms=45.,search_ms=80.,threshold=.025,min_energy_ratio=None):
+def assess_impact_onsets(samples,rate,audio_start,contacts,*,max_audio_offset_ms=25.,max_av_offset_ms=45.,search_ms=80.,threshold=.025,min_energy_ratio=None,effect_tail_seconds=.24):
     """Detect first sustained RMS crossing in a short window, not acoustic semantics.
 
     Inputs are a zero-based decoded PCM mono stream plus its presentation
@@ -12,6 +12,7 @@ def assess_impact_onsets(samples,rate,audio_start,contacts,*,max_audio_offset_ms
         if type(x) not in (int,float) or not math.isfinite(x) or x<=0:raise ValueError("Invalid audio timing policy")
     if not 8000<=rate<=48000 or search_ms>120 or threshold>=1:raise ValueError("Invalid audio analysis settings")
     if min_energy_ratio is not None and (type(min_energy_ratio) not in (int,float) or not math.isfinite(min_energy_ratio) or min_energy_ratio<1):raise ValueError("Invalid energy ratio")
+    if type(effect_tail_seconds) not in (int,float) or not math.isfinite(effect_tail_seconds) or not .01<=effect_tail_seconds<=1:raise ValueError("Invalid effect tail")
     samples=np.asarray(samples,dtype=np.float64)
     if samples.ndim!=1 or len(samples)>rate*3 or not np.all(np.isfinite(samples)):raise ValueError("Invalid preview PCM")
     contacts=tuple(contacts)
@@ -25,7 +26,7 @@ def assess_impact_onsets(samples,rate,audio_start,contacts,*,max_audio_offset_ms
         row={"contact_index":c["contact_index"],"event_phase_seconds":t,"video_pts_seconds":v,"audio_onset_seconds":None,"audio_offset_ms":None,"av_offset_ms":None}
         if not origin_ok or type(v) not in (int,float) or not math.isfinite(v) or not len(samples):
             row.update(status="inconclusive",reason="missing_audio_or_video_metadata")
-        elif i and t-contacts[i-1]["event_phase_seconds"]<.24+window:
+        elif i and t-contacts[i-1]["event_phase_seconds"]<effect_tail_seconds+window:
             row.update(status="inconclusive",reason="overlapping_effect_window")
         else:
             lo=round((t-window-audio_start)*rate);hi=round((t+window-audio_start)*rate)
@@ -57,7 +58,7 @@ def assess_impact_onsets(samples,rate,audio_start,contacts,*,max_audio_offset_ms
         rows.append(row)
     status="fail" if any(x["status"]=="fail" for x in rows) else "pass" if rows and all(x["status"]=="pass" for x in rows) else "inconclusive"
     return {"status":status,"contacts":rows,"sample_rate":rate,"audio_stream_start_seconds":audio_start if origin_ok else None,
-            "max_audio_offset_ms":max_audio_offset_ms,"max_av_offset_ms":max_av_offset_ms,"search_ms":search_ms,"rms_threshold":threshold,"min_energy_ratio":min_energy_ratio,
+            "max_audio_offset_ms":max_audio_offset_ms,"max_av_offset_ms":max_av_offset_ms,"search_ms":search_ms,"rms_threshold":threshold,"min_energy_ratio":min_energy_ratio,"effect_tail_seconds":effect_tail_seconds,
             "notes":"Isolated impact-only audio; RMS crossing is approximate, not semantic or perceptual sync."}
 
 def inspect_duel_audio_sync(movie,contacts,**policy):
