@@ -141,3 +141,12 @@ class FrameTimeline:
         for shot,first,last,local in self.iter_batches(start,end,max_frames=max_frames,min_frames=min_frames,max_batches=max_jobs,shot_names=shot_names):
             yield {"shot_name":shot.name,"camera":shot.camera,"fps":self.fps,"start_frame":first,
                    "end_frame_exclusive":last,"frames":last-first,"scene_start_frame":local}
+
+    def summarize_render_jobs(self,start,end,**settings):
+        """Count selected render jobs and frames by camera without retaining job dictionaries."""
+        count=frames=0;cameras={}
+        for job in self.iter_render_jobs(start,end,**settings):
+            count+=1;frames+=job["frames"]
+            camera=job["camera"]
+            cameras[camera]=cameras.get(camera,0)+job["frames"]
+        return {"jobs":count,"frames":frames,"camera_frames":cameras,"fps":self.fps}
