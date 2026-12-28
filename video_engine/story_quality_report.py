@@ -52,7 +52,7 @@ def write_story_quality_report(movie,result,destination,*,timing_options=None,pa
         if tmp is not None:tmp.unlink(missing_ok=True)
     return json.loads(data)
 
-def compare_story_quality_reports(baseline,current,*,max_timing_drift_ms=None,max_level_drift_db=None,max_packet_drift_ms=None):
+def compare_story_quality_reports(baseline,current,*,max_timing_drift_ms=None,max_level_drift_db=None,max_packet_drift_ms=None,cue_level_drift_db=None):
     """Compare repeated inspections of identical movie, cue manifest and policy.
 
     This is repeatability/regression evidence, not new-media comparison.
@@ -61,6 +61,8 @@ def compare_story_quality_reports(baseline,current,*,max_timing_drift_ms=None,ma
     import re,math
     drift_policy={"timing":max_timing_drift_ms,"cue":max_level_drift_db,"packets":max_packet_drift_ms}
     if any(v is not None and (type(v) not in (int,float) or not math.isfinite(v) or v<0) for v in drift_policy.values()):raise ValueError("Invalid drift thresholds")
+    overrides={} if cue_level_drift_db is None else cue_level_drift_db
+    if not isinstance(overrides,dict) or len(overrides)>1000 or any(type(k) is not int or k<0 or type(v) not in (int,float) or not math.isfinite(v) or v<0 for k,v in overrides.items()):raise ValueError("Invalid cue overrides")
     identity=("source_sha256","source_bytes","frames","playback_duration_seconds","voice_manifest","policy")
     def validate(report):
         if report.get("schema_version")!=1 or report.get("report_type")!="story_quality" or not re.fullmatch("[0-9a-f]{64}",report.get("source_sha256","")):raise ValueError("Invalid story report identity")
@@ -91,6 +93,10 @@ def compare_story_quality_reports(baseline,current,*,max_timing_drift_ms=None,ma
     try:
         a,b=validate(baseline),validate(current)
         if any(baseline[k]!=current[k] for k in identity):raise ValueError("Story source, voice or policy mismatch")
+        cue_indices=[c["index"] for c in current["voice_manifest"]["cues"]]
+        if any(type(i) is not int or i<0 for i in cue_indices) or len(set(cue_indices))!=len(cue_indices):raise ValueError("Invalid cue indices")
+        if not set(overrides)<=set(cue_indices):raise ValueError("Unknown cue override")
+        if overrides and max_level_drift_db is None and set(overrides)!=set(cue_indices):raise ValueError("Cue override coverage incomplete without default")
         changes=[]
         def compare_scope(scope,x,y,fields):
             deltas={}
@@ -109,15 +115,22 @@ def compare_story_quality_reports(baseline,current,*,max_timing_drift_ms=None,ma
         drift=[];unknown=False;failed=False
         for row in changes:
             kind=row["scope"].split(":",1)[0];limit=drift_policy[kind]
+            if kind=="cue":limit=overrides.get(int(row["scope"].split(":",1)[1]),limit)
             if limit is None:continue
             for key,delta in row["deltas"].items():
                 status="inconclusive" if delta is None else "fail" if abs(delta)>limit+1e-9 else "pass"
                 drift.append({"scope":row["scope"],"metric":key,"absolute_delta":None if delta is None else abs(delta),"maximum":limit,"status":status})
                 failed|=status=="fail";unknown|=status=="inconclusive"
-        if max_level_drift_db is not None and (a["levels"] is None or b["levels"] is None):
+        if (max_level_drift_db is not None or overrides) and (a["levels"] is None or b["levels"] is None):
             drift.append({"scope":"levels","metric":"cue_coverage","absolute_delta":None,"maximum":max_level_drift_db,"status":"inconclusive"});unknown=True
-        drift_status="fail" if failed else "inconclusive" if unknown else "pass" if any(v is not None for v in drift_policy.values()) else "not_requested"
+        drift_status="fail" if failed else "inconclusive" if unknown else "pass" if (overrides or any(v is not None for v in drift_policy.values())) else "not_requested"
         status="fail" if b["status"]=="fail" or failed else "inconclusive" if b["status"]=="inconclusive" or unknown else "pass"
+        # Compare dimensionless ratio rather than directly ranking ms against dB.
+        def priority(r):
+            if r["status"]=="inconclusive":return (2,0,r["scope"],r["metric"])
+            ratio=r["absolute_delta"]/r["maximum"] if r["maximum"] else float("inf")
+            return (0,-ratio,r["scope"],r["metric"])
+        actionable=sorted((r for r in drift if r["status"]!="pass"),key=priority)
         return {"passed":status=="pass","baseline_status":a["status"],"current_report_status":b["status"],"status":status,
-                "global_regression":a["passed"] and status!="pass","comparisons":changes,"drift_policy":drift_policy,"drift_status":drift_status,"drift_metrics":drift}
+                "global_regression":a["passed"] and status!="pass","comparisons":changes,"drift_policy":drift_policy,"drift_status":drift_status,"drift_metrics":drift,"cue_level_drift_db":overrides,"actionable_drift":actionable}
     except (KeyError,TypeError,AttributeError) as exc:raise ValueError("Invalid story quality report") from exc

@@ -33,9 +33,15 @@ def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
     for name in ("baseline","current","destination"):p.add_argument(name,type=Path)
     for key in ("timing-drift-ms","level-drift-db","packet-drift-ms"):p.add_argument("--max-"+key,type=float)
+    p.add_argument("--cue-level-drift-db",action="append",default=[],metavar="INDEX=DB")
     a=p.parse_args(argv)
     try:
-        r=write_story_quality_comparison(a.baseline,a.current,a.destination,max_timing_drift_ms=a.max_timing_drift_ms,max_level_drift_db=a.max_level_drift_db,max_packet_drift_ms=a.max_packet_drift_ms)["result"]
+        overrides={}
+        for item in a.cue_level_drift_db:
+            index,sep,value=item.partition("=")
+            if not sep or int(index) in overrides:raise ValueError("Expected unique INDEX=DB")
+            overrides[int(index)]=float(value)
+        r=write_story_quality_comparison(a.baseline,a.current,a.destination,max_timing_drift_ms=a.max_timing_drift_ms,max_level_drift_db=a.max_level_drift_db,max_packet_drift_ms=a.max_packet_drift_ms,cue_level_drift_db=overrides)["result"]
         print(json.dumps({"status":r["status"],"global_regression":r["global_regression"],"comparisons":len(r["comparisons"])}))
         return {"pass":0,"inconclusive":3,"fail":4}[r["status"]]
     except (OSError,ValueError,TypeError,KeyError,AttributeError,OverflowError) as exc:

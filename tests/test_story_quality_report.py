@@ -37,6 +37,14 @@ class StoryQualityReportTests(unittest.TestCase):
             aa.write_text(json.dumps(a));bb.write_text(json.dumps(again))
             self.assertEqual(main([str(aa),str(bb),str(comp)]),0)
             self.assertEqual(main([str(aa),str(bb),str(comp),"--max-timing-drift-ms","0.1","--max-level-drift-db","0.1","--max-packet-drift-ms","0.1"]),0)
+            cue_id=again["voice_manifest"]["cues"][0]["index"]
+            cue_shift=copy.deepcopy(again);cue_shift["result"]["levels"]["cues"][0]["rms_dbfs"]+=2.
+            bb.write_text(json.dumps(cue_shift))
+            self.assertEqual(main([str(aa),str(bb),str(comp),"--cue-level-drift-db",f"{cue_id}=1"]),4)
+            action=json.loads(comp.read_text())["result"]["actionable_drift"]
+            self.assertEqual(action[0]["scope"],f"cue:{cue_id}");self.assertEqual(action[0]["metric"],"rms_dbfs")
+            self.assertEqual(main([str(aa),str(bb),str(comp),"--cue-level-drift-db",f"{cue_id}=3"]),0)
+            self.assertEqual(main([str(aa),str(bb),str(comp),"--cue-level-drift-db","999=1"]),2)
             shifted=copy.deepcopy(again);shifted["result"]["timing"]["start_offset_ms"]+=2.
             bb.write_text(json.dumps(shifted))
             self.assertEqual(main([str(aa),str(bb),str(comp),"--max-timing-drift-ms","1"]),4)
