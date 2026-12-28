@@ -34,7 +34,7 @@ def materialize_render_job(cache_root,version,inputs,renderer):
             raise
     return {"path":dest/"clip.mp4","manifest":manifest,"cache_hit":False}
 
-def materialize_scene_job(cache_root,version,job,motion,*,resolution=(96,96),samples=2,lighting="neutral",renderer=None,persistent_data=False,png_compression=15):
+def _prepare_scene_job(job,motion,*,resolution=(96,96),samples=2,lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False):
     """Slice whole-timeline motion for a story job and reuse its verified render."""
     if isinstance(motion,dict) and motion.get("format")=="packed_pose_v1":
         from .arm_ik3d import unpack_motion_contract
@@ -50,18 +50,25 @@ def materialize_scene_job(cache_root,version,job,motion,*,resolution=(96,96),sam
         other=motion["secondary_poses"]
         if not isinstance(other,list) or len(other)!=len(motion["poses"]):raise ValueError("Invalid secondary motion")
         sliced["secondary_poses"]=other[start:end]
+    settings={"frames":frames,"fps":fps,"motion":sliced,"resolution":list(resolution),"samples":samples,
+              "camera":job.get("camera","wide"),"lighting":lighting,"persistent_data":persistent_data,"png_compression":png_compression,"reuse_static_frames":reuse_static_frames}
+    # Nonvisual dialogue/transition metadata is deliberately not rendered here.
+    return settings
+
+def _materialize_prepared(cache_root,version,settings,renderer):
     if renderer is None:
         from .blender_smoke import render_blender_motion_smoke
         renderer=render_blender_motion_smoke
-    settings={"frames":frames,"fps":fps,"motion":sliced,"resolution":list(resolution),"samples":samples,
-              "camera":job.get("camera","wide"),"lighting":lighting,"persistent_data":persistent_data,"png_compression":png_compression}
-    # Nonvisual dialogue/transition metadata is deliberately not rendered here.
     return materialize_render_job(cache_root,version,settings,lambda p:renderer(**settings,output_path=p,encode=True))
+
+def materialize_scene_job(cache_root,version,job,motion,*,renderer=None,**settings):
+    prepared=_prepare_scene_job(job,motion,**settings)
+    return _materialize_prepared(cache_root,version,prepared,renderer)
 
 def materialize_scene_jobs(cache_root,version,jobs,motion,**settings):
     """Bounded sequential batch; each clip can be resumed independently."""
     from itertools import islice
-    if isinstance(jobs,dict) and jobs.get("format")=="packed_scene_jobs_v1":
+    if isinstance(jobs,dict) and jobs.get("format") in ("packed_scene_jobs_v1","packed_scene_jobs_v2"):
         if not isinstance(jobs.get("jobs"),list) or not 1<=len(jobs["jobs"])<=32:raise ValueError("Invalid render job batch")
         from .story_scene_contract import unpack_scene_render_plan
         jobs=unpack_scene_render_plan(jobs)
@@ -70,4 +77,6 @@ def materialize_scene_jobs(cache_root,version,jobs,motion,**settings):
         motion=unpack_motion_contract(motion)
     jobs=list(islice(jobs,33))
     if not 1<=len(jobs)<=32:raise ValueError("Invalid render job batch")
-    return [materialize_scene_job(cache_root,version,job,motion,**settings) for job in jobs]
+    renderer=settings.pop("renderer",None)
+    prepared=[_prepare_scene_job(job,motion,**settings) for job in jobs]
+    return [_materialize_prepared(cache_root,version,item,renderer) for item in prepared]
