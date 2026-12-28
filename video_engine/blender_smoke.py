@@ -114,9 +114,10 @@ def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion
     if type(min_motion_change) not in (int,float) or not math.isfinite(min_motion_change) or not 0<=min_motion_change<1:raise ValueError("Invalid motion change threshold")
     if type(png_compression) is not int or not 0<=png_compression<=100:raise ValueError("Invalid PNG compression")
     if type(persistent_data) is not bool:raise ValueError("Invalid persistent data setting")
-    if camera not in ("wide","medium","close","tracking","low_angle") or lighting not in ("neutral","dramatic"):
+    if camera not in ("wide","medium","close","tracking","low_angle","duel_tracking") or lighting not in ("neutral","dramatic"):
         raise ValueError("Invalid camera or lighting preset")
-    if camera=="tracking" and motion is None:raise ValueError("Tracking requires joint motion")
+    if camera in ("tracking","duel_tracking") and motion is None:raise ValueError("Tracking requires joint motion")
+    if camera=="duel_tracking" and (not isinstance(motion,dict) or motion.get("secondary_poses") is None):raise ValueError("Duel tracking requires secondary motion")
     width,height=resolution
     if output_path is not None and not encode:raise ValueError("Output path requires encoding")
     if output_path is not None:
@@ -230,6 +231,9 @@ if lighting=="dramatic":
     if camera=="tracking":
         tail=tail.replace('    segment(arm,pose["shoulder"],pose["elbow"])',
             '    cam.rotation_euler=(Vector(pose["shoulder"])-Vector((.45,0,.45))-cam.location).to_track_quat("-Z","Y").to_euler()\n    segment(arm,pose["shoulder"],pose["elbow"])')
+    if camera=="duel_tracking":
+        tail=tail.replace('    segment(arm,pose["shoulder"],pose["elbow"])',
+            '    focus=(Vector(pose["shoulder"])+Vector(pose["hand"])+Vector(secondary[index]["shoulder"])+Vector(secondary[index]["hand"]))/4\n    cam.rotation_euler=(focus-cam.location).to_track_quat("-Z","Y").to_euler()\n    segment(arm,pose["shoulder"],pose["elbow"])')
     script_text=_SCENE.rsplit("bpy.ops.render.render(write_still=True)",1)[0]+f"\nscene.render.resolution_x={width}\nscene.render.resolution_y={height}\nscene.cycles.samples={samples}\nscene.render.use_persistent_data={persistent_data}\nscene.render.image_settings.compression={png_compression}\n"+preset+tail
     with tempfile.TemporaryDirectory() as d:
         root=Path(d);script=root/"motion.py";script.write_text(script_text,encoding="utf-8")
