@@ -76,8 +76,16 @@ def scene_render_jobs(contract,*,max_frames_per_job=24,min_frames_per_job=1):
         for index in range(chunks):
             remaining=chunks-index-1
             end=min(start+max_frames_per_job,last-remaining*min_frames_per_job)
+            windows=[];pending=[]
+            for cue in scene["dialogue"]:
+                a,b=cue["start_frame"],cue["end_frame_exclusive"]
+                if a is None or b is None or a==b:
+                    if index==0:pending.append(cue["id"])
+                    continue
+                lo,hi=max(start,a),min(end,b)
+                if lo<hi:windows.append({"cue_id":cue["id"],"character_id":cue["character_id"],"start_frame":lo-start,"end_frame_exclusive":hi-start,"continues_before":a<start,"continues_after":b>end})
             jobs.append({"id":_id("job",scene["id"]+":"+str(fps)+":"+str(start)+":"+str(end)),
-                "scene_id":scene["id"],"camera":scene["camera"],"transition":scene["transition"] if index==0 else None,"fps":fps,"start_frame":start,"end_frame_exclusive":end,"frames":end-start,"scene_start_frame":start-first,"scene_end_frame_exclusive":end-first})
+                "scene_id":scene["id"],"character_ids":list(scene["character_ids"]),"dialogue_windows":windows,"pending_dialogue_ids":pending,"camera":scene["camera"],"transition":scene["transition"] if index==0 else None,"fps":fps,"start_frame":start,"end_frame_exclusive":end,"frames":end-start,"scene_start_frame":start-first,"scene_end_frame_exclusive":end-first})
             start=end
         cursor=last
     if cursor!=contract["frame_count"]:raise ValueError("Incomplete timeline")
