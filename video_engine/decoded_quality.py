@@ -236,3 +236,31 @@ def inspect_region_motion(path,region,*,active_threshold=.003,max_pixels=3840*21
     path,w,h,_=_metadata(path,max_pixels)
     with closing(_decode_rgb(path,w,h)) as decoded:
         return region_motion_report(decoded,region,active_threshold=active_threshold)
+
+def multi_region_motion_report(frames,regions,*,active_threshold=.003):
+    """Evaluate named normalized regions in one RGB difference pass per frame."""
+    from math import isfinite,floor,ceil
+    if not isinstance(regions,dict) or not 1<=len(regions)<=32:raise ValueError("Invalid region collection")
+    if not isfinite(active_threshold) or not 0<=active_threshold<=1:raise ValueError("Invalid motion threshold")
+    for name,region in regions.items():
+        if not isinstance(name,str) or not name or len(region)!=4 or any(not isfinite(v) or not 0<=v<=1 for v in region) or not region[0]<region[2] or not region[1]<region[3]:
+            raise ValueError("Invalid normalized region")
+    stats={name:[0.,0.,0] for name in regions};previous=None;count=0;shape=None
+    for image in frames:
+        w,h=image.size
+        if shape is not None and shape!=(w,h):raise ValueError("Inconsistent frame dimensions")
+        shape=(w,h);current=np.asarray(image.convert("RGB"),dtype=np.int16)
+        if previous is not None:
+            difference=np.abs(current-previous)
+            for name,(l,t,r,b) in regions.items():
+                v=float(difference[floor(t*h):ceil(b*h),floor(l*w):ceil(r*w)].mean()/255)
+                row=stats[name];row[0]+=v;row[1]=max(row[1],v);row[2]+=v>active_threshold
+        previous=current;count+=1
+    if count<2:raise ValueError("At least two frames required")
+    return {name:{"frames":count,"mean_change":total/(count-1),"peak_change":peak,
+        "active_pairs":active,"active_fraction":active/(count-1)} for name,(total,peak,active) in stats.items()}
+
+def inspect_multi_region_motion(path,regions,*,active_threshold=.003,max_pixels=3840*2160):
+    path,w,h,_=_metadata(path,max_pixels)
+    with closing(_decode_rgb(path,w,h)) as decoded:
+        return multi_region_motion_report(decoded,regions,active_threshold=active_threshold)
