@@ -90,17 +90,21 @@ class FrameTimeline:
         shot,first,_=self.ranges[index]
         return shot,frame-first
 
-    def iter_shot_spans(self,start,end):
+    def iter_shot_spans(self,start,end,*,shot_names=None):
         """Yield (shot, clipped start, clipped end, local start) without per-frame expansion."""
         from bisect import bisect_right
         if type(start) is not int or type(end) is not int or not 0<=start<=end<=self.frame_count:raise ValueError("Invalid frame span")
+        if shot_names is not None:
+            if not isinstance(shot_names,(list,tuple,set,frozenset)) or not 1<=len(shot_names)<=512 or any(not isinstance(name,str) or not name for name in shot_names):raise ValueError("Invalid shot selection")
+            shot_names=frozenset(shot_names)
+            if not shot_names.issubset(shot.name for shot,_,_ in self.ranges):raise ValueError("Unknown shot selection")
         if start==end:return
         index=bisect_right(self.ends,start)
         while index<len(self.ranges):
             shot,first,last=self.ranges[index]
             if first>=end:break
             clipped=max(start,first)
-            yield shot,clipped,min(end,last),clipped-first
+            if shot_names is None or shot.name in shot_names:yield shot,clipped,min(end,last),clipped-first
             index+=1
 
     def iter_span(self,start,end,*,step=1):
@@ -111,11 +115,11 @@ class FrameTimeline:
             for frame in range(sample,last,step):
                 yield shot,frame,local+frame-first
 
-    def iter_batches(self,start,end,*,max_frames=24,min_frames=1,max_batches=None):
+    def iter_batches(self,start,end,*,max_frames=24,min_frames=1,max_batches=None,shot_names=None):
         """Yield bounded shot-local ranges; optional minimum avoids undersized tails."""
         if type(max_frames) is not int or type(min_frames) is not int or not 1<=min_frames<=max_frames<=100000:raise ValueError("Invalid batch size")
         if max_batches is not None and (type(max_batches) is not int or max_batches<1):raise ValueError("Invalid batch count limit")
-        spans=self.iter_shot_spans(start,end)
+        spans=self.iter_shot_spans(start,end,shot_names=shot_names)
         if min_frames>1 or max_batches is not None:
             spans=tuple(spans);total=0
             for _,first,last,_ in spans:
@@ -131,9 +135,9 @@ class FrameTimeline:
                 yield shot,batch,stop,local+batch-first
                 batch=stop
 
-    def iter_render_jobs(self,start,end,*,max_frames=24,min_frames=2,max_jobs=32):
+    def iter_render_jobs(self,start,end,*,max_frames=24,min_frames=2,max_jobs=32,shot_names=None):
         """Yield bounded render-cache compatible jobs directly from shot spans."""
         if not 24<=self.fps<=60 or type(max_frames) is not int or type(min_frames) is not int or not 2<=min_frames<=max_frames<=24 or type(max_jobs) is not int or not 1<=max_jobs<=32:raise ValueError("Invalid render job bounds")
-        for shot,first,last,local in self.iter_batches(start,end,max_frames=max_frames,min_frames=min_frames,max_batches=max_jobs):
+        for shot,first,last,local in self.iter_batches(start,end,max_frames=max_frames,min_frames=min_frames,max_batches=max_jobs,shot_names=shot_names):
             yield {"shot_name":shot.name,"camera":shot.camera,"fps":self.fps,"start_frame":first,
                    "end_frame_exclusive":last,"frames":last-first,"scene_start_frame":local}
