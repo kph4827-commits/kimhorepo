@@ -2,6 +2,8 @@
 from dataclasses import dataclass
 from math import isfinite
 
+_CAMERAS=("wide","medium","close","tracking","low_angle","duel_tracking","high_angle")
+
 @dataclass(frozen=True)
 class Shot:
     name:str
@@ -10,7 +12,7 @@ class Shot:
     transition:str="cut"
     def __post_init__(self):
         if not self.name or not isfinite(self.seconds) or self.seconds<=0:raise ValueError("Invalid shot")
-        if self.camera not in ("wide","medium","close","tracking","low_angle","duel_tracking","high_angle"):raise ValueError("Invalid camera")
+        if self.camera not in _CAMERAS:raise ValueError("Invalid camera")
         if self.transition not in ("cut","fade","wipe"):raise ValueError("Invalid transition")
 
 def shot_at(shots,t):
@@ -135,11 +137,12 @@ class FrameTimeline:
                 yield shot,batch,stop,local+batch-first
                 batch=stop
 
-    def iter_render_jobs(self,start,end,*,max_frames=24,min_frames=2,max_jobs=32,shot_names=None):
+    def iter_render_jobs(self,start,end,*,max_frames=24,min_frames=2,max_jobs=32,shot_names=None,camera_override=None):
         """Yield bounded render-cache compatible jobs directly from shot spans."""
         if not 24<=self.fps<=60 or type(max_frames) is not int or type(min_frames) is not int or not 2<=min_frames<=max_frames<=24 or type(max_jobs) is not int or not 1<=max_jobs<=32:raise ValueError("Invalid render job bounds")
+        if camera_override is not None and camera_override not in _CAMERAS:raise ValueError("Invalid camera override")
         for shot,first,last,local in self.iter_batches(start,end,max_frames=max_frames,min_frames=min_frames,max_batches=max_jobs,shot_names=shot_names):
-            yield {"shot_name":shot.name,"camera":shot.camera,"fps":self.fps,"start_frame":first,
+            yield {"shot_name":shot.name,"camera":shot.camera if camera_override is None else camera_override,"fps":self.fps,"start_frame":first,
                    "end_frame_exclusive":last,"frames":last-first,"scene_start_frame":local}
 
     def summarize_render_jobs(self,start,end,**settings):
