@@ -33,7 +33,15 @@ def verify_stage_artifact(path,manifest,*,max_bytes=512*1024*1024):
     """Cache reuse is allowed only when the exact content matches the manifest."""
     if not isinstance(manifest,dict) or type(manifest.get("schema_version")) is not int or manifest["schema_version"]!=1 or type(manifest.get("bytes")) is not int or not isinstance(manifest.get("sha256"),str):
         return False
-    try:return fingerprint_stage_artifact(path,max_bytes=max_bytes)==manifest
+    # Size/type mismatch rejects without reading bytes; matching size still
+    # requires the original race-aware full content fingerprint.
+    if type(max_bytes) is not int or not 0<manifest["bytes"]<=max_bytes:return False
+    digest=manifest["sha256"]
+    if len(digest)!=64 or any(c not in "0123456789abcdef" for c in digest):return False
+    try:
+        info=Path(path).lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size!=manifest["bytes"]:return False
+        return fingerprint_stage_artifact(path,max_bytes=max_bytes)==manifest
     except (OSError,ValueError):return False
 
 def stage_cache_key(stage,version,inputs):
