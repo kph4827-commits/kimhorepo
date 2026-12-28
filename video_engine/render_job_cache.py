@@ -1,7 +1,7 @@
 """Reusable verified render artifact cache; trusted cache directory required."""
 import json,os,tempfile
 from pathlib import Path
-from .stage_artifact import stage_cache_key,build_stage_cache_manifest,verify_stage_cache
+from .stage_artifact import stage_cache_key,build_stage_cache_manifest,verify_stage_artifact
 
 def materialize_render_job(cache_root,version,inputs,renderer):
     """Call renderer(output_path) on a miss; verify and reuse exact bytes on hit.
@@ -18,7 +18,7 @@ def materialize_render_job(cache_root,version,inputs,renderer):
         manifest_path=dest/"manifest.json";artifact=dest/"clip.mp4"
         if manifest_path.is_symlink() or not manifest_path.is_file() or manifest_path.stat().st_size>16384:raise ValueError("Invalid cache manifest")
         manifest=json.loads(manifest_path.read_text(encoding="utf-8"))
-        if not verify_stage_cache(artifact,manifest,"render",version,inputs):raise ValueError("Invalid cached render")
+        if not isinstance(manifest,dict) or manifest.get("schema_version")!=1 or manifest.get("cache_key")!=key or not verify_stage_artifact(artifact,manifest.get("artifact")):raise ValueError("Invalid cached render")
         return {"path":artifact,"manifest":manifest,"cache_hit":True}
     if dest.exists() or dest.is_symlink():return read()
     with tempfile.TemporaryDirectory(dir=root) as d:
@@ -27,6 +27,7 @@ def materialize_render_job(cache_root,version,inputs,renderer):
         report=renderer(artifact)
         if not isinstance(report,dict) or report.get("status")!="pass":raise ValueError("Render did not succeed")
         manifest=build_stage_cache_manifest(artifact,"render",version,inputs)
+        if manifest["cache_key"]!=key:raise ValueError("Render inputs changed during rendering")
         (staged/"manifest.json").write_text(json.dumps(manifest),encoding="utf-8")
         try:os.rename(staged,dest)
         except OSError:

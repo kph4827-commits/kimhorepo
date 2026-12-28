@@ -6,7 +6,7 @@ from video_engine.storyboard import Shot
 from video_engine.arm_ik3d import moving_shoulder_contract,insert_motion_holds
 from video_engine.blender_smoke import render_blender_motion_smoke
 from video_engine.render_job_cache import materialize_scene_jobs
-from video_engine.decoded_quality import validate_render_delivery
+from video_engine.decoded_quality import validate_render_delivery,compare_mp4,_decode_rgb
 
 @unittest.skipUnless(all(shutil.which(x) for x in ("blender","ffmpeg","ffprobe")),"Render tools unavailable")
 class MemoryLightweightPipeline(unittest.TestCase):
@@ -25,4 +25,11 @@ class MemoryLightweightPipeline(unittest.TestCase):
             r=reports[0];self.assertEqual(r["rendered_frames"],4)
             self.assertEqual(r["reused_frames"],3)
             self.assertLessEqual(r["unique_png_bytes"],r["total_bytes"])
+            self.assertEqual(r["validated_png_decodes"],r["unique_png_files"])
+            ref=list(_decode_rgb(result["path"],160,96))
+            comp=compare_mp4(result["path"],ref)
+            self.assertTrue(comp["exact"])
+            hit=materialize_scene_jobs(d,"7",plan,motion,resolution=(160,96),samples=3,reuse_static_frames=True,renderer=renderer)[0]
+            self.assertTrue(hit["cache_hit"]);self.assertEqual(len(reports),1)
+            print("PNG_DECODES",r["validated_png_decodes"],"OF",r["frames"],"EXACT",comp["exact"],"CACHE_HIT",hit["cache_hit"])
             print("LINKED_PNG",r["total_bytes"],r["unique_png_bytes"],r["unique_png_files"],"HOLD",q["inspection"]["holds"])
