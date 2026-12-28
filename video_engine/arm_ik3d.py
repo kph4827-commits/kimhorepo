@@ -280,11 +280,12 @@ def insert_motion_holds(contract,holds):
     return result
 
 
-def motion_speed_report(contract,*,max_speed=None,max_idle_pairs=None,max_acceleration=None,max_path_length=None,max_clamped_fraction=None):
+def motion_speed_report(contract,*,max_speed=None,max_idle_pairs=None,max_acceleration=None,max_path_length=None,max_clamped_fraction=None,max_bone_variation=None):
     """Stream hand speeds in world coordinate units/sec, without per-frame arrays."""
     from math import dist
     if max_speed is not None and (type(max_speed) not in (int,float) or not isfinite(max_speed) or max_speed<0):raise ValueError("Invalid speed limit")
     if max_idle_pairs is not None and (type(max_idle_pairs) is not int or max_idle_pairs<0):raise ValueError("Invalid idle limit")
+    if max_bone_variation is not None and (type(max_bone_variation) not in (int,float) or not isfinite(max_bone_variation) or max_bone_variation<0):raise ValueError("Invalid bone variation limit")
     if max_clamped_fraction is not None and (type(max_clamped_fraction) not in (int,float) or not isfinite(max_clamped_fraction) or not 0<=max_clamped_fraction<=1):raise ValueError("Invalid clamped fraction limit")
     if max_path_length is not None and (type(max_path_length) not in (int,float) or not isfinite(max_path_length) or max_path_length<0):raise ValueError("Invalid path length limit")
     if max_acceleration is not None and (type(max_acceleration) not in (int,float) or not isfinite(max_acceleration) or max_acceleration<0):raise ValueError("Invalid acceleration limit")
@@ -296,6 +297,7 @@ def motion_speed_report(contract,*,max_speed=None,max_idle_pairs=None,max_accele
     if secondary is not None and (not isinstance(secondary,list) or len(secondary)!=len(primary)):raise ValueError("Unsynchronized arms")
     def summarize(poses):
         previous=previous_velocity=None;peak=total=peak_acceleration=0.;over=idle=longest_idle=acceleration_over=clamped=0
+        prior_geometry=None;minimum=[float("inf")]*2;maximum=[0.]*2
         for pose in poses:
             if packed:
                 if not isinstance(pose,list) or len(pose)!=10 or type(pose[9]) is not bool:raise ValueError("Invalid pose row")
@@ -305,6 +307,17 @@ def motion_speed_report(contract,*,max_speed=None,max_idle_pairs=None,max_accele
                 if not isinstance(pose,dict) or not isinstance(pose.get("hand"),(list,tuple)):raise ValueError("Invalid hand pose")
                 hand=tuple(pose["hand"])
             _validate_xyz(hand)
+            if max_bone_variation is not None:
+                if packed:shoulder,elbow=tuple(pose[:3]),tuple(pose[3:6])
+                else:
+                    if any(not isinstance(pose.get(j),(list,tuple)) for j in ("shoulder","elbow")):raise ValueError("Invalid bone pose")
+                    shoulder,elbow=tuple(pose["shoulder"]),tuple(pose["elbow"])
+                    _validate_xyz(shoulder);_validate_xyz(elbow)
+                geometry=(shoulder,elbow,hand)
+                if geometry!=prior_geometry:
+                    for i,length in enumerate((dist(shoulder,elbow),dist(elbow,hand))):
+                        minimum[i]=min(minimum[i],length);maximum[i]=max(maximum[i],length)
+                    prior_geometry=geometry
             if max_clamped_fraction is not None:
                 flag=pose[9] if packed else pose.get("clamped")
                 if type(flag) is not bool:raise ValueError("Invalid clamped flag")
@@ -340,6 +353,11 @@ def motion_speed_report(contract,*,max_speed=None,max_idle_pairs=None,max_accele
             fraction=clamped/len(poses)
             result.update(clamped_frames=clamped,clamped_fraction=fraction,clamped_passed=fraction<=max_clamped_fraction)
             result["passed"]=result["passed"] and result["clamped_passed"]
+        if max_bone_variation is not None:
+            variation=max(b-a for a,b in zip(minimum,maximum))
+            result.update(upper_length_range=[minimum[0],maximum[0]],lower_length_range=[minimum[1],maximum[1]],
+                          max_bone_variation=variation,bone_variation_passed=variation<=max_bone_variation)
+            result["passed"]=result["passed"] and result["bone_variation_passed"]
         return result
     hands={"primary":summarize(primary)}
     if secondary is not None:hands["secondary"]=summarize(secondary)
