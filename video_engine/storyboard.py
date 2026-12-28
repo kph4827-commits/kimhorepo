@@ -10,7 +10,7 @@ class Shot:
     transition:str="cut"
     def __post_init__(self):
         if not self.name or not isfinite(self.seconds) or self.seconds<=0:raise ValueError("Invalid shot")
-        if self.camera not in ("wide","medium","close","tracking","low_angle","duel_tracking"):raise ValueError("Invalid camera")
+        if self.camera not in ("wide","medium","close","tracking","low_angle","duel_tracking","high_angle"):raise ValueError("Invalid camera")
         if self.transition not in ("cut","fade","wipe"):raise ValueError("Invalid transition")
 
 def shot_at(shots,t):
@@ -40,3 +40,12 @@ class ShotTimeline:
         i=bisect_right(self.ends,t)
         if i==len(self.shots):return None,0
         return self.shots[i],t-(self.ends[i-1] if i else 0)
+
+    def iter_at(self,times):
+        """Look up nondecreasing timestamps in a single timeline sweep."""
+        i=0;previous=None
+        for t in times:
+            if type(t) not in (int,float) or not isfinite(t) or t<0 or (previous is not None and t<previous):raise ValueError("Invalid ordered timeline time")
+            previous=t
+            while i<len(self.ends) and t>=self.ends[i]:i+=1
+            yield (self.shots[i],t-(self.ends[i-1] if i else 0)) if i<len(self.shots) else (None,0)
