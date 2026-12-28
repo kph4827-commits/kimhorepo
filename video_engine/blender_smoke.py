@@ -81,7 +81,9 @@ def _inspect_motion_pngs(root,frames,resolution,*,stats=None):
             rgb=recent[key];recent.move_to_end(key)
         else:
             if len(recent)==2:recent.popitem(last=False)
-            with Image.open(path) as image:rgb=image.convert("RGB")
+            with Image.open(path) as image:
+                if image.mode=="RGB":image.load();rgb=image
+                else:rgb=image.convert("RGB")
             decoded+=1
             if rgb.size!=resolution or max(ImageStat.Stat(rgb).stddev)<5:raise ValueError("Invalid motion frame")
             recent[key]=rgb
@@ -114,7 +116,7 @@ def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion
     if type(min_motion_change) not in (int,float) or not math.isfinite(min_motion_change) or not 0<=min_motion_change<1:raise ValueError("Invalid motion change threshold")
     if type(png_compression) is not int or not 0<=png_compression<=100:raise ValueError("Invalid PNG compression")
     if type(persistent_data) is not bool:raise ValueError("Invalid persistent data setting")
-    if camera not in ("wide","medium","close","tracking","low_angle","duel_tracking") or lighting not in ("neutral","dramatic"):
+    if camera not in ("wide","medium","close","tracking","low_angle","duel_tracking","high_angle") or lighting not in ("neutral","dramatic"):
         raise ValueError("Invalid camera or lighting preset")
     if camera in ("tracking","duel_tracking") and motion is None:raise ValueError("Tracking requires joint motion")
     if camera=="duel_tracking" and (not isinstance(motion,dict) or motion.get("secondary_poses") is None):raise ValueError("Duel tracking requires secondary motion")
@@ -218,6 +220,10 @@ if camera in ("medium","close"):
 if camera=="low_angle":
     cam.location=(3.2,-5.8,.62)
     cam.data.ortho_scale=3.25
+    cam.rotation_euler=(Vector((0,0,1.05))-cam.location).to_track_quat("-Z","Y").to_euler()
+if camera=="high_angle":
+    cam.location=(3.2,-4.2,6.4)
+    cam.data.ortho_scale=3.65
     cam.rotation_euler=(Vector((0,0,1.05))-cam.location).to_track_quat("-Z","Y").to_euler()
 if lighting=="dramatic":
     key=bpy.context.object
