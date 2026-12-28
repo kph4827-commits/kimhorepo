@@ -70,7 +70,7 @@ def _solve_targets(shoulder,targets,pole,upper,lower):
             previous=target
         yield pose
 
-def _eased_segment(a,b,steps,start,stop):
+def _eased_segment(a,b,steps,start,stop,easing="smooth"):
     """Sample a segment over [start, stop); stationary segments reuse one vector."""
     from itertools import repeat
     delta=_sub(b,a)
@@ -78,7 +78,7 @@ def _eased_segment(a,b,steps,start,stop):
         yield from repeat(_add(a,_scale(delta,0.0)),stop-start)
         return
     for i in range(start,stop):
-        t=i/steps;u=t*t*(3-2*t)
+        t=i/steps;u=t if easing=="linear" else t*t*(3-2*t)
         yield _add(a,_scale(delta,u))
 
 
@@ -115,10 +115,11 @@ def arm_motion_contract(shoulder,keyframes,pole_direction,*,fps=24,steps_per_seg
     poses=_sample_arm_poses(shoulder,keyframes,pole_direction,steps_per_segment=steps_per_segment,upper=upper,lower=lower)
     return _pose_contract(fps,poses)
 
-def timed_arm_motion_contract(shoulder,keyframes,pole_direction,*,fps=24,upper=1.,lower=1.):
+def timed_arm_motion_contract(shoulder,keyframes,pole_direction,*,fps=24,upper=1.,lower=1.,easing="smooth"):
     """Frame-indexed targets, including both endpoints with variable segment lengths."""
     from itertools import islice
     if type(fps) is not int or not 24<=fps<=60:raise ValueError("Invalid motion FPS")
+    if easing not in ("smooth","linear"):raise ValueError("Invalid motion easing")
     keys=list(islice(keyframes,129))
     if not 2<=len(keys)<=128:raise ValueError("Expected 2 to 128 keyframes")
     parsed=[]
@@ -131,20 +132,20 @@ def timed_arm_motion_contract(shoulder,keyframes,pole_direction,*,fps=24,upper=1
     _validate_lengths(upper,lower)
     def targets():
         for (a,va),(b,vb) in zip(parsed,parsed[1:]):
-            yield from _eased_segment(va,vb,b-a,0,b-a)
+            yield from _eased_segment(va,vb,b-a,0,b-a,easing)
         yield parsed[-1][1]
     return _pose_contract(fps,_solve_targets(shoulder,targets(),pole_direction,upper,lower))
 
-def moving_shoulder_contract(keyframes,pole_direction,*,fps=24,upper=1.,lower=1.):
+def moving_shoulder_contract(keyframes,pole_direction,*,fps=24,upper=1.,lower=1.,easing="smooth"):
     """Keyframes (frame, world shoulder, shoulder-relative hand target)."""
     from itertools import islice
     keys=list(islice(keyframes,129))
     if not 2<=len(keys)<=128:raise ValueError("Expected 2 to 128 keyframes")
     parsed=[(i,_vec(s),_vec(t)) for i,s,t in keys]
-    local=timed_arm_motion_contract((0,0,0),[(i,t) for i,_,t in parsed],pole_direction,fps=fps,upper=upper,lower=lower)
+    local=timed_arm_motion_contract((0,0,0),[(i,t) for i,_,t in parsed],pole_direction,fps=fps,upper=upper,lower=lower,easing=easing)
     def origins():
         for (a,sa,_),(b,sb,_) in zip(parsed,parsed[1:]):
-            yield from _eased_segment(sa,sb,b-a,0,b-a)
+            yield from _eased_segment(sa,sb,b-a,0,b-a,easing)
         yield parsed[-1][1]
     for pose,origin in zip(local["poses"],origins()):
         for joint in ("shoulder","elbow","hand"):pose[joint]=list(_add(pose[joint],origin))
