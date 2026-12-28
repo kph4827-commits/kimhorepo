@@ -150,7 +150,7 @@ def moving_shoulder_contract(keyframes,pole_direction,*,fps=24,upper=1.,lower=1.
         for joint in ("shoulder","elbow","hand"):pose[joint]=list(_add(pose[joint],origin))
     return local
 
-def combine_bimanual_motion(primary,secondary,*,contact_distance=.15,release_distance=None):
+def combine_bimanual_motion(primary,secondary,*,contact_distance=.15,release_distance=None,min_contact_frames=1):
     """Flag close-hand contacts; optional release hysteresis avoids event chatter."""
     from copy import deepcopy
     from math import dist
@@ -158,6 +158,7 @@ def combine_bimanual_motion(primary,secondary,*,contact_distance=.15,release_dis
         raise ValueError("Invalid contact distance")
     if release_distance is None:release_distance=contact_distance
     if type(release_distance) not in (int,float) or not isfinite(release_distance) or not contact_distance<=release_distance<=2:raise ValueError("Invalid release distance")
+    if type(min_contact_frames) is not int or not 1<=min_contact_frames<=100000:raise ValueError("Invalid minimum contact frames")
     for c in (primary,secondary):
         if not isinstance(c,dict) or c.get("schema_version")!=1 or type(c.get("fps")) is not int or not 24<=c["fps"]<=60 or not isinstance(c.get("poses"),list) or not 2<=len(c["poses"])<=100000:
             raise ValueError("Invalid motion contract")
@@ -167,16 +168,19 @@ def combine_bimanual_motion(primary,secondary,*,contact_distance=.15,release_dis
                 values=p[name]
                 _validate_xyz(values if type(values) in (list,tuple) else tuple(values))
     if primary["fps"]!=secondary["fps"] or len(primary["poses"])!=len(secondary["poses"]):raise ValueError("Unsynchronized arms")
-    contacts=[];active=False;previous=None
+    contacts=[];active=False;previous=None;start=None
+    def close_contact(end):
+        if end-start>=min_contact_frames:
+            contacts.extend(({"frame":start,"event":"contact_candidate_start"},{"frame":end,"event":"contact_candidate_end"}))
     for i,(a,b) in enumerate(zip(primary["poses"],secondary["poses"])):
         pair=(tuple(a["hand"]),tuple(b["hand"]))
         if pair!=previous:
             distance=dist(*pair);previous=pair
         close=distance<=(release_distance if active else contact_distance)
-        if close and not active:contacts.append({"frame":i,"event":"contact_candidate_start"})
-        if active and not close:contacts.append({"frame":i,"event":"contact_candidate_end"})
+        if close and not active:start=i
+        if active and not close:close_contact(i)
         active=close
-    if active:contacts.append({"frame":len(primary["poses"]),"event":"contact_candidate_end"})
+    if active:close_contact(len(primary["poses"]))
     return {"schema_version":1,"fps":primary["fps"],"poses":deepcopy(primary["poses"]),
         "secondary_poses":deepcopy(secondary["poses"]),"contact_events":contacts}
 
