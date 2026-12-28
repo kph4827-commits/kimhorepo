@@ -96,16 +96,27 @@ def _inspect_motion_pngs(root,frames,resolution,*,stats=None):
     if stats is not None:stats["png_difference_evaluations"]=len(pair_changes)
     return changes,sizes,unique,decoded
 
-def _median_denoise_frames(root,frames):
+def _median_denoise_image(im,edge_threshold=None):
+    from PIL import Image,ImageChops,ImageFilter
+    filtered=im.filter(ImageFilter.MedianFilter(3))
+    if edge_threshold is None:return filtered
+    r,g,b=ImageChops.difference(im.convert("RGB"),filtered.convert("RGB")).split()
+    delta=ImageChops.lighter(ImageChops.lighter(r,g),b)
+    mask=delta.point([255 if v<=edge_threshold else 0 for v in range(256)])
+    result=Image.composite(filtered,im,mask)
+    if im.mode=="RGBA":result.putalpha(im.getchannel("A"))
+    return result
+
+def _median_denoise_frames(root,frames,edge_threshold=None):
     """Portable optional CPU median filter; process hard-linked frames once."""
-    from PIL import Image,ImageFilter
+    from PIL import Image
     seen=set();processed=0
     for i in range(frames):
         path=root/("frame_%03d.png"%i)
         st=path.stat();key=(st.st_dev,st.st_ino) if st.st_ino else path
         if key in seen:continue
         seen.add(key)
-        with Image.open(path) as im:filtered=im.filter(ImageFilter.MedianFilter(3))
+        with Image.open(path) as im:filtered=_median_denoise_image(im,edge_threshold)
         # Temporary render tree is private; retain inode so hard links stay valid.
         filtered.save(path,format="PNG")
         processed+=1
@@ -118,7 +129,7 @@ def _write_motion_input(path,motion):
     with path.open("w",encoding="utf-8") as f:json.dump(payload,f,separators=(",",":"))
     return path.stat().st_size
 
-def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion=None,output_path=None,resolution=(96,96),samples=2,camera="wide",lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False):
+def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion=None,output_path=None,resolution=(96,96),samples=2,camera="wide",lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False,denoise_edge_threshold=None):
     """Bounded CPU animation test of an original asset, not full-quality output."""
     if type(frames) is not int or not 2<=frames<=24 or type(fps) is not int or not 24<=fps<=60:
         raise ValueError("Invalid frame count or FPS")
@@ -132,6 +143,7 @@ def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion
     if type(png_compression) is not int or not 0<=png_compression<=100:raise ValueError("Invalid PNG compression")
     if type(persistent_data) is not bool:raise ValueError("Invalid persistent data setting")
     if type(denoise) is not bool:raise ValueError("Invalid denoise setting")
+    if denoise_edge_threshold is not None and (not denoise or type(denoise_edge_threshold) is not int or not 0<=denoise_edge_threshold<=255):raise ValueError("Invalid denoise edge threshold")
     if camera not in ("wide","medium","close","tracking","low_angle","duel_tracking","high_angle") or lighting not in ("neutral","dramatic","studio"):
         raise ValueError("Invalid camera or lighting preset")
     if camera in ("tracking","duel_tracking") and motion is None:raise ValueError("Tracking requires joint motion")
@@ -280,13 +292,14 @@ if lighting=="dramatic":
                        capture_output=True,timeout=timeout,check=True)
         renders=json.loads((root/"render_stats.json").read_text())["renders"] if motion is not None else frames
         if type(renders) is not int or not 1<=renders<=frames:raise ValueError("Invalid render count")
-        denoised_frames=_median_denoise_frames(root,frames) if denoise else 0
+        denoised_frames=_median_denoise_frames(root,frames,denoise_edge_threshold) if denoise else 0
         stats={}
         changes,sizes,unique,decoded=_inspect_motion_pngs(root,frames,(width,height),stats=stats)
         if not changes or ((max(changes) if motion is not None else min(changes))<=min_motion_change and not (reuse_static_frames and renders==1)):raise ValueError("Motion frames did not change")
         report={"status":"pass","device":"CPU","frames":frames,"fps":fps,"resolution":[width,height],"samples":samples,"camera":camera,"lighting":lighting,"persistent_data":persistent_data,"png_compression":png_compression,"reuse_repeated_frames":reuse_repeated_frames,"rendered_frames":renders,"reused_frames":frames-renders,"arms":2 if motion is not None and motion.get("secondary_poses") is not None else 1,
                 "minimum_frame_change":min(changes),"mean_frame_change":sum(changes)/len(changes),"total_bytes":sum(sizes),"unique_png_bytes":sum(unique.values()),"unique_png_files":len(unique),"validated_png_decodes":decoded,"motion_input_bytes":input_bytes,**stats}
         if denoise:report.update(denoise=True,denoise_method="cpu_median_3x3",denoised_unique_frames=denoised_frames)
+        if denoise_edge_threshold is not None:report["denoise_edge_threshold"]=denoise_edge_threshold
         if encode:
             output=root/"motion.mp4"
             subprocess.run(["ffmpeg","-nostdin","-v","error","-threads","2","-framerate",str(fps),
