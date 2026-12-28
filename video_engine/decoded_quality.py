@@ -211,3 +211,28 @@ def inspect_clip_seams(path,boundaries,*,max_change=.08,max_pixels=3840*2160):
             previous=current;count=i+1
     if len(measurements)!=len(points):raise ValueError("Boundary outside decoded video")
     return {"frames":count,"passed":all(m["passed"] for m in measurements),"seams":measurements}
+
+def region_motion_report(frames,region,*,active_threshold=.003):
+    """Local RGB motion measurement for normalized (left, top, right, bottom)."""
+    from math import isfinite,floor,ceil
+    if len(region)!=4 or any(not isfinite(v) or not 0<=v<=1 for v in region) or not region[0]<region[2] or not region[1]<region[3]:
+        raise ValueError("Invalid normalized region")
+    if not isfinite(active_threshold) or not 0<=active_threshold<=1:raise ValueError("Invalid motion threshold")
+    previous=None;shape=None;count=active=0;total=peak=0.
+    for image in frames:
+        w,h=image.size
+        if shape is not None and (w,h)!=shape:raise ValueError("Inconsistent frame dimensions")
+        shape=(w,h);l,t,r,b=region
+        crop=image.convert("RGB").crop((floor(l*w),floor(t*h),ceil(r*w),ceil(b*h)))
+        current=np.asarray(crop,dtype=np.int16)
+        if previous is not None:
+            change=float(np.abs(current-previous).mean()/255)
+            total+=change;peak=max(peak,change);active+=change>active_threshold
+        previous=current;count+=1
+    if count<2:raise ValueError("At least two frames required")
+    return {"frames":count,"mean_change":total/(count-1),"peak_change":peak,"active_pairs":active,"active_fraction":active/(count-1)}
+
+def inspect_region_motion(path,region,*,active_threshold=.003,max_pixels=3840*2160):
+    path,w,h,_=_metadata(path,max_pixels)
+    with closing(_decode_rgb(path,w,h)) as decoded:
+        return region_motion_report(decoded,region,active_threshold=active_threshold)
