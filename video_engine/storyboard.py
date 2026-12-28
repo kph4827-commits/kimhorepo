@@ -117,17 +117,19 @@ class FrameTimeline:
             for frame in range(sample,last,step):
                 yield shot,frame,local+frame-first
 
-    def iter_batches(self,start,end,*,max_frames=24,min_frames=1,max_batches=None,shot_names=None):
+    def iter_batches(self,start,end,*,max_frames=24,min_frames=1,max_batches=None,shot_names=None,max_total_frames=None):
         """Yield bounded shot-local ranges; optional minimum avoids undersized tails."""
         if type(max_frames) is not int or type(min_frames) is not int or not 1<=min_frames<=max_frames<=100000:raise ValueError("Invalid batch size")
         if max_batches is not None and (type(max_batches) is not int or max_batches<1):raise ValueError("Invalid batch count limit")
+        if max_total_frames is not None and (type(max_total_frames) is not int or max_total_frames<1):raise ValueError("Invalid total frame budget")
         spans=self.iter_shot_spans(start,end,shot_names=shot_names)
-        if min_frames>1 or max_batches is not None:
-            spans=tuple(spans);total=0
+        if min_frames>1 or max_batches is not None or max_total_frames is not None:
+            spans=tuple(spans);total=total_frames=0
             for _,first,last,_ in spans:
                 n=last-first;chunks=(n+max_frames-1)//max_frames
                 if n<chunks*min_frames:raise ValueError("Shot span cannot satisfy batch bounds")
-                total+=chunks
+                total+=chunks;total_frames+=n
+                if max_total_frames is not None and total_frames>max_total_frames:raise ValueError("Total frame budget exceeded")
                 if max_batches is not None and total>max_batches:raise ValueError("Batch count limit exceeded")
         for shot,first,last,local in spans:
             n=last-first;chunks=(n+max_frames-1)//max_frames
@@ -137,11 +139,11 @@ class FrameTimeline:
                 yield shot,batch,stop,local+batch-first
                 batch=stop
 
-    def iter_render_jobs(self,start,end,*,max_frames=24,min_frames=2,max_jobs=32,shot_names=None,camera_override=None):
+    def iter_render_jobs(self,start,end,*,max_frames=24,min_frames=2,max_jobs=32,shot_names=None,camera_override=None,max_total_frames=None):
         """Yield bounded render-cache compatible jobs directly from shot spans."""
         if not 24<=self.fps<=60 or type(max_frames) is not int or type(min_frames) is not int or not 2<=min_frames<=max_frames<=24 or type(max_jobs) is not int or not 1<=max_jobs<=32:raise ValueError("Invalid render job bounds")
         if camera_override is not None and camera_override not in _CAMERAS:raise ValueError("Invalid camera override")
-        for shot,first,last,local in self.iter_batches(start,end,max_frames=max_frames,min_frames=min_frames,max_batches=max_jobs,shot_names=shot_names):
+        for shot,first,last,local in self.iter_batches(start,end,max_frames=max_frames,min_frames=min_frames,max_batches=max_jobs,shot_names=shot_names,max_total_frames=max_total_frames):
             yield {"shot_name":shot.name,"camera":shot.camera if camera_override is None else camera_override,"fps":self.fps,"start_frame":first,
                    "end_frame_exclusive":last,"frames":last-first,"scene_start_frame":local}
 
