@@ -23,7 +23,7 @@ class TemporalAccumulator:
         self.motion_total=0.
 
     def add(self,frame):
-        current=np.asarray(frame.convert("RGB"),dtype=np.uint8)
+        current=np.asarray(frame if frame.mode=="RGB" else frame.convert("RGB"),dtype=np.uint8)
         if current.size==0:
             raise ValueError("Empty frame")
         difference=None
@@ -61,7 +61,7 @@ def temporal_report(frames, *, static_threshold=.003, cut_threshold=.32):
 
 
 def temporal_gate(report, *, max_static_fraction=.85, max_static_pairs=12,
-                  max_cut_fraction=.5):
+                  max_cut_fraction=.5,max_mean_noncut_change=None):
     """Evaluate user-calibrated thresholds; returns reasons rather than a score."""
     if not isinstance(max_static_pairs,int) or isinstance(max_static_pairs,bool) or max_static_pairs<0:
         raise ValueError("Invalid static pair limit")
@@ -78,6 +78,11 @@ def temporal_gate(report, *, max_static_fraction=.85, max_static_pairs=12,
     value=report["static_fraction"]
     if value is not None and value>max_static_fraction:
         reasons.append("high_static_fraction")
+    if max_mean_noncut_change is not None:
+        if type(max_mean_noncut_change) not in (int,float) or not isfinite(max_mean_noncut_change) or not 0<=max_mean_noncut_change<=1:raise ValueError("Invalid mean motion limit")
+        mean=report["mean_noncut_change"]
+        if mean is None:reasons.append("missing_noncut_motion")
+        elif mean>max_mean_noncut_change:reasons.append("high_mean_noncut_motion")
     return {"passed":not reasons,"reasons":tuple(reasons)}
 
 class LuminanceAccumulator:
@@ -91,7 +96,7 @@ class LuminanceAccumulator:
         self._weighted=self._scratch=None
 
     def add(self,frame):
-        self.add_rgb(np.asarray(frame.convert("RGB"),dtype=np.uint8))
+        self.add_rgb(np.asarray(frame if frame.mode=="RGB" else frame.convert("RGB"),dtype=np.uint8))
 
     def add_rgb(self,rgb):
         """Consume an already decoded uint8 RGB frame without recasting all channels."""
