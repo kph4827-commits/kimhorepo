@@ -225,7 +225,8 @@ def region_motion_report(frames,region,*,active_threshold=.003):
         w,h=image.size
         if shape is not None and (w,h)!=shape:raise ValueError("Inconsistent frame dimensions")
         shape=(w,h);l,t,r,b=region
-        crop=image.convert("RGB").crop((floor(l*w),floor(t*h),ceil(r*w),ceil(b*h)))
+        rgb=image if image.mode=="RGB" else image.convert("RGB")
+        crop=rgb.crop((floor(l*w),floor(t*h),ceil(r*w),ceil(b*h)))
         current=np.asarray(crop,dtype=np.uint8)
         if previous is not None:
             change=float(rgb_difference(current,previous).mean()/255)
@@ -274,7 +275,7 @@ def multi_region_motion_report(frames,regions,*,active_threshold=.003):
     acc=RegionDifferenceAccumulator(regions,active_threshold=active_threshold)
     previous=None
     for image in frames:
-        current=np.asarray(image.convert("RGB"),dtype=np.uint8)
+        current=np.asarray(image if image.mode=="RGB" else image.convert("RGB"),dtype=np.uint8)
         if previous is not None and previous.shape!=current.shape:raise ValueError("Inconsistent frame dimensions")
         acc.add(rgb_difference(current,previous) if previous is not None else None,image.size)
         previous=current
