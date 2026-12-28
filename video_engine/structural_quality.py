@@ -10,10 +10,12 @@ def block_luma_ssim(reference,actual,block=8):
     """
     if reference.size!=actual.size:raise ValueError("Frame size mismatch")
     if type(block) is not int or block<1:raise ValueError("Invalid block size")
-    a=np.asarray(reference.convert("L"),dtype=np.float64)
-    b=np.asarray(actual.convert("L"),dtype=np.float64)
+    a=np.asarray(reference if reference.mode=="L" else reference.convert("L"),dtype=np.uint8)
+    b=np.asarray(actual if actual.mode=="L" else actual.convert("L"),dtype=np.uint8)
     h,w=a.shape
     if h*w<1:raise ValueError("Empty frame")
+    if np.array_equal(a,b):return 1.
+    a=a.astype(np.float64);b=b.astype(np.float64)
     c1=(.01*255)**2;c2=(.03*255)**2
     total=0.
     # Four groups vectorize the equal-sized blocks, including partial edges.
@@ -34,7 +36,7 @@ def block_luma_ssim(reference,actual,block=8):
             total+=float(scores.sum())*bh*bw
     return max(-1.,min(1.,total/(h*w)))
 
-def source_quality_gate(report,*,min_block_ssim=.9,max_mae=8.,max_frame_mae=None,min_frame_block_ssim=None):
+def source_quality_gate(report,*,min_block_ssim=.9,max_mae=8.,max_frame_mae=None,min_frame_block_ssim=None,min_psnr_db=None):
     if not isfinite(min_block_ssim) or not -1<=min_block_ssim<=1:
         raise ValueError("Invalid SSIM threshold")
     if not isfinite(max_mae) or not 0<=max_mae<=255:
@@ -50,4 +52,10 @@ def source_quality_gate(report,*,min_block_ssim=.9,max_mae=8.,max_frame_mae=None
         if not isfinite(min_frame_block_ssim) or not -1<=min_frame_block_ssim<=1:
             raise ValueError("Invalid per-frame SSIM threshold")
         if report["worst_frame_block_ssim"]<min_frame_block_ssim:reasons.append("low_worst_frame_similarity")
+    if min_psnr_db is not None:
+        if type(min_psnr_db) not in (int,float) or not isfinite(min_psnr_db) or min_psnr_db<0:raise ValueError("Invalid PSNR threshold")
+        psnr=report.get("psnr_db")
+        if psnr is None:
+            if report.get("exact") is not True:reasons.append("missing_psnr")
+        elif type(psnr) not in (int,float) or not isfinite(psnr) or psnr<min_psnr_db:reasons.append("low_psnr")
     return {"passed":not reasons,"reasons":tuple(reasons)}
