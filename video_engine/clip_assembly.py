@@ -9,8 +9,15 @@ def _probe(path,timeout):
         "-show_entries","stream=codec_name,width,height,pix_fmt,avg_frame_rate,nb_read_frames","-of","json",str(path)],timeout=timeout))["streams"][0]
     return (s["codec_name"],s["width"],s["height"],s["pix_fmt"],Fraction(s["avg_frame_rate"]),int(s["nb_read_frames"]))
 
-def assemble_verified_clips(clips,output,*,fps,width,height,timeout=60):
-    """Re-encode ordered verified clips; publish without overwrite after probe.
+def _validate_copy_cadence(path,fps,frames,timeout):
+    """Check actual presentation timestamps; do not trust average FPS alone."""
+    payload=json.loads(subprocess.check_output(["ffprobe","-v","error","-select_streams","v:0","-show_frames","-show_entries","frame=best_effort_timestamp_time","-of","json",str(path)],timeout=timeout))
+    pts=[Fraction(row["best_effort_timestamp_time"]) for row in payload["frames"]]
+    if len(pts)!=frames or any(b<=a for a,b in zip(pts,pts[1:])) or any(abs(t-pts[0]-Fraction(i,fps))>Fraction(1,1000) for i,t in enumerate(pts)):
+        raise ValueError("Stream-copy cadence mismatch")
+
+def assemble_verified_clips(clips,output,*,fps,width,height,timeout=60,copy_single=False):
+    """Assemble verified clips; optionally remux one input without re-encoding.
 
     Each input is (path, content fingerprint, expected frames). Caller must
     coordinate concurrent writers. Output intentionally contains no audio.
@@ -19,6 +26,7 @@ def assemble_verified_clips(clips,output,*,fps,width,height,timeout=60):
     clips=list(islice(clips,33));output=Path(output)
     if not 1<=len(clips)<=32 or any(type(n) is not int or n<1 for n in (fps,width,height,timeout)) or fps>120 or timeout>180 or width%2 or height%2:
         raise ValueError("Invalid assembly settings")
+    if type(copy_single) is not bool or (copy_single and len(clips)!=1):raise ValueError("Stream copy requires a single clip")
     if output.suffix.lower()!=".mp4":raise ValueError("MP4 output required")
     if output.exists() or output.is_symlink():raise FileExistsError(output)
     prefix=("h264",width,height,"yuv420p",Fraction(fps))
@@ -32,15 +40,20 @@ def assemble_verified_clips(clips,output,*,fps,width,height,timeout=60):
             if not verify_stage_artifact(path,manifest) or _probe(path,timeout)!=(*prefix,frames):raise ValueError("Invalid clip artifact or format")
             verified[path]=(manifest,frames)
         args.extend(["-i",str(path.resolve())]);total+=frames
-    filters=";".join(f"[{i}:v:0]setpts=PTS-STARTPTS[v{i}]" for i in range(len(clips)))
-    filters+=";"+"".join(f"[v{i}]" for i in range(len(clips)))+f"concat=n={len(clips)}:v=1:a=0[v]"
     with tempfile.TemporaryDirectory(dir=output.parent) as d:
         staged=Path(d)/"assembled.mp4"
-        subprocess.run(args+["-filter_complex_threads","2","-filter_complex",filters,"-map","[v]","-an","-r",str(fps),
-            "-c:v","libx264","-threads","2","-pix_fmt","yuv420p","-movflags","+faststart",str(staged)],check=True,timeout=timeout,capture_output=True)
+        if copy_single:
+            encode_args=["-map","0:v:0","-an","-sn","-dn","-c:v","copy","-movflags","+faststart"]
+        else:
+            filters=";".join(f"[{i}:v:0]setpts=PTS-STARTPTS[v{i}]" for i in range(len(clips)))
+            filters+=";"+"".join(f"[v{i}]" for i in range(len(clips)))+f"concat=n={len(clips)}:v=1:a=0[v]"
+            encode_args=["-filter_complex_threads","2","-filter_complex",filters,"-map","[v]","-an","-r",str(fps),
+                "-c:v","libx264","-threads","2","-pix_fmt","yuv420p","-movflags","+faststart"]
+        subprocess.run(args+encode_args+[str(staged)],check=True,timeout=timeout,capture_output=True)
         if _probe(staged,timeout)!=(*prefix,total):raise ValueError("Assembled stream does not match plan")
+        if copy_single:_validate_copy_cadence(staged,fps,total,timeout)
         for path,(manifest,_) in verified.items():
             if not verify_stage_artifact(path,manifest):raise ValueError("Input changed during assembly")
         result=fingerprint_stage_artifact(staged)
         os.link(staged,output)
-    return {"frames":total,"fps":fps,"width":width,"height":height,"artifact":result}
+    return {"frames":total,"fps":fps,"width":width,"height":height,"artifact":result,"stream_copied":copy_single}

@@ -24,6 +24,7 @@ class RepeatPosePipeline(unittest.TestCase):
             repeated=materialize_scene_job(**common,reuse_repeated_frames=True)
             self.assertEqual([r["rendered_frames"] for r in reports],[4,2])
             self.assertEqual([r["validated_png_decodes"] for r in reports],[4,2])
+            self.assertEqual([r["png_difference_evaluations"] for r in reports],[3,1])
             qa=inspect_mp4(baseline["path"],luminance=True)
             qb=inspect_mp4(repeated["path"],luminance=True)
             self.assertEqual(qa,qb)
@@ -35,4 +36,10 @@ class RepeatPosePipeline(unittest.TestCase):
             with patch.object(clip_assembly,"verify_stage_artifact",wraps=clip_assembly.verify_stage_artifact) as verify,patch.object(clip_assembly,"_probe",wraps=clip_assembly._probe) as probe:
                 out=clip_assembly.assemble_verified_clips([clip,clip],Path(d)/"combined.mp4",fps=24,width=96,height=96)
             self.assertEqual((out["frames"],verify.call_count,probe.call_count),(8,2,2))
+            copied_path=Path(d)/"copy.mp4"
+            copied=clip_assembly.assemble_verified_clips([clip],copied_path,fps=24,width=96,height=96,copy_single=True)
+            self.assertTrue(copied["stream_copied"])
+            parity=compare_mp4(copied_path,_decode_rgb(repeated["path"],96,96))
+            self.assertTrue(parity["exact"]);self.assertEqual(copied["frames"],4)
+            print("PAIR_DIFFS",[r["png_difference_evaluations"] for r in reports],"STREAM_COPY",copied["stream_copied"],"COPY_EXACT",parity["exact"])
             print("RENDER_COUNTS", [r["rendered_frames"] for r in reports],"EXACT",q["exact"],"SSIM",q["block_luma_ssim"],"ASSEMBLED",out["frames"],"INPUT_HASHES",verify.call_count,"PROBES_INCL_OUTPUT",probe.call_count)
