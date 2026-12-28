@@ -200,20 +200,23 @@ def insert_motion_holds(contract,holds):
     source=contract.get("secondary_poses")
     if source is not None and (not isinstance(source,list) or len(source)!=n):raise ValueError("Invalid secondary motion")
     result={k:deepcopy(v) for k,v in contract.items() if k not in ("poses","secondary_poses","contact_events")}
-    result["poses"]=[];result["hold_ranges"]=[];offsets=[]
+    result["poses"]=[];result["hold_ranges"]=[]
+    events=tuple(contract.get("contact_events",[]))
+    event_frames=set()
+    for event in events:
+        frame=event["frame"]
+        if type(frame) is not int or not 0<=frame<=n:raise ValueError("Invalid contact event")
+        event_frames.add(frame)
+    offsets={}
     if source is not None:result["secondary_poses"]=[]
     for i,pose in enumerate(contract["poses"]):
-        start=len(result["poses"]);offsets.append(start);extra=holds.get(i,0)
+        start=len(result["poses"]);extra=holds.get(i,0)
+        if i in event_frames:offsets[i]=start
         for _ in range(extra+1):
             result["poses"].append(deepcopy(pose))
             if source is not None:result["secondary_poses"].append(deepcopy(source[i]))
         if extra:result["hold_ranges"].append([start,start+extra+1])
-    offsets.append(len(result["poses"]))
+    if n in event_frames:offsets[n]=len(result["poses"])
     if "contact_events" in contract:
-        events=[]
-        for event in contract["contact_events"]:
-            frame=event["frame"]
-            if type(frame) is not int or not 0<=frame<=n:raise ValueError("Invalid contact event")
-            events.append({**event,"frame":offsets[frame]})
-        result["contact_events"]=events
+        result["contact_events"]=[{**event,"frame":offsets[event["frame"]]} for event in events]
     return result
