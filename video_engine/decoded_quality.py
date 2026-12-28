@@ -69,12 +69,13 @@ def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2
         result["av_alignment"]=inspect_av_alignment(path,tolerance_ms=av_tolerance_ms,require_audio=require_audio)
     return result
 
-def compare_mp4(path,reference_frames,*,max_pixels=3840*2160,structural=False,block=8):
+def compare_mp4(path,reference_frames,*,max_pixels=3840*2160,structural=False,block=8,max_frames=None):
     """Compare decoded RGB to exact, ordered reference images. One frame at a time.
 
     MSE/MAE and aggregate PSNR measure pixel error, not perceived quality.
     Reference frame count and dimensions must match the decoded stream.
     """
+    if max_frames is not None and (type(max_frames) is not int or max_frames<1):raise ValueError("Invalid comparison frame limit")
     path,w,h,codec=_metadata(path,max_pixels)
     count=0;squared=absolute=similarity=0.
     worst_mae=-1.;worst_mae_frame=0;worst_ssim=1.;worst_ssim_frame=0
@@ -83,7 +84,9 @@ def compare_mp4(path,reference_frames,*,max_pixels=3840*2160,structural=False,bl
         for ref,actual in zip_longest(reference_frames,decoded,fillvalue=missing):
             if ref is missing or actual is missing:raise ValueError("Reference/decoded frame count mismatch")
             if ref.size!=(w,h):raise ValueError("Reference size mismatch")
-            error=rgb_difference(np.asarray(ref.convert("RGB"),dtype=np.uint8),np.asarray(actual,dtype=np.uint8))
+            if max_frames is not None and count>=max_frames:raise ValueError("Comparison frame limit exceeded")
+            rgb=ref if ref.mode=="RGB" else ref.convert("RGB")
+            error=rgb_difference(np.asarray(rgb,dtype=np.uint8),np.asarray(actual,dtype=np.uint8))
             squared+=float(np.square(error,dtype=np.int32).sum(dtype=np.float64))
             frame_abs=float(error.sum(dtype=np.float64))
             absolute+=frame_abs
