@@ -49,7 +49,7 @@ def _solve_validated(s,t,p,upper,lower):
         elbow=_add(_add(s,_scale(u,along)),_scale(normal,height))
     return ArmPose3D(s,elbow,hand,distance<minimum or distance>maximum)
 
-def sample_arm_motion(shoulder,keyframes,pole_direction,*,steps_per_segment=12,upper=1.,lower=1.):
+def _sample_arm_poses(shoulder,keyframes,pole_direction,*,steps_per_segment=12,upper=1.,lower=1.):
     """Interpolate hand targets with eased segment transitions, solving IK per sample.
 
     Keyframes are uniformly spaced; downstream consumers assign a frame rate.
@@ -62,14 +62,22 @@ def sample_arm_motion(shoulder,keyframes,pole_direction,*,steps_per_segment=12,u
     if not 2<=len(keys)<=128:raise ValueError("Expected 2 to 128 target keyframes")
     shoulder,pole_direction=_vec(shoulder),_vec(pole_direction)
     _validate_lengths(upper,lower)
-    poses=[_solve_validated(shoulder,keys[0],pole_direction,upper,lower)]
+    previous=keys[0]
+    pose=_solve_validated(shoulder,previous,pole_direction,upper,lower)
+    yield pose
     for a,b in zip(keys,keys[1:]):
         delta=_sub(b,a)
         for i in range(1,steps_per_segment+1):
             t=i/steps_per_segment;u=t*t*(3-2*t)
             target=_add(a,_scale(delta,u))
-            poses.append(_solve_validated(shoulder,target,pole_direction,upper,lower))
-    return tuple(poses)
+            if target!=previous:
+                pose=_solve_validated(shoulder,target,pole_direction,upper,lower)
+                previous=target
+            yield pose
+
+def sample_arm_motion(shoulder,keyframes,pole_direction,*,steps_per_segment=12,upper=1.,lower=1.):
+    """Return immutable uniformly sampled poses; reuse consecutive equal targets."""
+    return tuple(_sample_arm_poses(shoulder,keyframes,pole_direction,steps_per_segment=steps_per_segment,upper=upper,lower=lower))
 
 def _pose_contract(fps,poses):
     return {"schema_version":1,"fps":fps,"poses":[{"shoulder":list(p.shoulder),
@@ -78,7 +86,7 @@ def _pose_contract(fps,poses):
 def arm_motion_contract(shoulder,keyframes,pole_direction,*,fps=24,steps_per_segment=12,upper=1.,lower=1.):
     """JSON-ready v1 poses in world coordinates, for a separate renderer."""
     if type(fps) is not int or not 24<=fps<=60:raise ValueError("Invalid motion FPS")
-    poses=sample_arm_motion(shoulder,keyframes,pole_direction,steps_per_segment=steps_per_segment,upper=upper,lower=lower)
+    poses=_sample_arm_poses(shoulder,keyframes,pole_direction,steps_per_segment=steps_per_segment,upper=upper,lower=lower)
     return _pose_contract(fps,poses)
 
 def timed_arm_motion_contract(shoulder,keyframes,pole_direction,*,fps=24,upper=1.,lower=1.):
