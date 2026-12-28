@@ -62,3 +62,10 @@ def sample_arm_motion(shoulder,keyframes,pole_direction,*,steps_per_segment=12,u
             target=_add(a,_scale(_sub(b,a),u))
             poses.append(solve_arm_3d(shoulder,target,pole_direction,upper,lower))
     return tuple(poses)
+
+def arm_motion_contract(shoulder,keyframes,pole_direction,*,fps=24,steps_per_segment=12,upper=1.,lower=1.):
+    """JSON-ready v1 poses in world coordinates, for a separate renderer."""
+    if type(fps) is not int or not 24<=fps<=60:raise ValueError("Invalid motion FPS")
+    poses=sample_arm_motion(shoulder,keyframes,pole_direction,steps_per_segment=steps_per_segment,upper=upper,lower=lower)
+    return {"schema_version":1,"fps":fps,"poses":[{"shoulder":list(p.shoulder),
+        "elbow":list(p.elbow),"hand":list(p.hand),"clamped":p.clamped} for p in poses]}
