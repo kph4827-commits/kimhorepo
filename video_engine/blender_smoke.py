@@ -94,6 +94,13 @@ def _inspect_motion_pngs(root,frames,resolution,*,stats=None):
     if stats is not None:stats["png_difference_evaluations"]=len(pair_changes)
     return changes,sizes,unique,decoded
 
+def _write_motion_input(path,motion):
+    """Serialize only fields consumed by the Blender script, without a JSON string copy."""
+    payload={"poses":motion["poses"]}
+    if motion.get("secondary_poses") is not None:payload["secondary_poses"]=motion["secondary_poses"]
+    with path.open("w",encoding="utf-8") as f:json.dump(payload,f,separators=(",",":"))
+    return path.stat().st_size
+
 def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion=None,output_path=None,resolution=(96,96),samples=2,camera="wide",lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False):
     """Bounded CPU animation test of an original asset, not full-quality output."""
     if type(frames) is not int or not 2<=frames<=24 or type(fps) is not int or not 24<=fps<=60:
@@ -217,7 +224,7 @@ if lighting=="dramatic":
     script_text=_SCENE.rsplit("bpy.ops.render.render(write_still=True)",1)[0]+f"\nscene.render.resolution_x={width}\nscene.render.resolution_y={height}\nscene.cycles.samples={samples}\nscene.render.use_persistent_data={persistent_data}\nscene.render.image_settings.compression={png_compression}\n"+preset+tail
     with tempfile.TemporaryDirectory() as d:
         root=Path(d);script=root/"motion.py";script.write_text(script_text,encoding="utf-8")
-        if motion is not None:(root/"poses.json").write_text(json.dumps(motion),encoding="utf-8")
+        input_bytes=_write_motion_input(root/"poses.json",motion) if motion is not None else 0
         subprocess.run([exe,"-b","-t","2","--factory-startup","--python-exit-code","1","--python",str(script),"--",str(root)],
                        capture_output=True,timeout=timeout,check=True)
         renders=json.loads((root/"render_stats.json").read_text())["renders"] if motion is not None else frames
@@ -226,7 +233,7 @@ if lighting=="dramatic":
         changes,sizes,unique,decoded=_inspect_motion_pngs(root,frames,(width,height),stats=stats)
         if not changes or ((max(changes) if motion is not None else min(changes))<=.001 and not (reuse_static_frames and renders==1)):raise ValueError("Motion frames did not change")
         report={"status":"pass","device":"CPU","frames":frames,"fps":fps,"resolution":[width,height],"samples":samples,"camera":camera,"lighting":lighting,"persistent_data":persistent_data,"png_compression":png_compression,"reuse_repeated_frames":reuse_repeated_frames,"rendered_frames":renders,"reused_frames":frames-renders,"arms":2 if motion is not None and motion.get("secondary_poses") is not None else 1,
-                "minimum_frame_change":min(changes),"mean_frame_change":sum(changes)/len(changes),"total_bytes":sum(sizes),"unique_png_bytes":sum(unique.values()),"unique_png_files":len(unique),"validated_png_decodes":decoded,**stats}
+                "minimum_frame_change":min(changes),"mean_frame_change":sum(changes)/len(changes),"total_bytes":sum(sizes),"unique_png_bytes":sum(unique.values()),"unique_png_files":len(unique),"validated_png_decodes":decoded,"motion_input_bytes":input_bytes,**stats}
         if encode:
             output=root/"motion.mp4"
             subprocess.run(["ffmpeg","-nostdin","-v","error","-threads","2","-framerate",str(fps),
