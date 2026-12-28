@@ -183,7 +183,7 @@ for index,pose in enumerate(poses):
         key=(pose_key(pose),pose_key(secondary[index]) if secondary is not None else None)
         source_index=prior.get(key)
         if source_index is None:prior[key]=index
-    elif REUSE and index and pose==poses[index-1] and (secondary is None or secondary[index]==secondary[index-1]):
+    elif REUSE and index and pose_key(pose)==pose_key(poses[index-1]) and (secondary is None or pose_key(secondary[index])==pose_key(secondary[index-1])):
         source_index=index-1
     if source_index is not None:
         source=output+("/frame_%03d.png"%source_index);dest=output+("/frame_%03d.png"%index)
