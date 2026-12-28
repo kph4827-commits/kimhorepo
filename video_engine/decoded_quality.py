@@ -42,7 +42,7 @@ def _decode_rgb(path,w,h):
 def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2160,expected_fps=None,tolerance_ms=1.,av_tolerance_ms=None,require_audio=True,vfr_gap_limits=None,reference_timestamps=None,relative_timestamps=True,luminance=False,regions=None,hold_ranges=None,max_hold_change=.003):
     if expected_fps is not None and vfr_gap_limits is not None:raise ValueError("Choose CFR or VFR timing policy")
     path,w,h,codec=_metadata(path,max_pixels)
-    acc=TemporalAccumulator(static_threshold=static_threshold,cut_threshold=cut_threshold)
+    acc=TemporalAccumulator(static_threshold=static_threshold,cut_threshold=cut_threshold,reuse_difference_buffer=True)
     if type(luminance) is not bool:raise ValueError("Invalid luminance option")
     luma=LuminanceAccumulator() if luminance else None
     regional=RegionDifferenceAccumulator(regions) if regions is not None else None

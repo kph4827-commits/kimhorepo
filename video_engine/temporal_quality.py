@@ -3,21 +3,24 @@ from math import isfinite
 import numpy as np
 
 
-def rgb_difference(current,previous):
+def rgb_difference(current,previous,*,out=None):
     """Exact uint8 RGB subtraction in signed storage, absolute in-place."""
-    difference=np.subtract(current,previous,dtype=np.int16)
+    if out is not None and (out.dtype!=np.int16 or out.shape!=current.shape):raise ValueError("Invalid difference buffer")
+    difference=np.subtract(current,previous,dtype=np.int16,out=out)
     np.abs(difference,out=difference)
     return difference
 
 class TemporalAccumulator:
     """Incremental diagnostic; stores only the previous frame and counters."""
-    def __init__(self,*,static_threshold=.003,cut_threshold=.32):
+    def __init__(self,*,static_threshold=.003,cut_threshold=.32,reuse_difference_buffer=False):
         if not all(isfinite(v) for v in (static_threshold,cut_threshold)) or not (
             0 <= static_threshold < cut_threshold <= 1
         ):
             raise ValueError("Invalid thresholds")
         self.static_threshold=static_threshold
         self.cut_threshold=cut_threshold
+        if type(reuse_difference_buffer) is not bool:raise ValueError("Invalid difference reuse setting")
+        self._reuse_difference=reuse_difference_buffer;self._difference=None
         self.previous=None
         self.count=self.static=self.cuts=self.run=self.longest=0
         self.motion_total=0.
@@ -30,7 +33,9 @@ class TemporalAccumulator:
         if self.previous is not None:
             if current.shape!=self.previous.shape:
                 raise ValueError("Inconsistent frame size")
-            difference=rgb_difference(current,self.previous)
+            if self._reuse_difference and self._difference is None:self._difference=np.empty(current.shape,dtype=np.int16)
+            # Opt-in callers consume the returned buffer before the next add.
+            difference=rgb_difference(current,self.previous,out=self._difference)
             change=float(difference.mean()/255)
             if change>=self.cut_threshold:
                 self.cuts+=1;self.run=0
