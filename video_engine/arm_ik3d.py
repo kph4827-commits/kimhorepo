@@ -107,3 +107,26 @@ def moving_shoulder_contract(keyframes,pole_direction,*,fps=24,upper=1.,lower=1.
     for pose,origin in zip(local["poses"],origins):
         for joint in ("shoulder","elbow","hand"):pose[joint]=list(_add(pose[joint],origin))
     return local
+
+def combine_bimanual_motion(primary,secondary,*,contact_distance=.15):
+    """Combine synchronized arm contracts and flag close-hand contact candidates."""
+    from copy import deepcopy
+    from math import dist
+    if type(contact_distance) not in (int,float) or not isfinite(contact_distance) or not 0<contact_distance<=2:
+        raise ValueError("Invalid contact distance")
+    for c in (primary,secondary):
+        if not isinstance(c,dict) or c.get("schema_version")!=1 or type(c.get("fps")) is not int or not 24<=c["fps"]<=60 or not isinstance(c.get("poses"),list) or not 2<=len(c["poses"])<=100000:
+            raise ValueError("Invalid motion contract")
+        for p in c["poses"]:
+            if not isinstance(p,dict):raise ValueError("Invalid pose")
+            for name in ("shoulder","elbow","hand"):_vec(p[name])
+    if primary["fps"]!=secondary["fps"] or len(primary["poses"])!=len(secondary["poses"]):raise ValueError("Unsynchronized arms")
+    contacts=[];active=False
+    for i,(a,b) in enumerate(zip(primary["poses"],secondary["poses"])):
+        close=dist(a["hand"],b["hand"])<=contact_distance
+        if close and not active:contacts.append({"frame":i,"event":"contact_candidate_start"})
+        if active and not close:contacts.append({"frame":i,"event":"contact_candidate_end"})
+        active=close
+    if active:contacts.append({"frame":len(primary["poses"]),"event":"contact_candidate_end"})
+    return {"schema_version":1,"fps":primary["fps"],"poses":deepcopy(primary["poses"]),
+        "secondary_poses":deepcopy(secondary["poses"]),"contact_events":contacts}
