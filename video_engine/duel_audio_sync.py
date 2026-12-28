@@ -33,8 +33,9 @@ def assess_impact_onsets(samples,rate,audio_start,contacts,*,max_audio_offset_ms
             if lo<0 or hi>len(samples) or hi-lo<3*block:
                 row.update(status="inconclusive",reason="insufficient_audio_coverage")
             else:
-                starts=list(range(lo,hi-block+1,block))
-                rms=[float(np.sqrt(np.mean(samples[k:k+block]**2))) for k in starts]
+                starts=range(lo,hi-block+1,block)
+                blocks=samples[lo:lo+len(starts)*block].reshape(-1,block)
+                rms=np.sqrt(np.mean(np.square(blocks),axis=1))
                 if rms[0]>=threshold:
                     row.update(status="inconclusive",reason="energy_at_window_start")
                 else:
