@@ -280,11 +280,12 @@ def insert_motion_holds(contract,holds):
     return result
 
 
-def motion_speed_report(contract,*,max_speed=None,max_idle_pairs=None,max_acceleration=None,max_path_length=None,max_clamped_fraction=None,max_bone_variation=None):
+def motion_speed_report(contract,*,max_speed=None,max_idle_pairs=None,max_acceleration=None,max_path_length=None,max_clamped_fraction=None,max_bone_variation=None,max_elbow_speed=None):
     """Stream hand speeds in world coordinate units/sec, without per-frame arrays."""
     from math import dist
     if max_speed is not None and (type(max_speed) not in (int,float) or not isfinite(max_speed) or max_speed<0):raise ValueError("Invalid speed limit")
     if max_idle_pairs is not None and (type(max_idle_pairs) is not int or max_idle_pairs<0):raise ValueError("Invalid idle limit")
+    if max_elbow_speed is not None and (type(max_elbow_speed) not in (int,float) or not isfinite(max_elbow_speed) or max_elbow_speed<0):raise ValueError("Invalid elbow speed limit")
     if max_bone_variation is not None and (type(max_bone_variation) not in (int,float) or not isfinite(max_bone_variation) or max_bone_variation<0):raise ValueError("Invalid bone variation limit")
     if max_clamped_fraction is not None and (type(max_clamped_fraction) not in (int,float) or not isfinite(max_clamped_fraction) or not 0<=max_clamped_fraction<=1):raise ValueError("Invalid clamped fraction limit")
     if max_path_length is not None and (type(max_path_length) not in (int,float) or not isfinite(max_path_length) or max_path_length<0):raise ValueError("Invalid path length limit")
@@ -297,6 +298,7 @@ def motion_speed_report(contract,*,max_speed=None,max_idle_pairs=None,max_accele
     if secondary is not None and (not isinstance(secondary,list) or len(secondary)!=len(primary)):raise ValueError("Unsynchronized arms")
     def summarize(poses):
         previous=previous_velocity=None;peak=total=peak_acceleration=0.;over=idle=longest_idle=acceleration_over=clamped=0
+        prior_elbow=None;peak_elbow=0.;elbow_over=0
         prior_geometry=None;minimum=[float("inf")]*2;maximum=[0.]*2
         for pose in poses:
             if packed:
@@ -307,6 +309,14 @@ def motion_speed_report(contract,*,max_speed=None,max_idle_pairs=None,max_accele
                 if not isinstance(pose,dict) or not isinstance(pose.get("hand"),(list,tuple)):raise ValueError("Invalid hand pose")
                 hand=tuple(pose["hand"])
             _validate_xyz(hand)
+            if max_elbow_speed is not None:
+                value=pose[3:6] if packed else pose.get("elbow")
+                if not isinstance(value,(list,tuple)):raise ValueError("Invalid elbow pose")
+                elbow=tuple(value);_validate_xyz(elbow)
+                if prior_elbow is not None and elbow!=prior_elbow:
+                    speed=dist(prior_elbow,elbow)*fps
+                    peak_elbow=max(peak_elbow,speed);elbow_over+=speed>max_elbow_speed
+                prior_elbow=elbow
             if max_bone_variation is not None:
                 if packed:shoulder,elbow=tuple(pose[:3]),tuple(pose[3:6])
                 else:
@@ -358,6 +368,9 @@ def motion_speed_report(contract,*,max_speed=None,max_idle_pairs=None,max_accele
             result.update(upper_length_range=[minimum[0],maximum[0]],lower_length_range=[minimum[1],maximum[1]],
                           max_bone_variation=variation,bone_variation_passed=variation<=max_bone_variation)
             result["passed"]=result["passed"] and result["bone_variation_passed"]
+        if max_elbow_speed is not None:
+            result.update(peak_elbow_speed=peak_elbow,over_elbow_speed_pairs=elbow_over,elbow_speed_passed=elbow_over==0)
+            result["passed"]=result["passed"] and result["elbow_speed_passed"]
         return result
     hands={"primary":summarize(primary)}
     if secondary is not None:hands["secondary"]=summarize(secondary)
