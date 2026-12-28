@@ -22,6 +22,11 @@ def _index(report):
     if not results:raise ValueError("Empty benchmark")
     return results
 
+def _mode(report):
+    mode=report.get("manifest_provenance",{}).get("input_mode","stream")
+    if mode not in ("stream","cached_preflight"):raise ValueError("Unknown benchmark input mode")
+    return mode
+
 def compare_benchmark_reports(baseline,current,*,max_time_increase=.20,max_size_increase=.10,max_mse_increase=1.,time_noise_seconds=0.,max_relative_mad=None):
     """Reject changes to host metadata, per-scene geometry, frame hash or trials.
 
@@ -37,6 +42,7 @@ def compare_benchmark_reports(baseline,current,*,max_time_increase=.20,max_size_
     if max_relative_mad is not None:_number(max_relative_mad)
     if not baseline.get("environment") or baseline["environment"]!=current.get("environment"):
         raise ValueError("Benchmark environment mismatch")
+    if _mode(baseline)!=_mode(current):raise ValueError("Benchmark input mode mismatch")
     a,b=_index(baseline),_index(current)
     if a.keys()!=b.keys():raise ValueError("Scene/profile set mismatch")
     rows=[]
@@ -65,6 +71,8 @@ def historical_benchmark_baseline(reports):
     if not 3<=len(reports)<=100:raise ValueError("Expected 3–100 historical reports")
     env=reports[0].get("environment")
     if not env or any(r.get("environment")!=env for r in reports):raise ValueError("Benchmark environment mismatch")
+    mode=_mode(reports[0])
+    if any(_mode(r)!=mode for r in reports):raise ValueError("Benchmark input mode mismatch")
     indices=[_index(r) for r in reports];first=indices[0]
     if any(idx.keys()!=first.keys() for idx in indices):raise ValueError("Scene/profile set mismatch")
     scenes={}
@@ -78,5 +86,5 @@ def historical_benchmark_baseline(reports):
         scene["measurements"].append({"profile":{"crf":crf,"preset":preset},"frames":frames,"repetitions":repetitions,
             "input_sha256":digest,"median_seconds":median(row[1] for row in rows),
             "median_output_bytes":median(row[2] for row in rows),"rgb_quality":{"median_mse":median(row[3] for row in rows)}})
-    return {"schema_version":1,"environment":dict(env),"scenes":list(scenes.values()),"historical_runs":len(reports),
+    return {"schema_version":1,"environment":dict(env),"scenes":list(scenes.values()),"historical_runs":len(reports),"manifest_provenance":{"input_mode":mode},
             "notes":"Median of compatible historical run medians, not a single encoding run."}

@@ -29,6 +29,7 @@ def main(argv=None):
     parser.add_argument("--max-relative-mad",type=float,default=.1)
     parser.add_argument("--time-budget",type=float)
     parser.add_argument("--scene-manifest",type=Path)
+    parser.add_argument("--cache-mib",type=int,default=0)
     parser.add_argument("--baseline",type=Path)
     parser.add_argument("--max-time-increase",type=float,default=.2)
     parser.add_argument("--max-size-increase",type=float,default=.1)
@@ -49,12 +50,13 @@ def main(argv=None):
                 draw.rectangle((x,y,x+box-1,y+box-1),fill=(220,80,40,255))
                 yield image.tobytes()
         scene=BenchmarkScene("synthetic-moving-box-v1",frames,w,h,args.fps)
-        scenes=[scene];limit=n;protected=set();baseline=None;manifest_digest=None
+        scenes=[scene];limit=n;protected=set();baseline=None;manifest_digest=None;manifest_details={}
+        if not 0<=args.cache_mib<=128 or (args.cache_mib and args.scene_manifest is None):raise ValueError("Cache requires a manifest and 0–128 MiB")
         if args.scene_manifest is not None:
             from .benchmark_manifest import load_benchmark_manifest
             if args.scene_manifest.stat().st_size>65536:raise ValueError("Manifest too large")
             manifest_digest=hashlib.sha256(args.scene_manifest.read_bytes()).hexdigest()
-            scenes,protected=load_benchmark_manifest(args.scene_manifest);limit=120
+            scenes,protected=load_benchmark_manifest(args.scene_manifest,cache_bytes=args.cache_mib*1024**2,details=manifest_details);limit=120
             if hashlib.sha256(args.scene_manifest.read_bytes()).hexdigest()!=manifest_digest:raise ValueError("Manifest changed during preflight")
         if args.baseline is not None:
             b=args.baseline.resolve(strict=True);protected.add(b)
@@ -70,7 +72,7 @@ def main(argv=None):
         else:report=run(args.destination)
         if manifest_digest is not None:
             if hashlib.sha256(args.scene_manifest.read_bytes()).hexdigest()!=manifest_digest:raise ValueError("Manifest changed during benchmark")
-            report["manifest_provenance"]={"sha256":manifest_digest,"scene_count":len(scenes)}
+            report["manifest_provenance"]={"sha256":manifest_digest,"scene_count":len(scenes),**manifest_details}
 
         output={"stability":report["stability"]}
         code=0 if report["stability"]["status"]=="stable" else 3
