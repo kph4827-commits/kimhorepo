@@ -14,10 +14,10 @@ def _vec(value):
     v=tuple(value)
     _validate_xyz(v)
     return tuple(float(x) for x in v)
-def _dot(a,b):return sum(x*y for x,y in zip(a,b))
-def _scale(a,k):return tuple(x*k for x in a)
-def _sub(a,b):return tuple(x-y for x,y in zip(a,b))
-def _add(a,b):return tuple(x+y for x,y in zip(a,b))
+def _dot(a,b):return sum((a[0]*b[0],a[1]*b[1],a[2]*b[2]))
+def _scale(a,k):return (a[0]*k,a[1]*k,a[2]*k)
+def _sub(a,b):return (a[0]-b[0],a[1]-b[1],a[2]-b[2])
+def _add(a,b):return (a[0]+b[0],a[1]+b[1],a[2]+b[2])
 def _unit(v):
     n=hypot(*v)
     return _scale(v,1/n) if n>1e-12 else None
@@ -84,7 +84,10 @@ def _eased_segment(a,b,steps,start,stop,easing="smooth"):
         yield from repeat(_add(a,_scale(delta,0.0)),stop-start)
         return
     for i in range(start,stop):
-        t=i/steps;u=t if easing=="linear" else t*t*(3-2*t)
+        t=i/steps
+        if easing=="linear":u=t
+        elif easing=="smoother":u=t*t*t*(t*(6*t-15)+10)
+        else:u=t*t*(3-2*t)
         yield _add(a,_scale(delta,u))
 
 
@@ -94,7 +97,7 @@ def _sample_arm_poses(shoulder,keyframes,pole_direction,*,steps_per_segment=12,u
     Keyframes are uniformly spaced; downstream consumers assign a frame rate.
     Includes both boundary poses, with shared segment boundaries emitted once.
     """
-    if easing not in ("smooth","linear"):raise ValueError("Invalid motion easing")
+    if easing not in ("smooth","linear","smoother"):raise ValueError("Invalid motion easing")
     if type(steps_per_segment) is not int or not 1<=steps_per_segment<=240:
         raise ValueError("Invalid motion sampling interval")
     from itertools import islice
@@ -126,7 +129,7 @@ def timed_arm_motion_contract(shoulder,keyframes,pole_direction,*,fps=24,upper=1
     """Frame-indexed targets, including both endpoints with variable segment lengths."""
     from itertools import islice
     if type(fps) is not int or not 24<=fps<=60:raise ValueError("Invalid motion FPS")
-    if easing not in ("smooth","linear"):raise ValueError("Invalid motion easing")
+    if easing not in ("smooth","linear","smoother"):raise ValueError("Invalid motion easing")
     keys=list(islice(keyframes,129))
     if not 2<=len(keys)<=128:raise ValueError("Expected 2 to 128 keyframes")
     parsed=[]
