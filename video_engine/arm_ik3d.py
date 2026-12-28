@@ -280,11 +280,12 @@ def insert_motion_holds(contract,holds):
     return result
 
 
-def motion_speed_report(contract,*,max_speed=None,max_idle_pairs=None,max_acceleration=None):
+def motion_speed_report(contract,*,max_speed=None,max_idle_pairs=None,max_acceleration=None,max_path_length=None):
     """Stream hand speeds in world coordinate units/sec, without per-frame arrays."""
     from math import dist
     if max_speed is not None and (type(max_speed) not in (int,float) or not isfinite(max_speed) or max_speed<0):raise ValueError("Invalid speed limit")
     if max_idle_pairs is not None and (type(max_idle_pairs) is not int or max_idle_pairs<0):raise ValueError("Invalid idle limit")
+    if max_path_length is not None and (type(max_path_length) not in (int,float) or not isfinite(max_path_length) or max_path_length<0):raise ValueError("Invalid path length limit")
     if max_acceleration is not None and (type(max_acceleration) not in (int,float) or not isfinite(max_acceleration) or max_acceleration<0):raise ValueError("Invalid acceleration limit")
     if not isinstance(contract,dict) or contract.get("schema_version")!=1 or type(contract.get("fps")) is not int or not 24<=contract["fps"]<=60:raise ValueError("Invalid motion contract")
     packed=contract.get("format")=="packed_pose_v1"
@@ -326,6 +327,10 @@ def motion_speed_report(contract,*,max_speed=None,max_idle_pairs=None,max_accele
             result.update(peak_acceleration=peak_acceleration,acceleration_samples=len(poses)-2,
                           over_acceleration_pairs=acceleration_over,acceleration_passed=acceleration_over==0)
             result["passed"]=result["passed"] and result["acceleration_passed"]
+        if max_path_length is not None:
+            distance=total/fps
+            result.update(path_length=distance,path_length_passed=distance<=max_path_length)
+            result["passed"]=result["passed"] and result["path_length_passed"]
         return result
     hands={"primary":summarize(primary)}
     if secondary is not None:hands["secondary"]=summarize(secondary)
