@@ -63,11 +63,15 @@ def render_blender_cpu_smoke(*,timeout=60):
         version=subprocess.check_output([exe,"--version"],timeout=10,text=True).splitlines()[0]
         return {"status":"pass","device":"CPU","resolution":size,"contrast":contrast,"bytes":output.stat().st_size,"blender":version}
 
-def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion=None,output_path=None):
+def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion=None,output_path=None,resolution=(96,96),samples=2):
     """Bounded CPU animation test of an original asset, not full-quality output."""
     if type(frames) is not int or not 2<=frames<=24 or type(fps) is not int or not 24<=fps<=60:
         raise ValueError("Invalid frame count or FPS")
     if type(timeout) is not int or not 1<=timeout<=120:raise ValueError("Invalid timeout")
+    if not isinstance(resolution,(tuple,list)) or len(resolution)!=2 or any(type(v) is not int or not 64<=v<=512 or v%2 for v in resolution):
+        raise ValueError("Resolution must be even dimensions in 64..512")
+    if type(samples) is not int or not 1<=samples<=32:raise ValueError("Invalid render sample count")
+    width,height=resolution
     if output_path is not None and not encode:raise ValueError("Output path requires encoding")
     if output_path is not None:
         output_path=Path(output_path)
@@ -124,7 +128,7 @@ for index,pose in enumerate(poses):
     scene.render.filepath=output+("/frame_%03d.png"%index)
     bpy.ops.render.render(write_still=True)
 """.replace("FPS",str(fps))
-    script_text=_SCENE.rsplit("bpy.ops.render.render(write_still=True)",1)[0]+tail
+    script_text=_SCENE.rsplit("bpy.ops.render.render(write_still=True)",1)[0]+f"\nscene.render.resolution_x={width}\nscene.render.resolution_y={height}\nscene.cycles.samples={samples}\n"+tail
     with tempfile.TemporaryDirectory() as d:
         root=Path(d);script=root/"motion.py";script.write_text(script_text,encoding="utf-8")
         if motion is not None:(root/"poses.json").write_text(json.dumps(motion),encoding="utf-8")
@@ -135,12 +139,12 @@ for index,pose in enumerate(poses):
             path=root/("frame_%03d.png"%index)
             with Image.open(path) as image:
                 rgb=image.convert("RGB")
-            if rgb.size!=(96,96) or max(ImageStat.Stat(rgb).stddev)<5:raise ValueError("Invalid motion frame")
+            if rgb.size!=(width,height) or max(ImageStat.Stat(rgb).stddev)<5:raise ValueError("Invalid motion frame")
             if previous is not None:
                 changes.append(sum(ImageStat.Stat(ImageChops.difference(rgb,previous)).mean)/(3*255))
             sizes.append(path.stat().st_size);previous=rgb
         if not changes or (max(changes) if motion is not None else min(changes))<=.001:raise ValueError("Motion frames did not change")
-        report={"status":"pass","device":"CPU","frames":frames,"fps":fps,"resolution":[96,96],
+        report={"status":"pass","device":"CPU","frames":frames,"fps":fps,"resolution":[width,height],"samples":samples,
                 "minimum_frame_change":min(changes),"mean_frame_change":sum(changes)/len(changes),"total_bytes":sum(sizes)}
         if encode:
             output=root/"motion.mp4"
@@ -150,7 +154,7 @@ for index,pose in enumerate(poses):
             probe=json.loads(subprocess.check_output(["ffprobe","-v","error","-count_frames","-select_streams","v:0",
                 "-show_entries","stream=codec_name,width,height,avg_frame_rate,nb_read_frames,pix_fmt","-of","json",str(output)],timeout=timeout))
             stream=probe["streams"][0]
-            if (stream["codec_name"],stream["width"],stream["height"],int(stream["nb_read_frames"]),Fraction(stream["avg_frame_rate"]),stream["pix_fmt"])!=("h264",96,96,frames,Fraction(fps),"yuv420p"):
+            if (stream["codec_name"],stream["width"],stream["height"],int(stream["nb_read_frames"]),Fraction(stream["avg_frame_rate"]),stream["pix_fmt"])!=("h264",width,height,frames,Fraction(fps),"yuv420p"):
                 raise ValueError("Unexpected encoded motion stream")
             report["encoded"]={"codec":"h264","frames":frames,"fps":fps,"bytes":output.stat().st_size,"duration_seconds":frames/fps}
             if output_path is not None:
