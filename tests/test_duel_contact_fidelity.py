@@ -1,14 +1,16 @@
 import unittest
 from video_engine.damping_cli import original_cases,render_smoke
-from video_engine.duel_render_fidelity import contact_sample_indices
+from video_engine.duel_render_fidelity import contact_sample_indices,assess_contact_visibility
 class ContactFidelityTests(unittest.TestCase):
     def test_contact_regions_actual(self):
-        r=render_smoke(original_cases()[:1],seconds=2,contact_regions=True)
+        r=render_smoke(original_cases()[:1],seconds=2,contact_regions=True,min_contact_visible_fraction=.8)
         self.assertTrue(r["passed"],r)
         for row in r["renders"]:
             f=row["fidelity"];self.assertEqual(f["contact_coverage"],{"contacts":2,"sampled_contacts":2})
             zones=[s["regions"]["contact_zone"] for s in f["samples"] if "contact_zone" in s["regions"]]
             self.assertTrue(zones)
+            self.assertEqual(f["contact_visibility"]["verified_contacts"],2)
+            self.assertEqual(f["status"],"pass")
             self.assertTrue(all(0<z["visible_fraction"]<=1 and len(z["center_xy"])==2 for z in zones))
             self.assertTrue(all(z["pixels"]>0 for z in zones))
             self.assertTrue(any(s["regions"]["blue_suit"]["pixels"]>=100 for s in f["samples"]))
@@ -27,3 +29,16 @@ class ContactFidelityTests(unittest.TestCase):
         self.assertGreater(zoom,1)
         self.assertAlmostEqual(x/zoom+(640-640/zoom)*px,event.x/2)
         self.assertAlmostEqual(y/zoom+(360-360/zoom)*py,event.y/2)
+    def test_visibility_inconclusive_and_multiple_contacts(self):
+        from types import SimpleNamespace
+        events=[SimpleNamespace(phase=.5),SimpleNamespace(phase=.54)]
+        def row(frame,phase,frac):
+            return {"frame":frame,"phase_seconds":phase,"contact_zones":[{"contact_index":i,"visible_fraction":frac,"mae":1.} for i in range(2)]}
+        rows=[row(12,.5,.2),row(13,13/24,1.)]
+        r=assess_contact_visibility(events,rows,.8,selected_contacts=2)
+        self.assertEqual(r["status"],"inconclusive");self.assertEqual(r["verified_contacts"],1)
+        self.assertEqual(r["contacts"][0]["nearest_frame"],12)
+        self.assertEqual(r["contacts"][1]["nearest_frame"],13)
+        r=assess_contact_visibility(events,[row(12,.5,1.),row(13,13/24,1.)],.8,selected_contacts=1)
+        self.assertEqual(r["verified_contacts"],1);self.assertIsNone(r["contacts"][1]["nearest_frame"])
+        self.assertEqual(assess_contact_visibility([],[],.8,selected_contacts=0)["status"],"inconclusive")

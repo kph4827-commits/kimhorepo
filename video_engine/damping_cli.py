@@ -28,7 +28,7 @@ def original_cases():
     compact=replace(wide,root_beats=(RootBeat(0,0,0),RootBeat(.45,-10,15),RootBeat(.85,28,-18),RootBeat(1.4,-20,-3),RootBeat(2,0,0)))
     return (("wide",wide),("compact",compact))
 
-def render_smoke(cases,*,seconds=2.,verify_pixels=False,contact_regions=False):
+def render_smoke(cases,*,seconds=2.,verify_pixels=False,contact_regions=False,min_contact_visible_fraction=None):
     """Render baseline and selected original motion; inspect actual streams.
 
     Smoke verification checks export integrity, not perceptual quality or
@@ -38,6 +38,7 @@ def render_smoke(cases,*,seconds=2.,verify_pixels=False,contact_regions=False):
     from .duel_movie import make_duel
     from .probe import inspect_video
     if not isfinite(seconds) or not .25<=seconds<=2:raise ValueError("Invalid smoke length")
+    if min_contact_visible_fraction is not None and not contact_regions:raise ValueError("Visibility gate requires contact regions")
     cases=tuple(cases)
     if not 1<=len(cases)<=2:raise ValueError("Smoke supports at most two cases")
     chosen,_=evaluate_damping_suite(cases,1280,720)
@@ -54,7 +55,7 @@ def render_smoke(cases,*,seconds=2.,verify_pixels=False,contact_regions=False):
                 row={"case":name,"variant":variant,"frames":n,"container_frames":actual,"bytes":p.stat().st_size,"passed":ok}
                 if (verify_pixels or contact_regions) and ok:
                     from .duel_render_fidelity import inspect_duel_fidelity
-                    row["fidelity"]=inspect_duel_fidelity(p,pattern,n,contact_samples=contact_regions,regional_metrics=contact_regions,max_region_mae=15. if contact_regions else None)
+                    row["fidelity"]=inspect_duel_fidelity(p,pattern,n,contact_samples=contact_regions,regional_metrics=contact_regions,max_region_mae=15. if contact_regions else None,min_contact_visible_fraction=min_contact_visible_fraction)
                     row["passed"]=row["passed"] and row["fidelity"]["passed"]
                 results.append(row)
     return {"passed":all(r["passed"] for r in results),"renders":results}
@@ -65,6 +66,7 @@ def main(argv=None):
     p.add_argument("--render-smoke",action="store_true")
     p.add_argument("--verify-pixels",action="store_true")
     p.add_argument("--contact-regions",action="store_true")
+    p.add_argument("--min-contact-visible-fraction",type=float)
     a=p.parse_args(argv)
     try:
         baseline=None
@@ -75,7 +77,8 @@ def main(argv=None):
         cases=original_cases()
         with TemporaryDirectory(dir=a.destination.parent) as d:report=write_damping_suite_report(cases,1280,720,Path(d)/"report.json")
         if baseline is not None:report["regression"]=compare_damping_reports(baseline,report)
-        if a.render_smoke or a.verify_pixels or a.contact_regions:report["render_smoke"]=render_smoke(cases,verify_pixels=a.verify_pixels,contact_regions=a.contact_regions)
+        if a.min_contact_visible_fraction is not None and not a.contact_regions:raise ValueError("Visibility gate requires --contact-regions")
+        if a.render_smoke or a.verify_pixels or a.contact_regions:report["render_smoke"]=render_smoke(cases,verify_pixels=a.verify_pixels,contact_regions=a.contact_regions,min_contact_visible_fraction=a.min_contact_visible_fraction)
         _atomic_report(report,a.destination)
         passed=report["evaluation"]["passed"] and report.get("regression",{}).get("passed",True) and report.get("render_smoke",{}).get("passed",True)
         print(json.dumps({"passed":passed,"case_count":len(cases)}))

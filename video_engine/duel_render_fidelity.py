@@ -15,7 +15,7 @@ def contact_sample_indices(pattern,frame_count):
         indices.update(k for k in (center-1,center,center+1) if 0<=k<frame_count)
     return tuple(sorted(indices)),len(contacts),len(chosen)
 
-def inspect_duel_fidelity(movie,pattern,frame_count,*,indices=None,max_frame_mae=8.,contact_samples=False,regional_metrics=False,max_region_mae=None):
+def inspect_duel_fidelity(movie,pattern,frame_count,*,indices=None,max_frame_mae=8.,contact_samples=False,regional_metrics=False,max_region_mae=None,min_contact_visible_fraction=None):
     """Preview preset only. Compare decoded frames by requested frame index.
 
     This tests export fidelity, not whether the choreography is perceptually
@@ -24,6 +24,7 @@ def inspect_duel_fidelity(movie,pattern,frame_count,*,indices=None,max_frame_mae
     if type(frame_count) is not int or not 1<=frame_count<=48:raise ValueError("Expected preview smoke frame count")
     if not isfinite(max_frame_mae) or not 0<=max_frame_mae<=255:raise ValueError("Invalid MAE gate")
     if type(contact_samples) is not bool or type(regional_metrics) is not bool or (max_region_mae is not None and (not regional_metrics or not isfinite(max_region_mae) or not 0<=max_region_mae<=255)):raise ValueError("Invalid regional policy")
+    if min_contact_visible_fraction is not None and (not contact_samples or not regional_metrics or type(min_contact_visible_fraction) not in (int,float) or not isfinite(min_contact_visible_fraction) or not 0<min_contact_visible_fraction<=1):raise ValueError("Visibility gate requires contact samples and regions")
     if contact_samples and indices is not None:raise ValueError("Choose contact or explicit indices")
     coverage=None
     if contact_samples:
@@ -41,7 +42,7 @@ def inspect_duel_fidelity(movie,pattern,frame_count,*,indices=None,max_frame_mae
     rows=[]
     if regional_metrics:
         from .duel_contact import duel_contacts
-        events=duel_contacts(1280,720,True,style=pattern)
+        events=[e for e in duel_contacts(1280,720,True,style=pattern) if e.phase<frame_count/24]
     for j,i in enumerate(selected):
         expected=np.asarray(duel_frame(i/24,w,h,ik=True,contact_vfx=True,style=pattern).convert("RGB"),dtype=np.int16)
         decoded=np.frombuffer(raw[j*stride:(j+1)*stride],dtype=np.uint8).reshape(h,w,3).astype(np.int16)
@@ -58,20 +59,45 @@ def inspect_duel_fidelity(movie,pattern,frame_count,*,indices=None,max_frame_mae
                 region[name]={"pixels":pixels,"mae":float(error[mask].mean()) if pixels>=100 else None}
             # Source impact zone around the scripted world-space contact,
             # projected through the exact preview camera; only adjacent times.
-            for e in events:
+            zones=[]
+            for event_index,e in enumerate(events):
                 if abs(i/24-e.phase)<=2/24:
                     sx,sy=duel_contact_screen_point(i/24,e,w,h,style=pattern)
                     x,y=round(sx),round(sy)
                     crop=error[max(0,y-32):max(0,min(h,y+33)),max(0,x-32):max(0,min(w,x+33))]
                     pixels=crop.shape[0]*crop.shape[1]
-                    region["contact_zone"]={"pixels":pixels,"mae":float(crop.mean()) if pixels else None,
-                                            "center_xy":[sx,sy],"visible_fraction":pixels/(65*65)}
-                    break
-            for value in region.values():
+                    zones.append({"contact_index":event_index,"pixels":pixels,"mae":float(crop.mean()) if pixels else None,
+                                  "center_xy":[sx,sy],"visible_fraction":pixels/(65*65)})
+            for value in list(region.values())+zones:
                 value["passed"]=None if value["mae"] is None or max_region_mae is None else value["mae"]<=max_region_mae
+            # Preserve the legacy first-contact key; all events are stored separately.
+            if zones:region["contact_zone"]=zones[0]
             row["regions"]=region
-            if max_region_mae is not None:row["passed"]=row["passed"] and all(v["passed"] is not False for v in region.values())
+            row["contact_zones"]=zones
+            if max_region_mae is not None:row["passed"]=row["passed"] and all(v["passed"] is not False for v in list(region.values())+zones)
         rows.append(row)
-    return {"passed":all(r["passed"] for r in rows),"max_frame_mae":max(r["mae"] for r in rows),"contact_coverage":coverage,
-            "unmeasured_region_samples":sum(v["mae"] is None for r in rows for v in r.get("regions",{}).values()),
+    contact_visibility=None
+    if min_contact_visible_fraction is not None:
+        contact_visibility=assess_contact_visibility(events,rows,min_contact_visible_fraction,selected_contacts=covered)
+    observed_failure=any(not r["passed"] for r in rows)
+    status="fail" if observed_failure else "inconclusive" if contact_visibility is not None and contact_visibility["status"]!="pass" else "pass"
+    return {"passed":status=="pass","status":status,"max_frame_mae":max(r["mae"] for r in rows),"contact_coverage":coverage,
+            "contact_visibility":contact_visibility,
+            "unmeasured_region_samples":sum(v["mae"] is None for r in rows for v in list(v for k,v in r.get("regions",{}).items() if k!="contact_zone")+r.get("contact_zones",[])),
             "samples":rows}
+
+def assess_contact_visibility(events,rows,min_visible_fraction,*,selected_contacts):
+    """Require the nearest sampled frame for every contact to cover the requested ROI.
+
+    A deliberately omitted or clipped contact is inconclusive, not a quality failure.
+    The gate measures geometry and decoded sample coverage, not perceived impact.
+    """
+    results=[]
+    for i,event in enumerate(events):
+        samples=[(abs(r["phase_seconds"]-event.phase),r["frame"],z) for r in rows for z in r.get("contact_zones",[]) if z["contact_index"]==i]
+        best=min(samples,key=lambda s:(s[0],s[1])) if samples and i<selected_contacts else None
+        fraction=None if best is None else best[2]["visible_fraction"]
+        valid=best is not None and fraction>=min_visible_fraction and best[2]["mae"] is not None
+        results.append({"contact_index":i,"event_phase_seconds":event.phase,"nearest_frame":None if best is None else best[1],"visible_fraction":fraction,"status":"pass" if valid else "inconclusive"})
+    status="pass" if results and all(r["status"]=="pass" for r in results) else "inconclusive"
+    return {"status":status,"min_visible_fraction":min_visible_fraction,"verified_contacts":sum(r["status"]=="pass" for r in results),"contacts":results}
