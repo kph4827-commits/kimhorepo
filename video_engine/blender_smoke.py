@@ -123,10 +123,11 @@ def _median_denoise_frames(root,frames,edge_threshold=None):
         processed+=1
     return processed
 
-def _write_motion_input(path,motion):
+def _write_motion_input(path,motion,*,reuse_sources=None):
     """Serialize only fields consumed by the Blender script, without a JSON string copy."""
     payload={"poses":motion["poses"]}
     if motion.get("secondary_poses") is not None:payload["secondary_poses"]=motion["secondary_poses"]
+    if reuse_sources is not None:payload["reuse_sources"]=reuse_sources
     with path.open("w",encoding="utf-8") as f:json.dump(payload,f,separators=(",",":"))
     return path.stat().st_size
 
@@ -155,11 +156,16 @@ def plan_render_geometry(*,frames=4,fps=24,motion=None,reuse_static_frames=False
             return key
         primary_keys=[geometry(p) for p in motion["poses"]]
         secondary_keys=[geometry(p) for p in secondary] if secondary is not None else [None]*frames
-    planned=frames
+    sources=[None]*frames
     if reuse_static_frames:
-        keys=list(zip(primary_keys,secondary_keys))
-        planned=len(set(keys)) if reuse_repeated_frames else 1+sum(a!=b for a,b in zip(keys,keys[1:]))
-    return {"frames":frames,"planned_rendered_frames":planned,"validated_motion_geometries":len(validated)}
+        first={};previous=None
+        for index,key in enumerate(zip(primary_keys,secondary_keys)):
+            if reuse_repeated_frames:
+                source=first.setdefault(key,index)
+                if source!=index:sources[index]=source
+            elif key==previous:sources[index]=index-1
+            previous=key
+    return {"frames":frames,"planned_rendered_frames":sources.count(None),"validated_motion_geometries":len(validated),"reuse_sources":sources}
 
 
 def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion=None,output_path=None,resolution=(96,96),samples=2,camera="wide",lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False,denoise_edge_threshold=None,crf=None,encode_preset=None,noise_threshold=None,max_bounces=None,max_output_bytes=None):
@@ -237,20 +243,9 @@ def segment(obj,a,b):
     obj.scale.z=(b-a).length
     obj.rotation_euler=(b-a).to_track_quat("Z","Y").to_euler()
 renders=0
-prior={}
-previous_key=None
-def pose_key(p):
-    return tuple(tuple(p[joint]) for joint in ("shoulder","elbow","hand"))
+sources=contract.get("reuse_sources") or [None]*len(poses)
 for index,pose in enumerate(poses):
-    source_index=None
-    if REUSE:
-        key=(pose_key(pose),pose_key(secondary[index]) if secondary is not None else None)
-        if REPEATED:
-            source_index=prior.get(key)
-            if source_index is None:prior[key]=index
-        elif key==previous_key:
-            source_index=index-1
-        previous_key=key
+    source_index=sources[index]
     if source_index is not None:
         source=output+("/frame_%03d.png"%source_index);dest=output+("/frame_%03d.png"%index)
         try:os.link(source,dest)
@@ -267,7 +262,7 @@ for index,pose in enumerate(poses):
     bpy.ops.render.render(write_still=True)
     renders+=1
 with open(output+"/render_stats.json","w") as f:json.dump({"renders":renders},f)
-""".replace("FPS",str(fps)).replace("REUSE",str(reuse_static_frames)).replace("REPEATED",str(reuse_repeated_frames))
+""".replace("FPS",str(fps))
     preset=r"""
 camera=CAMERA
 lighting=LIGHTING
@@ -311,7 +306,7 @@ if lighting=="dramatic":
     script_text=_SCENE.rsplit("bpy.ops.render.render(write_still=True)",1)[0]+f"\nscene.render.resolution_x={width}\nscene.render.resolution_y={height}\nscene.cycles.samples={samples}\nscene.render.use_persistent_data={persistent_data}\nscene.render.image_settings.compression={png_compression}\n"+adaptive+preset+tail
     with tempfile.TemporaryDirectory() as d:
         root=Path(d);script=root/"motion.py";script.write_text(script_text,encoding="utf-8")
-        input_bytes=_write_motion_input(root/"poses.json",motion) if motion is not None else 0
+        input_bytes=_write_motion_input(root/"poses.json",motion,reuse_sources=plan["reuse_sources"] if reuse_static_frames else None) if motion is not None else 0
         subprocess.run([exe,"-b","-t","2","--factory-startup","--python-exit-code","1","--python",str(script),"--",str(root)],
                        capture_output=True,timeout=timeout,check=True)
         renders=json.loads((root/"render_stats.json").read_text())["renders"] if motion is not None else frames
