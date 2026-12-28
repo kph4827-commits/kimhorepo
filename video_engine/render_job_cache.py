@@ -32,10 +32,9 @@ def materialize_render_job(cache_root,version,inputs,renderer):
         except OSError:
             if dest.exists() or dest.is_symlink():return read()
             raise
-    result=read();result["cache_hit"]=False
-    return result
+    return {"path":dest/"clip.mp4","manifest":manifest,"cache_hit":False}
 
-def materialize_scene_job(cache_root,version,job,motion,*,resolution=(96,96),samples=2,lighting="neutral",renderer=None):
+def materialize_scene_job(cache_root,version,job,motion,*,resolution=(96,96),samples=2,lighting="neutral",renderer=None,persistent_data=False):
     """Slice whole-timeline motion for a story job and reuse its verified render."""
     if not isinstance(job,dict) or not isinstance(motion,dict):raise ValueError("Invalid scene job or motion")
     start,end,frames,fps=(job.get(k) for k in ("start_frame","end_frame_exclusive","frames","fps"))
@@ -52,6 +51,13 @@ def materialize_scene_job(cache_root,version,job,motion,*,resolution=(96,96),sam
         from .blender_smoke import render_blender_motion_smoke
         renderer=render_blender_motion_smoke
     settings={"frames":frames,"fps":fps,"motion":sliced,"resolution":list(resolution),"samples":samples,
-              "camera":job.get("camera","wide"),"lighting":lighting}
+              "camera":job.get("camera","wide"),"lighting":lighting,"persistent_data":persistent_data}
     # Nonvisual dialogue/transition metadata is deliberately not rendered here.
     return materialize_render_job(cache_root,version,settings,lambda p:renderer(**settings,output_path=p,encode=True))
+
+def materialize_scene_jobs(cache_root,version,jobs,motion,**settings):
+    """Bounded sequential batch; each clip can be resumed independently."""
+    from itertools import islice
+    jobs=list(islice(jobs,33))
+    if not 1<=len(jobs)<=32:raise ValueError("Invalid render job batch")
+    return [materialize_scene_job(cache_root,version,job,motion,**settings) for job in jobs]
