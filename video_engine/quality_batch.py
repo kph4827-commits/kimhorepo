@@ -1,9 +1,13 @@
 """Bounded, read-only batch QA comparisons from local report pairs."""
-import json,os
+import json,os,hashlib,argparse,sys
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from .quality_report import compare_quality_reports
-from .quality_report_cli import read_report
+def _read_with_digest(path):
+    with path.open("rb") as f:raw=f.read(16*1024**2+1)
+    if len(raw)>16*1024**2:raise ValueError("Quality report exceeds 16 MiB")
+    return json.loads(raw),hashlib.sha256(raw).hexdigest()
+
 
 def compare_quality_batch(manifest,destination,**gates):
     """Local manifest pairs, per-case pass/failure/inconclusive/missing/invalid.
@@ -34,13 +38,17 @@ def compare_quality_batch(manifest,destination,**gates):
         else:
             try:
                 if a.resolve()!=a or b.resolve()!=b:raise ValueError("Input path changed")
-                baseline,current=read_report(a),read_report(b)
+                baseline,ad=_read_with_digest(a);current,bd=_read_with_digest(b)
                 result=compare_quality_reports(baseline,current,**gates);c=current["comparison"]
                 failed=bool(c["timing_bad_frames"] or c["pixel_bad_frames"] or c.get("structural_bad_frames",0) or c["reference_gaps"]["excess_intervals"] or any(r["regressions"] for r in result["metric_deltas"]))
-                row={"case":name,"status":"pass" if result["passed"] else "failure" if failed else "inconclusive","result":result}
+                row={"case":name,"status":"pass" if result["passed"] else "failure" if failed else "inconclusive","result":result,"baseline_sha256":ad,"current_sha256":bd}
             except (OSError,ValueError,KeyError,TypeError,AttributeError):row={"case":name,"status":"invalid"}
         counts[row["status"]]+=1;rows.append(row)
-    payload={"schema_version":1,"report_type":"quality_batch","passed":counts["pass"]==len(rows),"gates":gates,"counts":counts,"cases":rows}
+    metrics={}
+    for row in rows:
+        for shot in row.get("result",{}).get("metric_deltas",[]):
+            for metric in shot["regressions"]:metrics[metric]=metrics.get(metric,0)+1
+    payload={"metric_regressions":metrics,"manifest_sha256":hashlib.sha256(raw).hexdigest(),"schema_version":1,"report_type":"quality_batch","passed":counts["pass"]==len(rows),"gates":gates,"counts":counts,"cases":rows}
     data=json.dumps(payload,allow_nan=False,ensure_ascii=False,indent=2)+"\n";tmp=None
     try:
         with NamedTemporaryFile(dir=dest.parent,suffix=".json",delete=False,mode="w",encoding="utf-8") as f:
@@ -49,3 +57,22 @@ def compare_quality_batch(manifest,destination,**gates):
     finally:
         if tmp is not None:tmp.unlink(missing_ok=True)
     return json.loads(data)
+
+
+def main(argv=None):
+    """0 all pass; 4 measured failure; 2 invalid; 3 incomplete coverage."""
+    p=argparse.ArgumentParser(description=main.__doc__)
+    p.add_argument("manifest",type=Path);p.add_argument("destination",type=Path)
+    for opt in ("mae-increase","timing-increase-ms","gap-increase-ms"):p.add_argument("--max-"+opt,type=float)
+    a=p.parse_args(argv)
+    gates={k:v for k,v in vars(a).items() if k.startswith("max_") and v is not None}
+    try:
+        from math import isfinite
+        if any(not isfinite(v) or v<0 for v in gates.values()):raise ValueError("Invalid metric thresholds")
+        result=compare_quality_batch(a.manifest,a.destination,**gates)
+        c=result["counts"];code=4 if c["failure"] else 2 if c["invalid"] else 3 if c["missing"] or c["inconclusive"] else 0
+        print(json.dumps({"counts":c,"passed":result["passed"],"exit_code":code}));return code
+    except (OSError,ValueError,TypeError,KeyError) as exc:
+        print("Invalid quality batch: "+str(exc),file=sys.stderr);return 2
+
+if __name__=="__main__":raise SystemExit(main())
