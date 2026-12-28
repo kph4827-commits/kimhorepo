@@ -90,10 +90,18 @@ class LuminanceAccumulator:
         self.previous=self.prior_delta=self.shape=None
 
     def add(self,frame):
-        rgb=np.asarray(frame.convert("RGB"),dtype=np.float32)
-        if not rgb.size or (self.shape is not None and rgb.shape!=self.shape):raise ValueError("Inconsistent frame size")
+        self.add_rgb(np.asarray(frame.convert("RGB"),dtype=np.uint8))
+
+    def add_rgb(self,rgb):
+        """Consume an already decoded uint8 RGB frame without recasting all channels."""
+        if not isinstance(rgb,np.ndarray) or rgb.dtype!=np.uint8 or rgb.ndim!=3 or rgb.shape[2]!=3 or not rgb.size or (self.shape is not None and rgb.shape!=self.shape):raise ValueError("Inconsistent RGB frame")
         self.shape=rgb.shape
-        level=float(np.mean(rgb[:,:,0]*.2126+rgb[:,:,1]*.7152+rgb[:,:,2]*.0722)/255)
+        weighted=np.multiply(rgb[:,:,0],np.float32(.2126),dtype=np.float32)
+        scratch=np.empty_like(weighted)
+        for channel,weight in ((1,.7152),(2,.0722)):
+            np.multiply(rgb[:,:,channel],np.float32(weight),out=scratch,dtype=np.float32)
+            np.add(weighted,scratch,out=weighted)
+        level=float(weighted.mean()/255)
         self.count+=1
         if level<=self.dark_threshold:
             self.dark+=1;self.run+=1;self.longest=max(self.longest,self.run)

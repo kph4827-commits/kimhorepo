@@ -50,7 +50,7 @@ def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2
     with closing(_decode_rgb(path,w,h)) as frames:
         for frame in frames:
             difference=acc.add(frame)
-            if luma is not None:luma.add(frame)
+            if luma is not None:luma.add_rgb(acc.previous)
             if regional is not None:regional.add(difference,frame.size)
             if holds is not None:holds.add(difference)
     result={"width":w,"height":h,"codec":codec,"quality":acc.report()}
