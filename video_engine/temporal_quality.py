@@ -3,6 +3,12 @@ from math import isfinite
 import numpy as np
 
 
+def rgb_difference(current,previous):
+    """Exact uint8 RGB subtraction in signed storage, absolute in-place."""
+    difference=np.subtract(current,previous,dtype=np.int16)
+    np.abs(difference,out=difference)
+    return difference
+
 class TemporalAccumulator:
     """Incremental diagnostic; stores only the previous frame and counters."""
     def __init__(self,*,static_threshold=.003,cut_threshold=.32):
@@ -17,14 +23,14 @@ class TemporalAccumulator:
         self.motion_total=0.
 
     def add(self,frame):
-        current=np.asarray(frame.convert("RGB"),dtype=np.int16)
+        current=np.asarray(frame.convert("RGB"),dtype=np.uint8)
         if current.size==0:
             raise ValueError("Empty frame")
         difference=None
         if self.previous is not None:
             if current.shape!=self.previous.shape:
                 raise ValueError("Inconsistent frame size")
-            difference=np.abs(current-self.previous)
+            difference=rgb_difference(current,self.previous)
             change=float(difference.mean()/255)
             if change>=self.cut_threshold:
                 self.cuts+=1;self.run=0

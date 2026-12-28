@@ -7,7 +7,7 @@ from pathlib import Path
 from math import log10
 import numpy as np
 from PIL import Image
-from .temporal_quality import TemporalAccumulator,LuminanceAccumulator
+from .temporal_quality import TemporalAccumulator,LuminanceAccumulator,rgb_difference
 from .structural_quality import block_luma_ssim
 from .frame_timing import inspect_frame_timing,inspect_vfr_timing,inspect_timestamp_alignment
 from .av_alignment import inspect_av_alignment
@@ -206,9 +206,9 @@ def inspect_clip_seams(path,boundaries,*,max_change=.08,max_pixels=3840*2160):
     wanted=set(points);measurements=[];previous=None;count=0
     with closing(_decode_rgb(path,w,h)) as decoded:
         for i,image in enumerate(decoded):
-            current=np.asarray(image,dtype=np.int16)
+            current=np.asarray(image,dtype=np.uint8)
             if i in wanted:
-                change=float(np.abs(current-previous).mean()/255)
+                change=float(rgb_difference(current,previous).mean()/255)
                 measurements.append({"frame":i,"change":change,"passed":change<=max_change})
             previous=current;count=i+1
     if len(measurements)!=len(points):raise ValueError("Boundary outside decoded video")
@@ -226,9 +226,9 @@ def region_motion_report(frames,region,*,active_threshold=.003):
         if shape is not None and (w,h)!=shape:raise ValueError("Inconsistent frame dimensions")
         shape=(w,h);l,t,r,b=region
         crop=image.convert("RGB").crop((floor(l*w),floor(t*h),ceil(r*w),ceil(b*h)))
-        current=np.asarray(crop,dtype=np.int16)
+        current=np.asarray(crop,dtype=np.uint8)
         if previous is not None:
-            change=float(np.abs(current-previous).mean()/255)
+            change=float(rgb_difference(current,previous).mean()/255)
             total+=change;peak=max(peak,change);active+=change>active_threshold
         previous=current;count+=1
     if count<2:raise ValueError("At least two frames required")
@@ -272,9 +272,9 @@ def multi_region_motion_report(frames,regions,*,active_threshold=.003):
     acc=RegionDifferenceAccumulator(regions,active_threshold=active_threshold)
     previous=None
     for image in frames:
-        current=np.asarray(image.convert("RGB"),dtype=np.int16)
+        current=np.asarray(image.convert("RGB"),dtype=np.uint8)
         if previous is not None and previous.shape!=current.shape:raise ValueError("Inconsistent frame dimensions")
-        acc.add(np.abs(current-previous) if previous is not None else None,image.size)
+        acc.add(rgb_difference(current,previous) if previous is not None else None,image.size)
         previous=current
     return acc.report()
 
