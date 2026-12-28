@@ -3,7 +3,7 @@ from video_engine.damping_cli import original_cases,render_smoke
 from video_engine.duel_render_fidelity import contact_sample_indices,assess_contact_visibility,assess_preview_timestamps
 class ContactFidelityTests(unittest.TestCase):
     def test_contact_regions_actual(self):
-        r=render_smoke(original_cases()[:1],seconds=2,contact_regions=True,min_contact_visible_fraction=.8,max_sample_timestamp_error_ms=1.,max_contact_gap_ms=23.)
+        r=render_smoke(original_cases()[:1],seconds=2,contact_regions=True,min_contact_visible_fraction=.8,max_sample_timestamp_error_ms=1.,max_contact_gap_ms=23.,verify_audio_sync=True)
         self.assertTrue(r["passed"],r)
         for row in r["renders"]:
             f=row["fidelity"];self.assertEqual(f["contact_coverage"],{"contacts":2,"sampled_contacts":2})
@@ -11,6 +11,8 @@ class ContactFidelityTests(unittest.TestCase):
             self.assertTrue(zones)
             self.assertEqual(f["contact_visibility"]["verified_contacts"],2)
             self.assertEqual(f["status"],"pass")
+            self.assertEqual(row["audio_sync"]["status"],"pass");self.assertEqual(len(row["audio_sync"]["contacts"]),2)
+            print("IMPACT_SYNC",row["variant"],[(x["audio_offset_ms"],x["av_offset_ms"]) for x in row["audio_sync"]["contacts"]])
             timing=f["timestamp_verification"];self.assertEqual(timing["status"],"pass")
             self.assertEqual(len(timing["contacts"]),2);self.assertTrue(all(abs(x["contact_offset_ms"])<=23 for x in timing["contacts"]))
             self.assertTrue(all(0<z["visible_fraction"]<=1 and len(z["center_xy"])==2 for z in zones))
@@ -54,3 +56,13 @@ class ContactFidelityTests(unittest.TestCase):
         self.assertEqual(rejected["status"],"fail");self.assertAlmostEqual(rejected["contacts"][0]["contact_offset_ms"],50)
         pts[12]=None;self.assertEqual(assess_preview_timestamps(pts,48,[0,12,47],**opts)["status"],"inconclusive")
         self.assertEqual(assess_preview_timestamps(pts[:20],48,[0,12,47],**opts)["status"],"inconclusive")
+    def test_impact_sync_silence_shift_missing(self):
+        import numpy as np
+        from video_engine.duel_audio_sync import assess_impact_onsets
+        c=[{"contact_index":0,"event_phase_seconds":.5,"decoded_pts_seconds":.5}]
+        pcm=np.zeros(16000);pcm[8000:8400]=.2
+        self.assertEqual(assess_impact_onsets(pcm,16000,0.,c)["status"],"pass")
+        pcm=np.zeros(16000);pcm[8640:9000]=.2
+        self.assertEqual(assess_impact_onsets(pcm,16000,0.,c)["contacts"][0]["reason"],"offset_exceeded")
+        self.assertEqual(assess_impact_onsets(np.zeros(16000),16000,0.,c)["contacts"][0]["reason"],"no_sustained_impulse")
+        self.assertEqual(assess_impact_onsets([],16000,None,c)["status"],"inconclusive")

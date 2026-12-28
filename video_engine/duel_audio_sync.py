@@ -1,0 +1,62 @@
+"""Bounded diagnostic for isolated, originally synthesized duel impact effects."""
+import json,subprocess,math
+import numpy as np
+
+def assess_impact_onsets(samples,rate,audio_start,contacts,*,max_audio_offset_ms=25.,max_av_offset_ms=45.,search_ms=80.,threshold=.025):
+    """Detect first sustained RMS crossing in a short window, not acoustic semantics.
+
+    Inputs are a zero-based decoded PCM mono stream plus its presentation
+    origin, and contact rows from the preview video timestamp inspection.
+    """
+    for x in (max_audio_offset_ms,max_av_offset_ms,search_ms,threshold):
+        if type(x) not in (int,float) or not math.isfinite(x) or x<=0:raise ValueError("Invalid audio timing policy")
+    if not 8000<=rate<=48000 or search_ms>120 or threshold>=1:raise ValueError("Invalid audio analysis settings")
+    samples=np.asarray(samples,dtype=np.float64)
+    if samples.ndim!=1 or len(samples)>rate*3 or not np.all(np.isfinite(samples)):raise ValueError("Invalid preview PCM")
+    contacts=tuple(contacts)
+    if len(contacts)>16:raise ValueError("Too many contacts")
+    origin_ok=type(audio_start) in (int,float) and math.isfinite(audio_start)
+    rows=[];block=max(1,round(rate*.002));window=search_ms/1000
+    for i,c in enumerate(contacts):
+        t=c["event_phase_seconds"];v=c.get("decoded_pts_seconds")
+        if type(t) not in (int,float) or not math.isfinite(t) or not 0<=t<=2:raise ValueError("Invalid contact phase")
+        if i and t<contacts[i-1]["event_phase_seconds"]:raise ValueError("Unsorted contacts")
+        row={"contact_index":c["contact_index"],"event_phase_seconds":t,"video_pts_seconds":v,"audio_onset_seconds":None,"audio_offset_ms":None,"av_offset_ms":None}
+        if not origin_ok or v is None or not len(samples):
+            row.update(status="inconclusive",reason="missing_audio_or_video_metadata")
+        elif i and t-contacts[i-1]["event_phase_seconds"]<.24+window:
+            row.update(status="inconclusive",reason="overlapping_effect_window")
+        else:
+            lo=round((t-window-audio_start)*rate);hi=round((t+window-audio_start)*rate)
+            if lo<0 or hi>len(samples) or hi-lo<3*block:
+                row.update(status="inconclusive",reason="insufficient_audio_coverage")
+            else:
+                starts=list(range(lo,hi-block+1,block))
+                rms=[float(np.sqrt(np.mean(samples[k:k+block]**2))) for k in starts]
+                if rms[0]>=threshold:
+                    row.update(status="inconclusive",reason="energy_at_window_start")
+                else:
+                    idx=next((j for j in range(1,len(rms)-1) if rms[j]>=threshold and rms[j+1]>=threshold),None)
+                    if idx is None:
+                        row.update(status="fail",reason="no_sustained_impulse")
+                    else:
+                        onset=audio_start+starts[idx]/rate;delta=(onset-t)*1000;av=(onset-v)*1000
+                        ok=abs(delta)<=max_audio_offset_ms and abs(av)<=max_av_offset_ms
+                        row.update(status="pass" if ok else "fail",reason="within_tolerance" if ok else "offset_exceeded",
+                                   audio_onset_seconds=onset,audio_offset_ms=delta,av_offset_ms=av)
+        rows.append(row)
+    status="fail" if any(x["status"]=="fail" for x in rows) else "pass" if rows and all(x["status"]=="pass" for x in rows) else "inconclusive"
+    return {"status":status,"contacts":rows,"sample_rate":rate,"audio_stream_start_seconds":audio_start if origin_ok else None,
+            "max_audio_offset_ms":max_audio_offset_ms,"max_av_offset_ms":max_av_offset_ms,"search_ms":search_ms,"rms_threshold":threshold,
+            "notes":"Isolated impact-only audio; RMS crossing is approximate, not semantic or perceptual sync."}
+
+def inspect_duel_audio_sync(movie,contacts,**policy):
+    """Read bounded audio metadata and 2.25 seconds of decoded mono PCM."""
+    probe=subprocess.check_output(["ffprobe","-v","error","-select_streams","a:0","-show_entries","stream=start_time","-of","json",str(movie)],timeout=30)
+    streams=json.loads(probe).get("streams",[]);origin=None;pcm=np.array([])
+    if streams:
+        try:origin=float(streams[0]["start_time"])
+        except (ValueError,KeyError,TypeError):pass
+        raw=subprocess.check_output(["ffmpeg","-v","error","-i",str(movie),"-map","0:a:0","-t","2.25","-ac","1","-ar","16000","-f","s16le","pipe:1"],timeout=30)
+        pcm=np.frombuffer(raw,dtype="<i2").astype(np.float64)/32768.
+    return assess_impact_onsets(pcm,16000,origin,contacts,**policy)
