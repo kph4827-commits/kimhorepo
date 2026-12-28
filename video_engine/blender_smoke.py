@@ -109,6 +109,7 @@ def _median_denoise_image(im,edge_threshold=None):
 
 def _median_denoise_frames(root,frames,edge_threshold=None):
     """Portable optional CPU median filter; process hard-linked frames once."""
+    if edge_threshold==0:return 0
     from PIL import Image
     seen=set();processed=0
     for i in range(frames):
@@ -129,7 +130,7 @@ def _write_motion_input(path,motion):
     with path.open("w",encoding="utf-8") as f:json.dump(payload,f,separators=(",",":"))
     return path.stat().st_size
 
-def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion=None,output_path=None,resolution=(96,96),samples=2,camera="wide",lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False,denoise_edge_threshold=None):
+def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion=None,output_path=None,resolution=(96,96),samples=2,camera="wide",lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False,denoise_edge_threshold=None,crf=None):
     """Bounded CPU animation test of an original asset, not full-quality output."""
     if type(frames) is not int or not 2<=frames<=24 or type(fps) is not int or not 24<=fps<=60:
         raise ValueError("Invalid frame count or FPS")
@@ -142,6 +143,7 @@ def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion
     if type(min_motion_change) not in (int,float) or not math.isfinite(min_motion_change) or not 0<=min_motion_change<1:raise ValueError("Invalid motion change threshold")
     if type(png_compression) is not int or not 0<=png_compression<=100:raise ValueError("Invalid PNG compression")
     if type(persistent_data) is not bool:raise ValueError("Invalid persistent data setting")
+    if crf is not None and (not encode or type(crf) is not int or not 0<=crf<=51):raise ValueError("Invalid encoding CRF")
     if type(denoise) is not bool:raise ValueError("Invalid denoise setting")
     if denoise_edge_threshold is not None and (not denoise or type(denoise_edge_threshold) is not int or not 0<=denoise_edge_threshold<=255):raise ValueError("Invalid denoise edge threshold")
     if camera not in ("wide","medium","close","tracking","low_angle","duel_tracking","high_angle") or lighting not in ("neutral","dramatic","studio"):
@@ -304,13 +306,14 @@ if lighting=="dramatic":
             output=root/"motion.mp4"
             subprocess.run(["ffmpeg","-nostdin","-v","error","-threads","2","-framerate",str(fps),
                 "-i",str(root/"frame_%03d.png"),"-c:v","libx264","-threads","2","-pix_fmt","yuv420p",
-                "-movflags","+faststart",str(output)],check=True,capture_output=True,timeout=timeout)
+                *(["-crf",str(crf)] if crf is not None else []),"-movflags","+faststart",str(output)],check=True,capture_output=True,timeout=timeout)
             probe=json.loads(subprocess.check_output(["ffprobe","-v","error","-count_frames","-select_streams","v:0",
                 "-show_entries","stream=codec_name,width,height,avg_frame_rate,nb_read_frames,pix_fmt","-of","json",str(output)],timeout=timeout))
             stream=probe["streams"][0]
             if (stream["codec_name"],stream["width"],stream["height"],int(stream["nb_read_frames"]),Fraction(stream["avg_frame_rate"]),stream["pix_fmt"])!=("h264",width,height,frames,Fraction(fps),"yuv420p"):
                 raise ValueError("Unexpected encoded motion stream")
             report["encoded"]={"codec":"h264","frames":frames,"fps":fps,"bytes":output.stat().st_size,"duration_seconds":frames/fps}
+            if crf is not None:report["encoded"]["crf"]=crf
             if output_path is not None:
                 # Publish a fully verified file without replacing an existing artifact.
                 with tempfile.NamedTemporaryFile(dir=output_path.parent,delete=False) as f:
