@@ -155,3 +155,26 @@ def inspect_scene_cache(cache_root,version,job,motion,*,max_output_bytes=None,**
     except FileNotFoundError:
         return {"cache_hit":False,"cache_key":stage_cache_key("render",version,prepared)}
     return {"cache_hit":True,"cache_key":result["manifest"]["cache_key"],"bytes":result["manifest"]["artifact"]["bytes"]}
+
+
+def inspect_scene_jobs_cache(cache_root,version,jobs,motion,*,max_jobs=32,max_output_bytes=None,**settings):
+    """Bounded read-only cache coverage summary; count bytes per requested job."""
+    from itertools import islice
+    if type(max_jobs) is not int or not 1<=max_jobs<=32:raise ValueError("Invalid render job limit")
+    _validate_output_budget(max_output_bytes)
+    if isinstance(motion,dict) and motion.get("format")=="packed_pose_v1":
+        from .arm_ik3d import unpack_motion_contract
+        motion=unpack_motion_contract(motion)
+    if isinstance(jobs,dict) and jobs.get("format") in ("packed_scene_jobs_v1","packed_scene_jobs_v2"):
+        if not isinstance(jobs.get("jobs"),list) or not 1<=len(jobs["jobs"])<=max_jobs:raise ValueError("Invalid render job batch")
+        from .story_scene_contract import unpack_scene_render_plan
+        jobs=unpack_scene_render_plan(jobs)
+    jobs=list(islice(jobs,max_jobs+1))
+    if not 1<=len(jobs)<=max_jobs:raise ValueError("Invalid render job batch")
+    for job in jobs:_validate_scene_job(job,motion)
+    hits=total_bytes=0;missing=[]
+    for index,job in enumerate(jobs):
+        r=inspect_scene_cache(cache_root,version,job,motion,max_output_bytes=max_output_bytes,**settings)
+        if r["cache_hit"]:hits+=1;total_bytes+=r["bytes"]
+        else:missing.append(index)
+    return {"jobs":len(jobs),"hits":hits,"misses":len(missing),"missing_job_indices":missing,"cached_bytes":total_bytes}
