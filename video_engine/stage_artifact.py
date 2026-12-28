@@ -33,3 +33,18 @@ def verify_stage_artifact(path,manifest,*,max_bytes=512*1024*1024):
         return False
     try:return fingerprint_stage_artifact(path,max_bytes=max_bytes)==manifest
     except (OSError,ValueError):return False
+
+def stage_cache_key(stage,version,inputs):
+    """Bind cached bytes to stage version and canonical JSON input values."""
+    import json
+    if any(not isinstance(x,str) or not x for x in (stage,version)):raise ValueError("Invalid stage identity")
+    raw=json.dumps([stage,version,inputs],sort_keys=True,ensure_ascii=False,separators=(",",":"),allow_nan=False).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+def build_stage_cache_manifest(path,stage,version,inputs):
+    return {"schema_version":1,"cache_key":stage_cache_key(stage,version,inputs),
+            "artifact":fingerprint_stage_artifact(path)}
+
+def verify_stage_cache(path,manifest,stage,version,inputs):
+    if not isinstance(manifest,dict) or manifest.get("schema_version")!=1:return False
+    return manifest.get("cache_key")==stage_cache_key(stage,version,inputs) and verify_stage_artifact(path,manifest.get("artifact"))
