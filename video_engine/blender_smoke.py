@@ -83,7 +83,10 @@ def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion
     if motion is not None:
         if not isinstance(motion,dict) or motion.get("schema_version")!=1 or motion.get("fps")!=fps or not isinstance(motion.get("poses"),list) or len(motion["poses"])!=frames:
             raise ValueError("Incompatible motion contract")
-        for pose in motion["poses"]:
+        secondary=motion.get("secondary_poses")
+        if secondary is not None and (not isinstance(secondary,list) or len(secondary)!=frames):
+            raise ValueError("Incompatible secondary arm motion")
+        for pose in motion["poses"]+(secondary or []):
             for joint in ("shoulder","elbow","hand"):
                 v=pose.get(joint) if isinstance(pose,dict) else None
                 if not isinstance(v,list) or len(v)!=3 or any(type(x) not in (int,float) or not math.isfinite(x) or abs(x)>4 for x in v):raise ValueError("Invalid motion joint")
@@ -113,12 +116,17 @@ for index in range(FRAMES):
     if motion is not None:
         tail=r"""
 import json
-poses=json.load(open(output+"/poses.json",encoding="utf8"))["poses"]
+contract=json.load(open(output+"/poses.json",encoding="utf8"))
+poses=contract["poses"]
+secondary=contract.get("secondary_poses")
 scene.cycles.seed=17
 scene.cycles.use_animated_seed=False
 scene.render.fps=FPS
 arm=bpy.data.objects["Arm.001"]
 fore=box("Forearm",(0,0,0),(.22,.24,.4),blue)
+if secondary is not None:
+    left=bpy.data.objects["Arm"]
+    left_fore=box("Left Forearm",(0,0,0),(.22,.24,.4),blue)
 def segment(obj,a,b):
     a,b=Vector(a),Vector(b)
     obj.location=(a+b)/2
@@ -128,6 +136,10 @@ for index,pose in enumerate(poses):
     scene.frame_set(index+1)
     segment(arm,pose["shoulder"],pose["elbow"])
     segment(fore,pose["elbow"],pose["hand"])
+    if secondary is not None:
+        other=secondary[index]
+        segment(left,other["shoulder"],other["elbow"])
+        segment(left_fore,other["elbow"],other["hand"])
     scene.render.filepath=output+("/frame_%03d.png"%index)
     bpy.ops.render.render(write_still=True)
 """.replace("FPS",str(fps))
@@ -166,7 +178,7 @@ if lighting=="dramatic":
                 changes.append(sum(ImageStat.Stat(ImageChops.difference(rgb,previous)).mean)/(3*255))
             sizes.append(path.stat().st_size);previous=rgb
         if not changes or (max(changes) if motion is not None else min(changes))<=.001:raise ValueError("Motion frames did not change")
-        report={"status":"pass","device":"CPU","frames":frames,"fps":fps,"resolution":[width,height],"samples":samples,"camera":camera,"lighting":lighting,
+        report={"status":"pass","device":"CPU","frames":frames,"fps":fps,"resolution":[width,height],"samples":samples,"camera":camera,"lighting":lighting,"arms":2 if motion is not None and motion.get("secondary_poses") is not None else 1,
                 "minimum_frame_change":min(changes),"mean_frame_change":sum(changes)/len(changes),"total_bytes":sum(sizes)}
         if encode:
             output=root/"motion.mp4"
