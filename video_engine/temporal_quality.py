@@ -70,3 +70,26 @@ def temporal_gate(report, *, max_static_fraction=.85, max_static_pairs=12,
     if value is not None and value>max_static_fraction:
         reasons.append("high_static_fraction")
     return {"passed":not reasons,"reasons":tuple(reasons)}
+
+def luminance_diagnostics(frames,*,dark_threshold=.025,flicker_threshold=.18):
+    """Flag dark frames and alternating global brightness jumps; not perceptual QA."""
+    if any(type(v) not in (int,float) or not isfinite(v) or not 0<=v<=1 for v in (dark_threshold,flicker_threshold)) or flicker_threshold==0:
+        raise ValueError("Invalid luminance threshold")
+    count=dark=longest=run=flicker=0;previous=prior_delta=None;shape=None
+    for frame in frames:
+        rgb=np.asarray(frame.convert("RGB"),dtype=np.float32)
+        if not rgb.size or (shape is not None and rgb.shape!=shape):raise ValueError("Inconsistent frame size")
+        shape=rgb.shape
+        level=float(np.mean(rgb[:,:,0]*.2126+rgb[:,:,1]*.7152+rgb[:,:,2]*.0722)/255)
+        count+=1
+        if level<=dark_threshold:
+            dark+=1;run+=1;longest=max(longest,run)
+        else:run=0
+        if previous is not None:
+            delta=level-previous
+            if prior_delta is not None and delta*prior_delta<0 and min(abs(delta),abs(prior_delta))>=flicker_threshold:flicker+=1
+            prior_delta=delta
+        previous=level
+    if not count:raise ValueError("At least one frame required")
+    return {"frames":count,"dark_frames":dark,"longest_dark_run":longest,
+            "alternating_brightness_candidates":flicker,"dark_fraction":dark/count}
