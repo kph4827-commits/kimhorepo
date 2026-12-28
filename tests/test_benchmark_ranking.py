@@ -24,6 +24,8 @@ class BenchmarkRankingTests(unittest.TestCase):
             self.assertEqual(main([str(source),str(out),"--max-relative-mad","1","--max-total-bytes","1"]),4)
             self.assertEqual(main([str(source),str(out),"--max-relative-mad","1","--max-total-bytes","10000","--max-pixel-weighted-mse","100"]),0)
             self.assertEqual(len(json.loads(out.read_text())["budget_filter"]["eligible"]),2)
+            self.assertEqual(main([str(source),str(out),"--max-relative-mad","1","--max-scene-bytes","1"]),4)
+            self.assertTrue(all(x["scene_budget_results"] for x in json.loads(out.read_text())["budget_filter"]["profiles"]))
             report["scenes"][0]["measurements"][0]["median_absolute_deviation_seconds"]=None
             source.write_text(json.dumps(report))
             self.assertEqual(main([str(source),str(out)]),3)
@@ -54,3 +56,14 @@ class BenchmarkRankingTests(unittest.TestCase):
         r=filter_benchmark_candidates(ranked,max_seconds=1.5)
         self.assertEqual(r["profiles"][0]["exceeded_budgets"],["max_seconds"])
         with self.assertRaises(ValueError):filter_benchmark_candidates(ranked,max_total_bytes=-1)
+    def test_shortlist_unique_only_with_complete_evidence(self):
+        p={"crf":18,"preset":"fast","sum_median_bytes":100,"pixel_weighted_mse":1.,"timing_reliable":True,"timing_band_seconds":[1.,2.],
+           "scene_measurements":[{"scene":"a","median_bytes":100,"mse":1.,"timing_reliable":True,"timing_band_seconds":[1.,2.]}],"dominated_by":[]}
+        q=dict(p,crf=28,sum_median_bytes=120,dominated_by=[{"crf":18,"preset":"fast"}])
+        r=filter_benchmark_candidates({"profiles":[p,q]},max_scene_mse=2.)
+        self.assertEqual(r["unique_recommendation"],{"crf":18,"preset":"fast"})
+        q["timing_reliable"]=False;q["timing_band_seconds"]=None
+        self.assertIsNone(filter_benchmark_candidates({"profiles":[p,q]},max_scene_mse=2.)["unique_recommendation"])
+        r=filter_benchmark_candidates({"profiles":[p]},max_scene_bytes=99)
+        self.assertEqual(r["status"],"no_match")
+        self.assertEqual(r["profiles"][0]["scene_budget_results"][0]["exceeded_budgets"],["max_scene_bytes"])
