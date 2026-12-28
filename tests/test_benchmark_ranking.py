@@ -1,0 +1,28 @@
+import copy,tempfile,unittest
+from pathlib import Path
+from video_engine.benchmark_ranking import rank_benchmark_profiles
+from video_engine.benchmark_report import run_benchmark_report
+from video_engine.encoding_suite import BenchmarkScene
+from video_engine.encode import CPUEncodingProfile
+
+class BenchmarkRankingTests(unittest.TestCase):
+    def test_real_two_profiles(self):
+        with tempfile.TemporaryDirectory() as d:
+            scenes=[BenchmarkScene("a",lambda:(bytes([250,20,30,255])*256 for _ in range(2)),16,16,4),
+                    BenchmarkScene("b",lambda:(bytes([0,20,i,255])*256 for i in (90,180)),16,16,4)]
+            report=run_benchmark_report(scenes,[CPUEncodingProfile(crf=18,preset="ultrafast"),CPUEncodingProfile(crf=28,preset="fast")],Path(d)/"r.json",repetitions=3)
+            r=rank_benchmark_profiles(report);self.assertEqual(r["scenes"],2);self.assertEqual(len(r["profiles"]),2)
+            self.assertTrue(r["frontier"]);self.assertTrue(all(p["sum_median_bytes"]>0 for p in r["profiles"]))
+            bad=copy.deepcopy(report);bad["scenes"][0]["measurements"][0]["input_sha256"]="bad"
+            with self.assertRaises(ValueError):rank_benchmark_profiles(bad)
+            print("PROFILE_RANK",r)
+    def test_dominance_and_noise(self):
+        rows=[]
+        for c,t,s,q in [(20,1.,100,1.),(24,2.,200,2.)]:
+            rows.append(dict(profile={"crf":c,"preset":"fast"},frames=2,repetitions=3,input_sha256="x",median_seconds=t,median_output_bytes=s,median_absolute_deviation_seconds=.02,rgb_quality={"median_mse":q}))
+        report={"schema_version":1,"scenes":[{"name":"a","width":16,"height":16,"fps":4,"measurements":rows}]}
+        self.assertEqual(len(rank_benchmark_profiles(report)["frontier"]),1)
+        rows[0]["median_absolute_deviation_seconds"]=.5
+        r=rank_benchmark_profiles(report);self.assertTrue(r["timing_inconclusive"]);self.assertEqual(len(r["frontier"]),2)
+        rows.pop()
+        with self.assertRaises(ValueError):rank_benchmark_profiles(report)
