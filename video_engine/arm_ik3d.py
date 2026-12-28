@@ -69,3 +69,24 @@ def arm_motion_contract(shoulder,keyframes,pole_direction,*,fps=24,steps_per_seg
     poses=sample_arm_motion(shoulder,keyframes,pole_direction,steps_per_segment=steps_per_segment,upper=upper,lower=lower)
     return {"schema_version":1,"fps":fps,"poses":[{"shoulder":list(p.shoulder),
         "elbow":list(p.elbow),"hand":list(p.hand),"clamped":p.clamped} for p in poses]}
+
+def timed_arm_motion_contract(shoulder,keyframes,pole_direction,*,fps=24,upper=1.,lower=1.):
+    """Frame-indexed targets, including both endpoints with variable segment lengths."""
+    from itertools import islice
+    if type(fps) is not int or not 24<=fps<=60:raise ValueError("Invalid motion FPS")
+    keys=list(islice(keyframes,129))
+    if not 2<=len(keys)<=128:raise ValueError("Expected 2 to 128 keyframes")
+    parsed=[]
+    for index,target in keys:
+        if type(index) is not int or not 0<=index<100000 or (parsed and index<=parsed[-1][0]):
+            raise ValueError("Keyframe indices must strictly increase")
+        parsed.append((index,_vec(target)))
+    if parsed[0][0]!=0:raise ValueError("First keyframe must start at zero")
+    poses=[]
+    for (a,va),(b,vb) in zip(parsed,parsed[1:]):
+        for frame in range(a,b):
+            t=(frame-a)/(b-a);u=t*t*(3-2*t)
+            poses.append(solve_arm_3d(shoulder,_add(va,_scale(_sub(vb,va),u)),pole_direction,upper,lower))
+    poses.append(solve_arm_3d(shoulder,parsed[-1][1],pole_direction,upper,lower))
+    return {"schema_version":1,"fps":fps,"poses":[{"shoulder":list(p.shoulder),
+        "elbow":list(p.elbow),"hand":list(p.hand),"clamped":p.clamped} for p in poses]}
