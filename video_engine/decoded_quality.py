@@ -197,7 +197,7 @@ def validate_render_delivery(path,*,width,height,frames,fps,max_dark_fraction=0.
     if hold_ranges is not None and not r["holds"]["passed"]:reasons.append("hold_motion")
     return {"passed":not reasons,"reasons":reasons,"inspection":r}
 
-def inspect_clip_seams(path,boundaries,*,max_change=.08,max_pixels=3840*2160):
+def inspect_clip_seams(path,boundaries,*,max_change=.08,max_pixels=3840*2160,max_frames=None):
     """Measure normalized decoded RGB changes at specified frame boundaries."""
     from math import isfinite
     from itertools import islice
@@ -205,11 +205,13 @@ def inspect_clip_seams(path,boundaries,*,max_change=.08,max_pixels=3840*2160):
     if len(points)>1000 or any(type(p) is not int or p<1 for p in points) or points!=sorted(set(points)):
         raise ValueError("Invalid ordered clip boundaries")
     if not isfinite(max_change) or not 0<=max_change<=1:raise ValueError("Invalid seam limit")
+    if max_frames is not None and (type(max_frames) is not int or max_frames<1):raise ValueError("Invalid seam frame limit")
     path,w,h,_=_metadata(path,max_pixels)
-    wanted=set(points);measurements=[];previous=None;count=0
+    wanted=set(points);needed=wanted|{p-1 for p in points};measurements=[];previous=None;count=0
     with closing(_decode_rgb(path,w,h)) as decoded:
         for i,image in enumerate(decoded):
-            current=np.asarray(image,dtype=np.uint8)
+            if max_frames is not None and i>=max_frames:raise ValueError("Seam frame limit exceeded")
+            current=np.asarray(image,dtype=np.uint8) if i in needed else None
             if i in wanted:
                 change=float(rgb_difference(current,previous).mean()/255)
                 measurements.append({"frame":i,"change":change,"passed":change<=max_change})
