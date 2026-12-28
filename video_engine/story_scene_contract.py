@@ -108,9 +108,9 @@ def pack_scene_render_plan(jobs,*,indexed=False):
     fps=jobs[0]["fps"];scenes={};rows=[]
     for job in jobs:
         if job["fps"]!=fps:raise ValueError("Mixed frame rates")
-        sid=job["scene_id"];shared={k:deepcopy(job[k]) for k in ("camera","character_ids")}
+        sid=job["scene_id"];shared={k:job[k] for k in ("camera","character_ids")}
         if sid in scenes and scenes[sid]!=shared:raise ValueError("Conflicting scene metadata")
-        scenes[sid]=shared
+        if sid not in scenes:scenes[sid]=deepcopy(shared)
         rows.append({k:deepcopy(v) for k,v in job.items() if k not in ("fps","camera","character_ids")})
     if indexed:
         ids=list(scenes);index={sid:i for i,sid in enumerate(ids)}
@@ -121,24 +121,28 @@ def pack_scene_render_plan(jobs,*,indexed=False):
     return {"schema_version":1,"format":"packed_scene_jobs_v1","fps":fps,"scenes":scenes,"jobs":rows}
 
 def unpack_scene_render_plan(plan):
+    """Expand v1 or v2 directly, without constructing a second packed plan."""
     from copy import deepcopy
     if not isinstance(plan,dict) or plan.get("schema_version")!=1 or plan.get("format") not in ("packed_scene_jobs_v1","packed_scene_jobs_v2") or not isinstance(plan.get("jobs"),list) or not 1<=len(plan["jobs"])<=100000:
         raise ValueError("Invalid packed plan")
-    if plan["format"]=="packed_scene_jobs_v2":
-        if not isinstance(plan.get("scenes"),list):raise ValueError("Invalid indexed scenes")
-        scenes=plan["scenes"];rows=[]
-        for row in plan["jobs"]:
-            i=row.get("scene_index")
-            if type(i) is not int or not 0<=i<len(scenes) or "scene_id" in row:raise ValueError("Invalid scene index")
-            rows.append({**{k:v for k,v in row.items() if k!="scene_index"},"scene_id":scenes[i]["scene_id"]})
-        shared={s["scene_id"]:{k:v for k,v in s.items() if k!="scene_id"} for s in scenes}
-        if len(shared)!=len(scenes):raise ValueError("Duplicate scene index")
-        return unpack_scene_render_plan({**plan,"format":"packed_scene_jobs_v1","scenes":shared,"jobs":rows})
-    if not isinstance(plan.get("scenes"),dict):raise ValueError("Invalid scene mapping")
+    indexed=plan["format"]=="packed_scene_jobs_v2";scenes=plan.get("scenes")
+    if indexed:
+        if not isinstance(scenes,list):raise ValueError("Invalid indexed scenes")
+        identifiers=[s["scene_id"] for s in scenes]
+        if len(set(identifiers))!=len(scenes):raise ValueError("Duplicate scene index")
+    elif not isinstance(scenes,dict):raise ValueError("Invalid scene mapping")
     out=[]
     for row in plan["jobs"]:
         if any(k in row for k in ("fps","camera","character_ids")):raise ValueError("Ambiguous packed job")
-        shared=plan["scenes"].get(row["scene_id"])
+        if indexed:
+            i=row.get("scene_index")
+            if type(i) is not int or not 0<=i<len(scenes) or "scene_id" in row:raise ValueError("Invalid scene index")
+            entry=scenes[i];sid=entry["scene_id"];shared={k:v for k,v in entry.items() if k!="scene_id"}
+            expanded={k:deepcopy(v) for k,v in row.items() if k!="scene_index"}
+            expanded["scene_id"]=sid
+        else:
+            shared=scenes.get(row["scene_id"]);expanded=deepcopy(row)
         if not isinstance(shared,dict) or set(shared)!={"camera","character_ids"}:raise ValueError("Missing scene metadata")
-        out.append({**deepcopy(row),**deepcopy(shared),"fps":plan["fps"]})
+        expanded.update(deepcopy(shared),fps=plan["fps"])
+        out.append(expanded)
     return out
