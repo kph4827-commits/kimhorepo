@@ -61,3 +61,46 @@ def render_blender_cpu_smoke(*,timeout=60):
         if size!=[96,96] or contrast<5:raise ValueError("Invalid or uniform 3D render")
         version=subprocess.check_output([exe,"--version"],timeout=10,text=True).splitlines()[0]
         return {"status":"pass","device":"CPU","resolution":size,"contrast":contrast,"bytes":output.stat().st_size,"blender":version}
+
+def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90):
+    """Bounded CPU animation test of an original asset, not full-quality output."""
+    if type(frames) is not int or not 2<=frames<=8 or type(fps) is not int or not 24<=fps<=60:
+        raise ValueError("Invalid frame count or FPS")
+    if type(timeout) is not int or not 1<=timeout<=120:raise ValueError("Invalid timeout")
+    exe=shutil.which("blender")
+    if not exe:return {"status":"unavailable","reason":"blender_not_found"}
+    from PIL import Image,ImageChops,ImageStat
+    tail = """
+scene.cycles.seed=17
+scene.cycles.use_animated_seed=False
+scene.render.fps=FPS
+arm=bpy.data.objects["Arm.001"]
+# Rotate the whole arm around a shoulder pivot; retain its dimensions.
+joint=Vector((.61,0,1.65))
+rest=arm.location-joint
+from mathutils import Matrix
+for index in range(FRAMES):
+    angle=math.radians(75*index/(FRAMES-1))
+    arm.rotation_euler.x=angle
+    arm.location=joint+Matrix.Rotation(angle,3,"X")@rest
+    scene.frame_set(index+1)
+    scene.render.filepath=output+("/frame_%03d.png"%index)
+    bpy.ops.render.render(write_still=True)
+""".replace("FPS",str(fps)).replace("FRAMES",str(frames))
+    script_text=_SCENE.rsplit("bpy.ops.render.render(write_still=True)",1)[0]+tail
+    with tempfile.TemporaryDirectory() as d:
+        root=Path(d);script=root/"motion.py";script.write_text(script_text,encoding="utf-8")
+        subprocess.run([exe,"-b","-t","2","--factory-startup","--python-exit-code","1","--python",str(script),"--",str(root)],
+                       capture_output=True,timeout=timeout,check=True)
+        previous=None;changes=[];sizes=[]
+        for index in range(frames):
+            path=root/("frame_%03d.png"%index)
+            with Image.open(path) as image:
+                rgb=image.convert("RGB")
+            if rgb.size!=(96,96) or max(ImageStat.Stat(rgb).stddev)<5:raise ValueError("Invalid motion frame")
+            if previous is not None:
+                changes.append(sum(ImageStat.Stat(ImageChops.difference(rgb,previous)).mean)/(3*255))
+            sizes.append(path.stat().st_size);previous=rgb
+        if not changes or min(changes)<=.001:raise ValueError("Motion frames did not change")
+        return {"status":"pass","device":"CPU","frames":frames,"fps":fps,"resolution":[96,96],
+                "minimum_frame_change":min(changes),"mean_frame_change":sum(changes)/len(changes),"total_bytes":sum(sizes)}
