@@ -1,5 +1,5 @@
 """Bounded original 3D asset render to verify a local Blender CPU pipeline."""
-import json,shutil,subprocess,tempfile
+import json,shutil,subprocess,tempfile,os,math
 from fractions import Fraction
 from pathlib import Path
 
@@ -63,11 +63,24 @@ def render_blender_cpu_smoke(*,timeout=60):
         version=subprocess.check_output([exe,"--version"],timeout=10,text=True).splitlines()[0]
         return {"status":"pass","device":"CPU","resolution":size,"contrast":contrast,"bytes":output.stat().st_size,"blender":version}
 
-def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False):
+def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion=None,output_path=None):
     """Bounded CPU animation test of an original asset, not full-quality output."""
-    if type(frames) is not int or not 2<=frames<=8 or type(fps) is not int or not 24<=fps<=60:
+    if type(frames) is not int or not 2<=frames<=24 or type(fps) is not int or not 24<=fps<=60:
         raise ValueError("Invalid frame count or FPS")
     if type(timeout) is not int or not 1<=timeout<=120:raise ValueError("Invalid timeout")
+    if output_path is not None and not encode:raise ValueError("Output path requires encoding")
+    if output_path is not None:
+        output_path=Path(output_path)
+        if output_path.suffix.lower()!=".mp4":raise ValueError("MP4 output required")
+        if output_path.exists() or output_path.is_symlink():raise FileExistsError(output_path)
+    if motion is not None:
+        if not isinstance(motion,dict) or motion.get("schema_version")!=1 or motion.get("fps")!=fps or not isinstance(motion.get("poses"),list) or len(motion["poses"])!=frames:
+            raise ValueError("Incompatible motion contract")
+        for pose in motion["poses"]:
+            for joint in ("shoulder","elbow","hand"):
+                v=pose.get(joint) if isinstance(pose,dict) else None
+                if not isinstance(v,list) or len(v)!=3 or any(type(x) not in (int,float) or not math.isfinite(x) or abs(x)>4 for x in v):raise ValueError("Invalid motion joint")
+            if any(not .05<=math.dist(pose[a],pose[b])<=2 for a,b in (("shoulder","elbow"),("elbow","hand"))):raise ValueError("Invalid bone length")
     exe=shutil.which("blender")
     if not exe:return {"status":"unavailable","reason":"blender_not_found"}
     if type(encode) is not bool:raise ValueError("Invalid encode flag")
@@ -90,9 +103,31 @@ for index in range(FRAMES):
     scene.render.filepath=output+("/frame_%03d.png"%index)
     bpy.ops.render.render(write_still=True)
 """.replace("FPS",str(fps)).replace("FRAMES",str(frames))
+    if motion is not None:
+        tail=r"""
+import json
+poses=json.load(open(output+"/poses.json",encoding="utf8"))["poses"]
+scene.cycles.seed=17
+scene.cycles.use_animated_seed=False
+scene.render.fps=FPS
+arm=bpy.data.objects["Arm.001"]
+fore=box("Forearm",(0,0,0),(.22,.24,.4),blue)
+def segment(obj,a,b):
+    a,b=Vector(a),Vector(b)
+    obj.location=(a+b)/2
+    obj.scale.z=(b-a).length
+    obj.rotation_euler=(b-a).to_track_quat("Z","Y").to_euler()
+for index,pose in enumerate(poses):
+    scene.frame_set(index+1)
+    segment(arm,pose["shoulder"],pose["elbow"])
+    segment(fore,pose["elbow"],pose["hand"])
+    scene.render.filepath=output+("/frame_%03d.png"%index)
+    bpy.ops.render.render(write_still=True)
+""".replace("FPS",str(fps))
     script_text=_SCENE.rsplit("bpy.ops.render.render(write_still=True)",1)[0]+tail
     with tempfile.TemporaryDirectory() as d:
         root=Path(d);script=root/"motion.py";script.write_text(script_text,encoding="utf-8")
+        if motion is not None:(root/"poses.json").write_text(json.dumps(motion),encoding="utf-8")
         subprocess.run([exe,"-b","-t","2","--factory-startup","--python-exit-code","1","--python",str(script),"--",str(root)],
                        capture_output=True,timeout=timeout,check=True)
         previous=None;changes=[];sizes=[]
@@ -104,7 +139,7 @@ for index in range(FRAMES):
             if previous is not None:
                 changes.append(sum(ImageStat.Stat(ImageChops.difference(rgb,previous)).mean)/(3*255))
             sizes.append(path.stat().st_size);previous=rgb
-        if not changes or min(changes)<=.001:raise ValueError("Motion frames did not change")
+        if not changes or (max(changes) if motion is not None else min(changes))<=.001:raise ValueError("Motion frames did not change")
         report={"status":"pass","device":"CPU","frames":frames,"fps":fps,"resolution":[96,96],
                 "minimum_frame_change":min(changes),"mean_frame_change":sum(changes)/len(changes),"total_bytes":sum(sizes)}
         if encode:
@@ -118,4 +153,15 @@ for index in range(FRAMES):
             if (stream["codec_name"],stream["width"],stream["height"],int(stream["nb_read_frames"]),Fraction(stream["avg_frame_rate"]),stream["pix_fmt"])!=("h264",96,96,frames,Fraction(fps),"yuv420p"):
                 raise ValueError("Unexpected encoded motion stream")
             report["encoded"]={"codec":"h264","frames":frames,"fps":fps,"bytes":output.stat().st_size,"duration_seconds":frames/fps}
+            if output_path is not None:
+                # Publish a fully verified file without replacing an existing artifact.
+                with tempfile.NamedTemporaryFile(dir=output_path.parent,delete=False) as f:
+                    staged=Path(f.name)
+                    try:
+                        with output.open("rb") as source:shutil.copyfileobj(source,f)
+                        f.flush();os.fsync(f.fileno())
+                    except BaseException:
+                        f.close();staged.unlink(missing_ok=True);raise
+                try:os.link(staged,output_path)
+                finally:staged.unlink(missing_ok=True)
         return report
