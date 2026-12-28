@@ -123,7 +123,7 @@ def _median_denoise_frames(root,frames,edge_threshold=None):
         processed+=1
     return processed
 
-def _write_motion_input(path,motion,*,reuse_sources=None):
+def _write_motion_input(path,motion,*,reuse_sources=None,geometry_only=False):
     """Serialize only fields consumed by the Blender script, without a JSON string copy."""
     payload={"poses":motion["poses"]}
     if motion.get("secondary_poses") is not None:payload["secondary_poses"]=motion["secondary_poses"]
@@ -132,6 +132,9 @@ def _write_motion_input(path,motion,*,reuse_sources=None):
         payload["reuse_sources"]=reuse_sources
         for name in ("poses","secondary_poses"):
             if name in payload:payload[name]=[p if s is None else None for p,s in zip(payload[name],reuse_sources)]
+    if geometry_only:
+        for name in ("poses","secondary_poses"):
+            if name in payload:payload[name]=[{j:p[j] for j in ("shoulder","elbow","hand")} if p is not None else None for p in payload[name]]
     with path.open("w",encoding="utf-8") as f:json.dump(payload,f,separators=(",",":"))
     return path.stat().st_size
 
@@ -172,7 +175,7 @@ def plan_render_geometry(*,frames=4,fps=24,motion=None,reuse_static_frames=False
     return {"frames":frames,"planned_rendered_frames":sources.count(None),"validated_motion_geometries":len(validated),"reuse_sources":sources}
 
 
-def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion=None,output_path=None,resolution=(96,96),samples=2,camera="wide",lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False,denoise_edge_threshold=None,crf=None,encode_preset=None,noise_threshold=None,max_bounces=None,max_output_bytes=None):
+def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion=None,output_path=None,resolution=(96,96),samples=2,camera="wide",lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False,denoise_edge_threshold=None,crf=None,encode_preset=None,noise_threshold=None,max_bounces=None,max_output_bytes=None,max_motion_input_bytes=None):
     """Bounded CPU animation test of an original asset, not full-quality output."""
     if type(frames) is not int or not 2<=frames<=24 or type(fps) is not int or not 24<=fps<=60:
         raise ValueError("Invalid frame count or FPS")
@@ -180,6 +183,7 @@ def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion
     if not isinstance(resolution,(tuple,list)) or len(resolution)!=2 or any(type(v) is not int or not 64<=v<=512 or v%2 for v in resolution):
         raise ValueError("Resolution must be even dimensions in 64..512")
     if type(samples) is not int or not 1<=samples<=32:raise ValueError("Invalid render sample count")
+    if max_motion_input_bytes is not None and (type(max_motion_input_bytes) is not int or max_motion_input_bytes<1):raise ValueError("Invalid motion input byte budget")
     if max_output_bytes is not None and (not encode or type(max_output_bytes) is not int or max_output_bytes<1):raise ValueError("Invalid output byte budget")
     if max_bounces is not None and (type(max_bounces) is not int or not 1<=max_bounces<=12):raise ValueError("Invalid light bounce limit")
     if noise_threshold is not None and (type(noise_threshold) not in (int,float) or not math.isfinite(noise_threshold) or not 0<noise_threshold<=1):raise ValueError("Invalid adaptive noise threshold")
@@ -310,7 +314,8 @@ if lighting=="dramatic":
     script_text=_SCENE.rsplit("bpy.ops.render.render(write_still=True)",1)[0]+f"\nscene.render.resolution_x={width}\nscene.render.resolution_y={height}\nscene.cycles.samples={samples}\nscene.render.use_persistent_data={persistent_data}\nscene.render.image_settings.compression={png_compression}\n"+adaptive+preset+tail
     with tempfile.TemporaryDirectory() as d:
         root=Path(d);script=root/"motion.py";script.write_text(script_text,encoding="utf-8")
-        input_bytes=_write_motion_input(root/"poses.json",motion,reuse_sources=plan["reuse_sources"] if reuse_static_frames else None) if motion is not None else 0
+        input_bytes=_write_motion_input(root/"poses.json",motion,reuse_sources=plan["reuse_sources"] if reuse_static_frames else None,geometry_only=True) if motion is not None else 0
+        if max_motion_input_bytes is not None and input_bytes>max_motion_input_bytes:raise ValueError("Motion input byte budget exceeded")
         subprocess.run([exe,"-b","-t","2","--factory-startup","--python-exit-code","1","--python",str(script),"--",str(root)],
                        capture_output=True,timeout=timeout,check=True)
         renders=json.loads((root/"render_stats.json").read_text())["renders"] if motion is not None else frames
