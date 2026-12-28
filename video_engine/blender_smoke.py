@@ -130,6 +130,38 @@ def _write_motion_input(path,motion):
     with path.open("w",encoding="utf-8") as f:json.dump(payload,f,separators=(",",":"))
     return path.stat().st_size
 
+def plan_render_geometry(*,frames=4,fps=24,motion=None,reuse_static_frames=False,reuse_repeated_frames=False):
+    """Validate and estimate unique render work without launching Blender."""
+    if type(frames) is not int or not 2<=frames<=24 or type(fps) is not int or not 24<=fps<=60:raise ValueError("Invalid frame count or FPS")
+    if type(reuse_static_frames) is not bool or (reuse_static_frames and motion is None):raise ValueError("Static reuse requires explicit motion")
+    if type(reuse_repeated_frames) is not bool or (reuse_repeated_frames and not reuse_static_frames):raise ValueError("Repeated reuse requires static reuse")
+    validated=set()
+    if motion is not None:
+        if not isinstance(motion,dict) or motion.get("schema_version")!=1 or motion.get("fps")!=fps or not isinstance(motion.get("poses"),list) or len(motion["poses"])!=frames:
+            raise ValueError("Incompatible motion contract")
+        secondary=motion.get("secondary_poses")
+        if secondary is not None and (not isinstance(secondary,list) or len(secondary)!=frames):
+            raise ValueError("Incompatible secondary arm motion")
+        def geometry(pose):
+            parts=[]
+            for joint in ("shoulder","elbow","hand"):
+                v=pose.get(joint) if isinstance(pose,dict) else None
+                if not isinstance(v,list) or len(v)!=3 or any(type(x) not in (int,float) or not math.isfinite(x) or abs(x)>4 for x in v):raise ValueError("Invalid motion joint")
+                parts.append(tuple(v))
+            key=tuple(parts)
+            if key not in validated:
+                if any(not .05<=math.dist(a,b)<=2 for a,b in zip(key,key[1:])):raise ValueError("Invalid bone length")
+                validated.add(key)
+            return key
+        primary_keys=[geometry(p) for p in motion["poses"]]
+        secondary_keys=[geometry(p) for p in secondary] if secondary is not None else [None]*frames
+    planned=frames
+    if reuse_static_frames:
+        keys=list(zip(primary_keys,secondary_keys))
+        planned=len(set(keys)) if reuse_repeated_frames else 1+sum(a!=b for a,b in zip(keys,keys[1:]))
+    return {"frames":frames,"planned_rendered_frames":planned,"validated_motion_geometries":len(validated)}
+
+
 def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion=None,output_path=None,resolution=(96,96),samples=2,camera="wide",lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False,denoise_edge_threshold=None,crf=None,encode_preset=None,noise_threshold=None,max_bounces=None,max_output_bytes=None):
     """Bounded CPU animation test of an original asset, not full-quality output."""
     if type(frames) is not int or not 2<=frames<=24 or type(fps) is not int or not 24<=fps<=60:
@@ -160,33 +192,10 @@ def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion
         output_path=Path(output_path)
         if output_path.suffix.lower()!=".mp4":raise ValueError("MP4 output required")
         if output_path.exists() or output_path.is_symlink():raise FileExistsError(output_path)
-    if motion is not None:
-        if not isinstance(motion,dict) or motion.get("schema_version")!=1 or motion.get("fps")!=fps or not isinstance(motion.get("poses"),list) or len(motion["poses"])!=frames:
-            raise ValueError("Incompatible motion contract")
-        secondary=motion.get("secondary_poses")
-        if secondary is not None and (not isinstance(secondary,list) or len(secondary)!=frames):
-            raise ValueError("Incompatible secondary arm motion")
-        validated=set()
-        def geometry(pose):
-            parts=[]
-            for joint in ("shoulder","elbow","hand"):
-                v=pose.get(joint) if isinstance(pose,dict) else None
-                if not isinstance(v,list) or len(v)!=3 or any(type(x) not in (int,float) or not math.isfinite(x) or abs(x)>4 for x in v):raise ValueError("Invalid motion joint")
-                parts.append(tuple(v))
-            key=tuple(parts)
-            if key not in validated:
-                if any(not .05<=math.dist(a,b)<=2 for a,b in zip(key,key[1:])):raise ValueError("Invalid bone length")
-                validated.add(key)
-            return key
-        primary_keys=[geometry(p) for p in motion["poses"]]
-        secondary_keys=[geometry(p) for p in secondary] if secondary is not None else [None]*frames
+    plan=plan_render_geometry(frames=frames,fps=fps,motion=motion,reuse_static_frames=reuse_static_frames,reuse_repeated_frames=reuse_repeated_frames)
     if max_rendered_frames is not None:
         if type(max_rendered_frames) is not int or not 1<=max_rendered_frames<=frames:raise ValueError("Invalid rendered frame limit")
-        planned=frames
-        if reuse_static_frames:
-            keys=list(zip(primary_keys,secondary_keys))
-            planned=len(set(keys)) if reuse_repeated_frames else 1+sum(a!=b for a,b in zip(keys,keys[1:]))
-        if planned>max_rendered_frames:raise ValueError("Rendered frame limit exceeded")
+        if plan["planned_rendered_frames"]>max_rendered_frames:raise ValueError("Rendered frame limit exceeded")
     exe=shutil.which("blender")
     if not exe:return {"status":"unavailable","reason":"blender_not_found"}
     if type(encode) is not bool:raise ValueError("Invalid encode flag")
@@ -313,7 +322,9 @@ if lighting=="dramatic":
         if not changes or ((max(changes) if motion is not None else min(changes))<=min_motion_change and not (reuse_static_frames and renders==1)):raise ValueError("Motion frames did not change")
         report={"status":"pass","device":"CPU","frames":frames,"fps":fps,"resolution":[width,height],"samples":samples,"camera":camera,"lighting":lighting,"persistent_data":persistent_data,"png_compression":png_compression,"reuse_repeated_frames":reuse_repeated_frames,"rendered_frames":renders,"reused_frames":frames-renders,"arms":2 if motion is not None and motion.get("secondary_poses") is not None else 1,
                 "minimum_frame_change":min(changes),"mean_frame_change":sum(changes)/len(changes),"total_bytes":sum(sizes),"unique_png_bytes":sum(unique.values()),"unique_png_files":len(unique),"validated_png_decodes":decoded,"motion_input_bytes":input_bytes,**stats}
-        if motion is not None:report["validated_motion_geometries"]=len(validated)
+        if motion is not None:report["validated_motion_geometries"]=plan["validated_motion_geometries"]
+        report["planned_rendered_frames"]=plan["planned_rendered_frames"]
+        if renders!=plan["planned_rendered_frames"]:raise ValueError("Render count differs from plan")
         if noise_threshold is not None:report["noise_threshold"]=noise_threshold
         if max_bounces is not None:report["max_bounces"]=max_bounces
         if denoise:report.update(denoise=True,denoise_method="cpu_median_3x3",denoised_unique_frames=denoised_frames)
