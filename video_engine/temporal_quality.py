@@ -88,6 +88,7 @@ class LuminanceAccumulator:
         self.dark_threshold=dark_threshold;self.flicker_threshold=flicker_threshold
         self.count=self.dark=self.longest=self.run=self.flicker=0
         self.previous=self.prior_delta=self.shape=None
+        self._weighted=self._scratch=None
 
     def add(self,frame):
         self.add_rgb(np.asarray(frame.convert("RGB"),dtype=np.uint8))
@@ -96,8 +97,11 @@ class LuminanceAccumulator:
         """Consume an already decoded uint8 RGB frame without recasting all channels."""
         if not isinstance(rgb,np.ndarray) or rgb.dtype!=np.uint8 or rgb.ndim!=3 or rgb.shape[2]!=3 or not rgb.size or (self.shape is not None and rgb.shape!=self.shape):raise ValueError("Inconsistent RGB frame")
         self.shape=rgb.shape
-        weighted=np.multiply(rgb[:,:,0],np.float32(.2126),dtype=np.float32)
-        scratch=np.empty_like(weighted)
+        if self._weighted is None:
+            self._weighted=np.empty(rgb.shape[:2],dtype=np.float32)
+            self._scratch=np.empty_like(self._weighted)
+        weighted,scratch=self._weighted,self._scratch
+        np.multiply(rgb[:,:,0],np.float32(.2126),out=weighted,dtype=np.float32)
         for channel,weight in ((1,.7152),(2,.0722)):
             np.multiply(rgb[:,:,channel],np.float32(weight),out=scratch,dtype=np.float32)
             np.add(weighted,scratch,out=weighted)
