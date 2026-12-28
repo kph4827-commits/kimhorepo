@@ -55,3 +55,23 @@ def build_frame_scene_contract(characters,scenes,initial_facts=(),*,fps=24):
                        end_frame_exclusive=frame(b) if b is not None else None)
     result.update(fps=fps,frame_count=frame(result["duration_seconds"]))
     return result
+
+def scene_render_jobs(contract,*,max_frames_per_job=24):
+    """Split half-open scene intervals into bounded deterministic render jobs."""
+    if type(max_frames_per_job) is not int or not 1<=max_frames_per_job<=240:
+        raise ValueError("Invalid job frame limit")
+    if contract.get("schema_version")!=1 or type(contract.get("fps")) is not int or type(contract.get("frame_count")) is not int:
+        raise ValueError("Expected frame scene contract")
+    fps=contract["fps"];cursor=0;jobs=[]
+    if not 1<=fps<=120 or not 1<=contract["frame_count"]<=100000:raise ValueError("Invalid timeline bounds")
+    for scene in contract["scenes"]:
+        first,last=scene["start_frame"],scene["end_frame_exclusive"]
+        if type(first) is not int or type(last) is not int or first!=cursor or not first<last<=contract["frame_count"]:
+            raise ValueError("Noncontiguous scene frame ranges")
+        for start in range(first,last,max_frames_per_job):
+            end=min(start+max_frames_per_job,last)
+            jobs.append({"id":_id("job",scene["id"]+":"+str(fps)+":"+str(start)+":"+str(end)),
+                "scene_id":scene["id"],"fps":fps,"start_frame":start,"end_frame_exclusive":end,"frames":end-start})
+        cursor=last
+    if cursor!=contract["frame_count"]:raise ValueError("Incomplete timeline")
+    return jobs
