@@ -1,5 +1,6 @@
 """Bounded original 3D asset render to verify a local Blender CPU pipeline."""
-import shutil,subprocess,tempfile
+import json,shutil,subprocess,tempfile
+from fractions import Fraction
 from pathlib import Path
 
 _SCENE = r"""
@@ -62,13 +63,15 @@ def render_blender_cpu_smoke(*,timeout=60):
         version=subprocess.check_output([exe,"--version"],timeout=10,text=True).splitlines()[0]
         return {"status":"pass","device":"CPU","resolution":size,"contrast":contrast,"bytes":output.stat().st_size,"blender":version}
 
-def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90):
+def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False):
     """Bounded CPU animation test of an original asset, not full-quality output."""
     if type(frames) is not int or not 2<=frames<=8 or type(fps) is not int or not 24<=fps<=60:
         raise ValueError("Invalid frame count or FPS")
     if type(timeout) is not int or not 1<=timeout<=120:raise ValueError("Invalid timeout")
     exe=shutil.which("blender")
     if not exe:return {"status":"unavailable","reason":"blender_not_found"}
+    if type(encode) is not bool:raise ValueError("Invalid encode flag")
+    if encode and not all(shutil.which(x) for x in ("ffmpeg","ffprobe")):return {"status":"unavailable","reason":"ffmpeg_or_ffprobe_not_found"}
     from PIL import Image,ImageChops,ImageStat
     tail = """
 scene.cycles.seed=17
@@ -102,5 +105,17 @@ for index in range(FRAMES):
                 changes.append(sum(ImageStat.Stat(ImageChops.difference(rgb,previous)).mean)/(3*255))
             sizes.append(path.stat().st_size);previous=rgb
         if not changes or min(changes)<=.001:raise ValueError("Motion frames did not change")
-        return {"status":"pass","device":"CPU","frames":frames,"fps":fps,"resolution":[96,96],
+        report={"status":"pass","device":"CPU","frames":frames,"fps":fps,"resolution":[96,96],
                 "minimum_frame_change":min(changes),"mean_frame_change":sum(changes)/len(changes),"total_bytes":sum(sizes)}
+        if encode:
+            output=root/"motion.mp4"
+            subprocess.run(["ffmpeg","-nostdin","-v","error","-threads","2","-framerate",str(fps),
+                "-i",str(root/"frame_%03d.png"),"-c:v","libx264","-threads","2","-pix_fmt","yuv420p",
+                "-movflags","+faststart",str(output)],check=True,capture_output=True,timeout=timeout)
+            probe=json.loads(subprocess.check_output(["ffprobe","-v","error","-count_frames","-select_streams","v:0",
+                "-show_entries","stream=codec_name,width,height,avg_frame_rate,nb_read_frames,pix_fmt","-of","json",str(output)],timeout=timeout))
+            stream=probe["streams"][0]
+            if (stream["codec_name"],stream["width"],stream["height"],int(stream["nb_read_frames"]),Fraction(stream["avg_frame_rate"]),stream["pix_fmt"])!=("h264",96,96,frames,Fraction(fps),"yuv420p"):
+                raise ValueError("Unexpected encoded motion stream")
+            report["encoded"]={"codec":"h264","frames":frames,"fps":fps,"bytes":output.stat().st_size,"duration_seconds":frames/fps}
+        return report
