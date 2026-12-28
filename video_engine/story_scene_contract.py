@@ -105,19 +105,20 @@ def pack_scene_render_plan(jobs,*,indexed=False):
     """Factor common scene metadata and FPS out of job list for transport."""
     from copy import deepcopy
     if not isinstance(jobs,list) or not jobs or len(jobs)>100000:raise ValueError("Invalid jobs")
-    fps=jobs[0]["fps"];scenes={};rows=[]
+    fps=jobs[0]["fps"];scenes={};rows=[];indices={}
     for job in jobs:
         if job["fps"]!=fps:raise ValueError("Mixed frame rates")
         sid=job["scene_id"];shared={k:job[k] for k in ("camera","character_ids")}
         if sid in scenes and scenes[sid]!=shared:raise ValueError("Conflicting scene metadata")
-        if sid not in scenes:scenes[sid]=deepcopy(shared)
-        rows.append({k:deepcopy(v) for k,v in job.items() if k not in ("fps","camera","character_ids")})
+        if sid not in scenes:
+            if indexed:indices[sid]=len(scenes)
+            scenes[sid]=deepcopy(shared)
+        row={k:deepcopy(v) for k,v in job.items() if k not in ("fps","camera","character_ids") and not (indexed and k=="scene_id")}
+        if indexed:row["scene_index"]=indices[sid]
+        rows.append(row)
     if indexed:
-        ids=list(scenes);index={sid:i for i,sid in enumerate(ids)}
-        for row in rows:
-            row["scene_index"]=index[row.pop("scene_id")]
         return {"schema_version":1,"format":"packed_scene_jobs_v2","fps":fps,
-                "scenes":[{"scene_id":sid,**scenes[sid]} for sid in ids],"jobs":rows}
+                "scenes":[{"scene_id":sid,**shared} for sid,shared in scenes.items()],"jobs":rows}
     return {"schema_version":1,"format":"packed_scene_jobs_v1","fps":fps,"scenes":scenes,"jobs":rows}
 
 def unpack_scene_render_plan(plan):
