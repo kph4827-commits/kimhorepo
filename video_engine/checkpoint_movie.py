@@ -46,6 +46,7 @@ class CheckpointMovieResult:
     attempt_log_written: bool | None = None
     attempt_run_id: str | None = None
     retention_diagnostics: dict | None = None
+    retention_diagnostics_written: bool | None = None
 
 
 def make_checkpointed_movie(renderer,destination,cache_path,*,input_fingerprint,
@@ -212,12 +213,15 @@ def retry_checkpointed_movie(renderer,destination,cache_path,*,max_attempts=2,re
     if cancel is not None and not callable(cancel):raise TypeError("Expected cancellation callback")
     cache=Path(cache_path).resolve()
     if log is not None and log in (Path(destination).resolve(),cache,Path(str(cache)+"-wal"),Path(str(cache)+"-shm"),Path(str(cache)+"-journal")):raise ValueError("Attempt log aliases output or cache")
-    def persist(status):
+    def persist(status,retention=None):
         if log is None:return None
         tmp=None
         try:
             with NamedTemporaryFile(dir=log.parent,suffix=".json",delete=False,mode="w",encoding="utf-8") as f:
-                tmp=Path(f.name);json.dump({"schema_version":1,"run_id":run_id,"status":status,"attempts":[asdict(r) for r in records]},f,allow_nan=False)
+                tmp=Path(f.name)
+                payload={"schema_version":1,"run_id":run_id,"status":status,"attempts":[asdict(r) for r in records]}
+                if retention is not None:payload["retention_diagnostics"]=retention
+                json.dump(payload,f,allow_nan=False)
             os.replace(tmp,log);return True
         finally:
             if tmp is not None:tmp.unlink(missing_ok=True)
@@ -259,11 +263,19 @@ def retry_checkpointed_movie(renderer,destination,cache_path,*,max_attempts=2,re
                 try:written=persist("completed")
                 except OSError:written=False
                 retention=retention_report()
-                return replace(result,attempts=tuple(records),attempt_log_written=written,attempt_run_id=run_id,retention_diagnostics=retention)
+                diagnostics_written=None if retention is None else False
+                if retention is not None and written:
+                    try:diagnostics_written=persist("completed",retention)
+                    except OSError:pass  # Original finalized record remains intact.
+                return replace(result,attempts=tuple(records),attempt_log_written=written,attempt_run_id=run_id,retention_diagnostics=retention,retention_diagnostics_written=diagnostics_written)
     except Exception as exc:
-        try:persist(category(exc))
+        terminal=category(exc);written=False
+        try:written=persist(terminal)
         except OSError:exc.add_note("Attempt-log write failed")
         if retention_keep is not None:
             retention=retention_report()
             exc.add_note("Attempt-log retention diagnostics: "+json.dumps(retention,sort_keys=True))
+            if written:
+                try:persist(terminal,retention)
+                except OSError:exc.add_note("Retention diagnostic write failed")
         raise
