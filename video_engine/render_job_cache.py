@@ -105,11 +105,8 @@ def materialize_scene_job(cache_root,version,job,motion,*,renderer=None,cache_on
     prepared=_prepare_scene_job(job,motion,**settings)
     return _materialize_prepared(cache_root,version,prepared,renderer,cache_only=cache_only,max_output_bytes=max_output_bytes)
 
-def iter_materialize_scene_jobs(cache_root,version,jobs,motion,*,max_jobs=32,max_total_frames=None,cache_only=False,max_output_bytes=None,max_total_output_bytes=None,max_cache_misses=None,**settings):
-    """Bounded sequential batch; each clip can be resumed independently."""
+def _prepare_batch(jobs,motion,max_jobs,max_total_frames):
     from itertools import islice
-    _validate_output_budget(max_output_bytes);_validate_output_budget(max_total_output_bytes)
-    if max_cache_misses is not None and (type(max_cache_misses) is not int or max_cache_misses<0):raise ValueError("Invalid cache miss budget")
     if type(max_jobs) is not int or not 1<=max_jobs<=32:raise ValueError("Invalid render job limit")
     if max_total_frames is not None and (type(max_total_frames) is not int or max_total_frames<1):raise ValueError("Invalid total frame budget")
     if isinstance(jobs,dict) and jobs.get("format") in ("packed_scene_jobs_v1","packed_scene_jobs_v2"):
@@ -121,12 +118,20 @@ def iter_materialize_scene_jobs(cache_root,version,jobs,motion,*,max_jobs=32,max
         motion=unpack_motion_contract(motion)
     jobs=list(islice(jobs,max_jobs+1))
     if not 1<=len(jobs)<=max_jobs:raise ValueError("Invalid render job batch")
-    renderer=settings.pop("renderer",None)
     total=0
     for job in jobs:
         _,_,frames,_=_validate_scene_job(job,motion)
         total+=frames
         if max_total_frames is not None and total>max_total_frames:raise ValueError("Total frame budget exceeded")
+    return jobs,motion
+
+
+def iter_materialize_scene_jobs(cache_root,version,jobs,motion,*,max_jobs=32,max_total_frames=None,cache_only=False,max_output_bytes=None,max_total_output_bytes=None,max_cache_misses=None,**settings):
+    """Bounded sequential batch; each clip can be resumed independently."""
+    _validate_output_budget(max_output_bytes);_validate_output_budget(max_total_output_bytes)
+    if max_cache_misses is not None and (type(max_cache_misses) is not int or max_cache_misses<0):raise ValueError("Invalid cache miss budget")
+    jobs,motion=_prepare_batch(jobs,motion,max_jobs,max_total_frames)
+    renderer=settings.pop("renderer",None)
     remaining=max_total_output_bytes;misses=0
     for job in jobs:
         if remaining is not None and remaining<=0:raise ValueError("Total output byte budget exhausted")
@@ -157,21 +162,10 @@ def inspect_scene_cache(cache_root,version,job,motion,*,max_output_bytes=None,**
     return {"cache_hit":True,"cache_key":result["manifest"]["cache_key"],"bytes":result["manifest"]["artifact"]["bytes"]}
 
 
-def inspect_scene_jobs_cache(cache_root,version,jobs,motion,*,max_jobs=32,max_output_bytes=None,**settings):
+def inspect_scene_jobs_cache(cache_root,version,jobs,motion,*,max_jobs=32,max_total_frames=None,max_output_bytes=None,**settings):
     """Bounded read-only cache coverage summary; count bytes per requested job."""
-    from itertools import islice
-    if type(max_jobs) is not int or not 1<=max_jobs<=32:raise ValueError("Invalid render job limit")
     _validate_output_budget(max_output_bytes)
-    if isinstance(motion,dict) and motion.get("format")=="packed_pose_v1":
-        from .arm_ik3d import unpack_motion_contract
-        motion=unpack_motion_contract(motion)
-    if isinstance(jobs,dict) and jobs.get("format") in ("packed_scene_jobs_v1","packed_scene_jobs_v2"):
-        if not isinstance(jobs.get("jobs"),list) or not 1<=len(jobs["jobs"])<=max_jobs:raise ValueError("Invalid render job batch")
-        from .story_scene_contract import unpack_scene_render_plan
-        jobs=unpack_scene_render_plan(jobs)
-    jobs=list(islice(jobs,max_jobs+1))
-    if not 1<=len(jobs)<=max_jobs:raise ValueError("Invalid render job batch")
-    for job in jobs:_validate_scene_job(job,motion)
+    jobs,motion=_prepare_batch(jobs,motion,max_jobs,max_total_frames)
     hits=total_bytes=0;missing=[]
     for index,job in enumerate(jobs):
         r=inspect_scene_cache(cache_root,version,job,motion,max_output_bytes=max_output_bytes,**settings)
