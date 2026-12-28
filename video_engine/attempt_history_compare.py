@@ -51,9 +51,23 @@ def compare_attempt_history_snapshots(baseline,current):
                 row["recovery_rate_delta"]=None if x["recovery_rate"] is None or y["recovery_rate"] is None else y["recovery_rate"]-x["recovery_rate"]
             else:row.update(run_count_deltas=None,retried_terminal_runs_delta=None,recovered_runs_delta=None,recovery_rate_delta=None)
             rows.append(row)
+        matched=sorted(a.keys()&b.keys());union=a.keys()|b.keys()
+        def summarize(index):
+            observed=sum(sum(index[k]["runs"].values()) for k in matched)
+            denominator=sum(index[k]["retried_terminal_runs"] for k in matched)
+            numerator=sum(index[k]["recovered_runs"] for k in matched)
+            all_observed=sum(sum(row["runs"].values()) for row in index.values())
+            return {"observed_runs":observed,"retried_terminal_runs":denominator,"recovered_runs":numerator,
+                    "recovery_rate":numerator/denominator if denominator else None,
+                    "observed_run_coverage":observed/all_observed if all_observed else None}
+        baseline_summary,current_summary=summarize(a),summarize(b)
+        x,y=baseline_summary["recovery_rate"],current_summary["recovery_rate"]
+        summary={"matched_buckets":len(matched),"union_buckets":len(union),"bucket_coverage":len(matched)/len(union) if union else None,
+                 "baseline_bucket_count":len(a),"current_bucket_count":len(b),"baseline":baseline_summary,"current":current_summary,
+                 "recovery_rate_delta":None if x is None or y is None else y-x}
         return {"schema_version":1,"report_type":"attempt_history_comparison","bucket_seconds":pa[0],"since_epoch":pa[1],"until_epoch":pa[2],
                 "status":"comparable" if rows and all(r["status"]=="comparable" for r in rows) else "incomplete",
-                "buckets":rows,"notes":"Observed file-mtime snapshots; retention, updates and sampling affect counts. No causal or runtime-performance claim."}
+                "buckets":rows,"matched_summary":summary,"notes":"Observed file-mtime snapshots; retention, updates and sampling affect counts. No causal or runtime-performance claim."}
     except (KeyError,TypeError,AttributeError) as exc:raise ValueError("Invalid history snapshot") from exc
 
 def write_attempt_history_comparison(baseline,current,destination):
