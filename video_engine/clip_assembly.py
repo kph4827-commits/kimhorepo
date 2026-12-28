@@ -4,17 +4,25 @@ from pathlib import Path
 import json,os,subprocess,tempfile
 from .stage_artifact import verify_stage_artifact,fingerprint_stage_artifact
 
-def _probe(path,timeout):
-    s=json.loads(subprocess.check_output(["ffprobe","-v","error","-count_frames","-select_streams","v:0",
-        "-show_entries","stream=codec_name,width,height,pix_fmt,avg_frame_rate,nb_read_frames","-of","json",str(path)],timeout=timeout))["streams"][0]
-    return (s["codec_name"],s["width"],s["height"],s["pix_fmt"],Fraction(s["avg_frame_rate"]),int(s["nb_read_frames"]))
-
-def _validate_copy_cadence(path,fps,frames,timeout):
-    """Check actual presentation timestamps; do not trust average FPS alone."""
-    payload=json.loads(subprocess.check_output(["ffprobe","-v","error","-select_streams","v:0","-show_frames","-show_entries","frame=best_effort_timestamp_time","-of","json",str(path)],timeout=timeout))
+def _check_copy_cadence(payload,fps,frames):
     pts=[Fraction(row["best_effort_timestamp_time"]) for row in payload["frames"]]
     if len(pts)!=frames or any(b<=a for a,b in zip(pts,pts[1:])) or any(abs(t-pts[0]-Fraction(i,fps))>Fraction(1,1000) for i,t in enumerate(pts)):
         raise ValueError("Stream-copy cadence mismatch")
+
+def _probe(path,timeout,*,cadence=None):
+    entries="stream=codec_name,width,height,pix_fmt,avg_frame_rate,nb_read_frames"
+    args=["ffprobe","-v","error","-count_frames","-select_streams","v:0"]
+    if cadence is not None:
+        args.append("-show_frames");entries+=":frame=best_effort_timestamp_time"
+    payload=json.loads(subprocess.check_output(args+["-show_entries",entries,"-of","json",str(path)],timeout=timeout))
+    if cadence is not None:_check_copy_cadence(payload,*cadence)
+    s=payload["streams"][0]
+    return (s["codec_name"],s["width"],s["height"],s["pix_fmt"],Fraction(s["avg_frame_rate"]),int(s["nb_read_frames"]))
+
+def _validate_copy_cadence(path,fps,frames,timeout):
+    """Standalone cadence validation for callers; assembly fuses it with the format probe."""
+    payload=json.loads(subprocess.check_output(["ffprobe","-v","error","-select_streams","v:0","-show_frames","-show_entries","frame=best_effort_timestamp_time","-of","json",str(path)],timeout=timeout))
+    _check_copy_cadence(payload,fps,frames)
 
 def assemble_verified_clips(clips,output,*,fps,width,height,timeout=60,copy_single=False):
     """Assemble verified clips; optionally remux one input without re-encoding.
@@ -50,8 +58,8 @@ def assemble_verified_clips(clips,output,*,fps,width,height,timeout=60,copy_sing
             encode_args=["-filter_complex_threads","2","-filter_complex",filters,"-map","[v]","-an","-r",str(fps),
                 "-c:v","libx264","-threads","2","-pix_fmt","yuv420p","-movflags","+faststart"]
         subprocess.run(args+encode_args+[str(staged)],check=True,timeout=timeout,capture_output=True)
-        if _probe(staged,timeout)!=(*prefix,total):raise ValueError("Assembled stream does not match plan")
-        if copy_single:_validate_copy_cadence(staged,fps,total,timeout)
+        probe=_probe(staged,timeout,cadence=(fps,total)) if copy_single else _probe(staged,timeout)
+        if probe!=(*prefix,total):raise ValueError("Assembled stream does not match plan")
         for path,(manifest,_) in verified.items():
             if not verify_stage_artifact(path,manifest):raise ValueError("Input changed during assembly")
         result=fingerprint_stage_artifact(staged)

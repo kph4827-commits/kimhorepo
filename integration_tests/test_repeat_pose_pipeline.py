@@ -1,5 +1,5 @@
 """Render repeated nonconsecutive poses and compare actual decoded output."""
-import tempfile,shutil,unittest
+import tempfile,shutil,unittest,json
 from pathlib import Path
 from unittest.mock import patch
 from video_engine.arm_ik3d import arm_motion_contract
@@ -25,6 +25,9 @@ class RepeatPosePipeline(unittest.TestCase):
             self.assertEqual([r["rendered_frames"] for r in reports],[4,2])
             self.assertEqual([r["validated_png_decodes"] for r in reports],[4,2])
             self.assertEqual([r["png_difference_evaluations"] for r in reports],[3,1])
+            old_size=len(json.dumps({"schema_version":1,"fps":24,"poses":motion["poses"]}).encode())
+            self.assertLess(reports[0]["motion_input_bytes"],old_size)
+            print("MOTION_INPUT_BYTES",old_size,reports[0]["motion_input_bytes"])
             qa=inspect_mp4(baseline["path"],luminance=True)
             qb=inspect_mp4(repeated["path"],luminance=True)
             self.assertEqual(qa,qb)
@@ -37,7 +40,10 @@ class RepeatPosePipeline(unittest.TestCase):
                 out=clip_assembly.assemble_verified_clips([clip,clip],Path(d)/"combined.mp4",fps=24,width=96,height=96)
             self.assertEqual((out["frames"],verify.call_count,probe.call_count),(8,2,2))
             copied_path=Path(d)/"copy.mp4"
-            copied=clip_assembly.assemble_verified_clips([clip],copied_path,fps=24,width=96,height=96,copy_single=True)
+            with patch.object(clip_assembly.subprocess,"check_output",wraps=clip_assembly.subprocess.check_output) as probe:
+                copied=clip_assembly.assemble_verified_clips([clip],copied_path,fps=24,width=96,height=96,copy_single=True)
+            self.assertEqual(probe.call_count,2)
+            print("COPY_PROBES",probe.call_count)
             self.assertTrue(copied["stream_copied"])
             parity=compare_mp4(copied_path,_decode_rgb(repeated["path"],96,96))
             self.assertTrue(parity["exact"]);self.assertEqual(copied["frames"],4)
