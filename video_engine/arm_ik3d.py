@@ -163,7 +163,9 @@ def combine_bimanual_motion(primary,secondary,*,contact_distance=.15,release_dis
             raise ValueError("Invalid motion contract")
         for p in c["poses"]:
             if not isinstance(p,dict):raise ValueError("Invalid pose")
-            for name in ("shoulder","elbow","hand"):_vec(p[name])
+            for name in ("shoulder","elbow","hand"):
+                values=p[name]
+                _validate_xyz(values if type(values) in (list,tuple) else tuple(values))
     if primary["fps"]!=secondary["fps"] or len(primary["poses"])!=len(secondary["poses"]):raise ValueError("Unsynchronized arms")
     contacts=[];active=False;previous=None
     for i,(a,b) in enumerate(zip(primary["poses"],secondary["poses"])):
