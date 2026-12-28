@@ -25,8 +25,11 @@ def block_luma_ssim(reference,actual,block=8):
             bb=b[y0:y1,x0:x1].reshape((y1-y0)//bh,bh,(x1-x0)//bw,bw).transpose(0,2,1,3)
             ma=aa.mean(axis=(2,3));mb=bb.mean(axis=(2,3))
             da=aa-ma[:,:,None,None];db=bb-mb[:,:,None,None]
-            va=np.square(da).mean(axis=(2,3));vb=np.square(db).mean(axis=(2,3))
-            cov=(da*db).mean(axis=(2,3))
+            # Contract the last axes directly: no full-size square/product temporaries.
+            area=bh*bw
+            va=np.einsum("...ij,...ij->...",da,da)/area
+            vb=np.einsum("...ij,...ij->...",db,db)/area
+            cov=np.einsum("...ij,...ij->...",da,db)/area
             scores=((2*ma*mb+c1)*(2*cov+c2))/((ma*ma+mb*mb+c1)*(va+vb+c2))
             total+=float(scores.sum())*bh*bw
     return max(-1.,min(1.,total/(h*w)))
