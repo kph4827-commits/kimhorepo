@@ -28,7 +28,7 @@ def original_cases():
     compact=replace(wide,root_beats=(RootBeat(0,0,0),RootBeat(.45,-10,15),RootBeat(.85,28,-18),RootBeat(1.4,-20,-3),RootBeat(2,0,0)))
     return (("wide",wide),("compact",compact))
 
-def render_smoke(cases,*,seconds=2.):
+def render_smoke(cases,*,seconds=2.,verify_pixels=False):
     """Render baseline and selected original motion; inspect actual streams.
 
     Smoke verification checks export integrity, not perceptual quality or
@@ -51,13 +51,19 @@ def render_smoke(cases,*,seconds=2.):
                 v=next(s for s in streams if s["codec_type"]=="video");audio=next((s for s in streams if s["codec_type"]=="audio"),None)
                 actual=int(v["nb_frames"]) if str(v.get("nb_frames","")).isdigit() else None
                 ok=n==ceil(seconds*24)==actual and (v["width"],v["height"])==(640,360) and v["codec_name"]=="h264" and audio is not None and audio["codec_name"]=="aac"
-                results.append({"case":name,"variant":variant,"frames":n,"container_frames":actual,"bytes":p.stat().st_size,"passed":ok})
+                row={"case":name,"variant":variant,"frames":n,"container_frames":actual,"bytes":p.stat().st_size,"passed":ok}
+                if verify_pixels and ok:
+                    from .duel_render_fidelity import inspect_duel_fidelity
+                    row["fidelity"]=inspect_duel_fidelity(p,pattern,n)
+                    row["passed"]=row["passed"] and row["fidelity"]["passed"]
+                results.append(row)
     return {"passed":all(r["passed"] for r in results),"renders":results}
 
 def main(argv=None):
     import subprocess
     p=argparse.ArgumentParser(description=__doc__);p.add_argument("destination",type=Path);p.add_argument("--baseline",type=Path)
     p.add_argument("--render-smoke",action="store_true")
+    p.add_argument("--verify-pixels",action="store_true")
     a=p.parse_args(argv)
     try:
         baseline=None
@@ -68,7 +74,7 @@ def main(argv=None):
         cases=original_cases()
         with TemporaryDirectory(dir=a.destination.parent) as d:report=write_damping_suite_report(cases,1280,720,Path(d)/"report.json")
         if baseline is not None:report["regression"]=compare_damping_reports(baseline,report)
-        if a.render_smoke:report["render_smoke"]=render_smoke(cases)
+        if a.render_smoke or a.verify_pixels:report["render_smoke"]=render_smoke(cases,verify_pixels=a.verify_pixels)
         _atomic_report(report,a.destination)
         passed=report["evaluation"]["passed"] and report.get("regression",{}).get("passed",True) and report.get("render_smoke",{}).get("passed",True)
         print(json.dumps({"passed":passed,"case_count":len(cases)}))
