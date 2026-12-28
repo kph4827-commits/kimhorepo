@@ -100,3 +100,28 @@ def scene_render_jobs(contract,*,max_frames_per_job=24,min_frames_per_job=1):
         cursor=last
     if cursor!=contract["frame_count"]:raise ValueError("Incomplete timeline")
     return jobs
+
+def pack_scene_render_plan(jobs):
+    """Factor common scene metadata and FPS out of job list for transport."""
+    from copy import deepcopy
+    if not isinstance(jobs,list) or not jobs or len(jobs)>100000:raise ValueError("Invalid jobs")
+    fps=jobs[0]["fps"];scenes={};rows=[]
+    for job in jobs:
+        if job["fps"]!=fps:raise ValueError("Mixed frame rates")
+        sid=job["scene_id"];shared={k:deepcopy(job[k]) for k in ("camera","character_ids")}
+        if sid in scenes and scenes[sid]!=shared:raise ValueError("Conflicting scene metadata")
+        scenes[sid]=shared
+        rows.append({k:deepcopy(v) for k,v in job.items() if k not in ("fps","camera","character_ids")})
+    return {"schema_version":1,"format":"packed_scene_jobs_v1","fps":fps,"scenes":scenes,"jobs":rows}
+
+def unpack_scene_render_plan(plan):
+    from copy import deepcopy
+    if not isinstance(plan,dict) or plan.get("schema_version")!=1 or plan.get("format")!="packed_scene_jobs_v1" or not isinstance(plan.get("jobs"),list) or not 1<=len(plan["jobs"])<=100000 or not isinstance(plan.get("scenes"),dict):
+        raise ValueError("Invalid packed plan")
+    out=[]
+    for row in plan["jobs"]:
+        if any(k in row for k in ("fps","camera","character_ids")):raise ValueError("Ambiguous packed job")
+        shared=plan["scenes"].get(row["scene_id"])
+        if not isinstance(shared,dict) or set(shared)!={"camera","character_ids"}:raise ValueError("Missing scene metadata")
+        out.append({**deepcopy(row),**deepcopy(shared),"fps":plan["fps"]})
+    return out
