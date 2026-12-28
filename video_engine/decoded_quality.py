@@ -174,3 +174,20 @@ def compare_timed_mp4(path,reference,*,tolerance_ms=1.,max_frame_mae=8.,relative
     if shots is not None:
         result.update(shots.report());result["passed"]=result["passed"] and result["shot_coverage"]["coverage_passed"]
     return result
+
+def validate_render_delivery(path,*,width,height,frames,fps,max_dark_fraction=0.,max_flicker_candidates=0):
+    """Check actual decoded delivery against a requested CFR video format."""
+    from math import isfinite
+    if any(type(v) is not int or v<1 for v in (width,height,frames,fps)) or frames<2 or fps>120:
+        raise ValueError("Invalid delivery target")
+    if not isfinite(max_dark_fraction) or not 0<=max_dark_fraction<=1 or type(max_flicker_candidates) is not int or max_flicker_candidates<0:
+        raise ValueError("Invalid quality limits")
+    r=inspect_mp4(path,expected_fps=fps,luminance=True)
+    reasons=[]
+    if (r["width"],r["height"])!=(width,height):reasons.append("resolution")
+    if r["codec"]!="h264":reasons.append("codec")
+    if r["quality"]["frames"]!=frames:reasons.append("frame_count")
+    if not r["timing"]["passed"]:reasons.append("cadence")
+    if r["luminance"]["dark_fraction"]>max_dark_fraction:reasons.append("dark_frames")
+    if r["luminance"]["alternating_brightness_candidates"]>max_flicker_candidates:reasons.append("flicker_candidates")
+    return {"passed":not reasons,"reasons":reasons,"inspection":r}
