@@ -42,3 +42,23 @@ def solve_arm_3d(shoulder,target,pole_direction,upper=1.,lower=1.):
         height=sqrt(max(0.,upper*upper-along*along))
         elbow=_add(_add(s,_scale(u,along)),_scale(normal,height))
     return ArmPose3D(s,elbow,hand,distance<minimum or distance>maximum)
+
+def sample_arm_motion(shoulder,keyframes,pole_direction,*,steps_per_segment=12,upper=1.,lower=1.):
+    """Interpolate hand targets with eased segment transitions, solving IK per sample.
+
+    Keyframes are uniformly spaced; downstream consumers assign a frame rate.
+    Includes both boundary poses, with shared segment boundaries emitted once.
+    """
+    if type(steps_per_segment) is not int or not 1<=steps_per_segment<=240:
+        raise ValueError("Invalid motion sampling interval")
+    from itertools import islice
+    keys=tuple(_vec(v) for v in islice(keyframes,129))
+    if not 2<=len(keys)<=128:raise ValueError("Expected 2 to 128 target keyframes")
+    shoulder,pole_direction=_vec(shoulder),_vec(pole_direction)
+    poses=[solve_arm_3d(shoulder,keys[0],pole_direction,upper,lower)]
+    for a,b in zip(keys,keys[1:]):
+        for i in range(1,steps_per_segment+1):
+            t=i/steps_per_segment;u=t*t*(3-2*t)
+            target=_add(a,_scale(_sub(b,a),u))
+            poses.append(solve_arm_3d(shoulder,target,pole_direction,upper,lower))
+    return tuple(poses)
