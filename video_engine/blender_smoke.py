@@ -103,7 +103,7 @@ def _write_motion_input(path,motion):
     with path.open("w",encoding="utf-8") as f:json.dump(payload,f,separators=(",",":"))
     return path.stat().st_size
 
-def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion=None,output_path=None,resolution=(96,96),samples=2,camera="wide",lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001):
+def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion=None,output_path=None,resolution=(96,96),samples=2,camera="wide",lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None):
     """Bounded CPU animation test of an original asset, not full-quality output."""
     if type(frames) is not int or not 2<=frames<=24 or type(fps) is not int or not 24<=fps<=60:
         raise ValueError("Invalid frame count or FPS")
@@ -116,7 +116,7 @@ def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion
     if type(min_motion_change) not in (int,float) or not math.isfinite(min_motion_change) or not 0<=min_motion_change<1:raise ValueError("Invalid motion change threshold")
     if type(png_compression) is not int or not 0<=png_compression<=100:raise ValueError("Invalid PNG compression")
     if type(persistent_data) is not bool:raise ValueError("Invalid persistent data setting")
-    if camera not in ("wide","medium","close","tracking","low_angle","duel_tracking","high_angle") or lighting not in ("neutral","dramatic"):
+    if camera not in ("wide","medium","close","tracking","low_angle","duel_tracking","high_angle") or lighting not in ("neutral","dramatic","studio"):
         raise ValueError("Invalid camera or lighting preset")
     if camera in ("tracking","duel_tracking") and motion is None:raise ValueError("Tracking requires joint motion")
     if camera=="duel_tracking" and (not isinstance(motion,dict) or motion.get("secondary_poses") is None):raise ValueError("Duel tracking requires secondary motion")
@@ -138,6 +138,14 @@ def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion
                 v=pose.get(joint) if isinstance(pose,dict) else None
                 if not isinstance(v,list) or len(v)!=3 or any(type(x) not in (int,float) or not math.isfinite(x) or abs(x)>4 for x in v):raise ValueError("Invalid motion joint")
             if any(not .05<=math.dist(pose[a],pose[b])<=2 for a,b in (("shoulder","elbow"),("elbow","hand"))):raise ValueError("Invalid bone length")
+    if max_rendered_frames is not None:
+        if type(max_rendered_frames) is not int or not 1<=max_rendered_frames<=frames:raise ValueError("Invalid rendered frame limit")
+        planned=frames
+        if reuse_static_frames:
+            def geometry(p):return tuple(tuple(p[k]) for k in ("shoulder","elbow","hand"))
+            keys=[(geometry(p),geometry(secondary[i]) if secondary is not None else None) for i,p in enumerate(motion["poses"])]
+            planned=len(set(keys)) if reuse_repeated_frames else 1+sum(a!=b for a,b in zip(keys,keys[1:]))
+        if planned>max_rendered_frames:raise ValueError("Rendered frame limit exceeded")
     exe=shutil.which("blender")
     if not exe:return {"status":"unavailable","reason":"blender_not_found"}
     if type(encode) is not bool:raise ValueError("Invalid encode flag")
@@ -225,6 +233,14 @@ if camera=="high_angle":
     cam.location=(3.2,-4.2,6.4)
     cam.data.ortho_scale=3.65
     cam.rotation_euler=(Vector((0,0,1.05))-cam.location).to_track_quat("-Z","Y").to_euler()
+if lighting=="studio":
+    key=bpy.context.object
+    key.data.energy=680;key.data.size=4.5
+    key.data.color=(1,.92,.82)
+    for loc,power,color,size in (((-3,-2,3),280,(.78,.89,1),4),((0,3,4),420,(.82,.93,1),3)):
+        bpy.ops.object.light_add(type="AREA",location=loc)
+        light=bpy.context.object;light.data.energy=power;light.data.color=color;light.data.size=size
+        light.rotation_euler=(Vector((0,0,1.3))-light.location).to_track_quat("-Z","Y").to_euler()
 if lighting=="dramatic":
     key=bpy.context.object
     key.data.energy=750
