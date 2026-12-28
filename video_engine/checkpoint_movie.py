@@ -226,6 +226,14 @@ def retry_checkpointed_movie(renderer,destination,cache_path,*,max_attempts=2,re
         if isinstance(exc,LeaseLost):return "lease_lost"
         if isinstance(exc,EncoderFailure):return "encoder_failure"
         return "other_failure"
+    def retention_report():
+        if retention_keep is None:return None
+        from .attempt_log_retention import plan_attempt_log_retention
+        try:
+            plan=plan_attempt_log_retention(directory,keep=retention_keep,min_age_seconds=retention_min_age_seconds,max_entries=retention_max_entries)
+            return {"status":"available","dry_run":True,"finalized_logs":plan["finalized_logs"],
+                "candidate_count":len(plan["candidates"]),"candidate_bytes":plan["candidate_bytes"],"ignored_entries":plan["ignored_entries"]}
+        except Exception:return {"status":"unavailable","dry_run":True}
     persist("running")
     try:
         for attempt in range(1,max_attempts+1):
@@ -250,16 +258,12 @@ def retry_checkpointed_movie(renderer,destination,cache_path,*,max_attempts=2,re
                 records.append(RenderAttempt(attempt,"completed",monotonic()-start))
                 try:written=persist("completed")
                 except OSError:written=False
-                retention=None
-                if retention_keep is not None:
-                    from .attempt_log_retention import plan_attempt_log_retention
-                    try:
-                        plan=plan_attempt_log_retention(directory,keep=retention_keep,min_age_seconds=retention_min_age_seconds,max_entries=retention_max_entries)
-                        retention={"status":"available","dry_run":True,"finalized_logs":plan["finalized_logs"],
-                            "candidate_count":len(plan["candidates"]),"candidate_bytes":plan["candidate_bytes"],"ignored_entries":plan["ignored_entries"]}
-                    except (ValueError,OSError):retention={"status":"unavailable","dry_run":True}
+                retention=retention_report()
                 return replace(result,attempts=tuple(records),attempt_log_written=written,attempt_run_id=run_id,retention_diagnostics=retention)
     except Exception as exc:
         try:persist(category(exc))
         except OSError:exc.add_note("Attempt-log write failed")
+        if retention_keep is not None:
+            retention=retention_report()
+            exc.add_note("Attempt-log retention diagnostics: "+json.dumps(retention,sort_keys=True))
         raise
