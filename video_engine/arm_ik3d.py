@@ -71,12 +71,15 @@ def sample_arm_motion(shoulder,keyframes,pole_direction,*,steps_per_segment=12,u
             poses.append(_solve_validated(shoulder,target,pole_direction,upper,lower))
     return tuple(poses)
 
+def _pose_contract(fps,poses):
+    return {"schema_version":1,"fps":fps,"poses":[{"shoulder":list(p.shoulder),
+        "elbow":list(p.elbow),"hand":list(p.hand),"clamped":p.clamped} for p in poses]}
+
 def arm_motion_contract(shoulder,keyframes,pole_direction,*,fps=24,steps_per_segment=12,upper=1.,lower=1.):
     """JSON-ready v1 poses in world coordinates, for a separate renderer."""
     if type(fps) is not int or not 24<=fps<=60:raise ValueError("Invalid motion FPS")
     poses=sample_arm_motion(shoulder,keyframes,pole_direction,steps_per_segment=steps_per_segment,upper=upper,lower=lower)
-    return {"schema_version":1,"fps":fps,"poses":[{"shoulder":list(p.shoulder),
-        "elbow":list(p.elbow),"hand":list(p.hand),"clamped":p.clamped} for p in poses]}
+    return _pose_contract(fps,poses)
 
 def timed_arm_motion_contract(shoulder,keyframes,pole_direction,*,fps=24,upper=1.,lower=1.):
     """Frame-indexed targets, including both endpoints with variable segment lengths."""
@@ -92,15 +95,14 @@ def timed_arm_motion_contract(shoulder,keyframes,pole_direction,*,fps=24,upper=1
     if parsed[0][0]!=0:raise ValueError("First keyframe must start at zero")
     shoulder,pole_direction=_vec(shoulder),_vec(pole_direction)
     _validate_lengths(upper,lower)
-    poses=[]
-    for (a,va),(b,vb) in zip(parsed,parsed[1:]):
-        delta=_sub(vb,va)
-        for frame in range(a,b):
-            t=(frame-a)/(b-a);u=t*t*(3-2*t)
-            poses.append(_solve_validated(shoulder,_add(va,_scale(delta,u)),pole_direction,upper,lower))
-    poses.append(_solve_validated(shoulder,parsed[-1][1],pole_direction,upper,lower))
-    return {"schema_version":1,"fps":fps,"poses":[{"shoulder":list(p.shoulder),
-        "elbow":list(p.elbow),"hand":list(p.hand),"clamped":p.clamped} for p in poses]}
+    def poses():
+        for (a,va),(b,vb) in zip(parsed,parsed[1:]):
+            delta=_sub(vb,va)
+            for frame in range(a,b):
+                t=(frame-a)/(b-a);u=t*t*(3-2*t)
+                yield _solve_validated(shoulder,_add(va,_scale(delta,u)),pole_direction,upper,lower)
+        yield _solve_validated(shoulder,parsed[-1][1],pole_direction,upper,lower)
+    return _pose_contract(fps,poses())
 
 def moving_shoulder_contract(keyframes,pole_direction,*,fps=24,upper=1.,lower=1.):
     """Keyframes (frame, world shoulder, shoulder-relative hand target)."""
@@ -109,13 +111,14 @@ def moving_shoulder_contract(keyframes,pole_direction,*,fps=24,upper=1.,lower=1.
     if not 2<=len(keys)<=128:raise ValueError("Expected 2 to 128 keyframes")
     parsed=[(i,_vec(s),_vec(t)) for i,s,t in keys]
     local=timed_arm_motion_contract((0,0,0),[(i,t) for i,_,t in parsed],pole_direction,fps=fps,upper=upper,lower=lower)
-    origins=[]
-    for (a,sa,_),(b,sb,_) in zip(parsed,parsed[1:]):
-        for frame in range(a,b):
-            t=(frame-a)/(b-a);u=t*t*(3-2*t)
-            origins.append(_add(sa,_scale(_sub(sb,sa),u)))
-    origins.append(parsed[-1][1])
-    for pose,origin in zip(local["poses"],origins):
+    def origins():
+        for (a,sa,_),(b,sb,_) in zip(parsed,parsed[1:]):
+            delta=_sub(sb,sa)
+            for frame in range(a,b):
+                t=(frame-a)/(b-a);u=t*t*(3-2*t)
+                yield _add(sa,_scale(delta,u))
+        yield parsed[-1][1]
+    for pose,origin in zip(local["poses"],origins()):
         for joint in ("shoulder","elbow","hand"):pose[joint]=list(_add(pose[joint],origin))
     return local
 
