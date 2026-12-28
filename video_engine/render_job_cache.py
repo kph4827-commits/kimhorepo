@@ -74,18 +74,24 @@ def materialize_scene_job(cache_root,version,job,motion,*,renderer=None,**settin
     prepared=_prepare_scene_job(job,motion,**settings)
     return _materialize_prepared(cache_root,version,prepared,renderer)
 
-def materialize_scene_jobs(cache_root,version,jobs,motion,**settings):
+def materialize_scene_jobs(cache_root,version,jobs,motion,*,max_jobs=32,max_total_frames=None,**settings):
     """Bounded sequential batch; each clip can be resumed independently."""
     from itertools import islice
+    if type(max_jobs) is not int or not 1<=max_jobs<=32:raise ValueError("Invalid render job limit")
+    if max_total_frames is not None and (type(max_total_frames) is not int or max_total_frames<1):raise ValueError("Invalid total frame budget")
     if isinstance(jobs,dict) and jobs.get("format") in ("packed_scene_jobs_v1","packed_scene_jobs_v2"):
-        if not isinstance(jobs.get("jobs"),list) or not 1<=len(jobs["jobs"])<=32:raise ValueError("Invalid render job batch")
+        if not isinstance(jobs.get("jobs"),list) or not 1<=len(jobs["jobs"])<=max_jobs:raise ValueError("Invalid render job batch")
         from .story_scene_contract import unpack_scene_render_plan
         jobs=unpack_scene_render_plan(jobs)
     if isinstance(motion,dict) and motion.get("format")=="packed_pose_v1":
         from .arm_ik3d import unpack_motion_contract
         motion=unpack_motion_contract(motion)
-    jobs=list(islice(jobs,33))
-    if not 1<=len(jobs)<=32:raise ValueError("Invalid render job batch")
+    jobs=list(islice(jobs,max_jobs+1))
+    if not 1<=len(jobs)<=max_jobs:raise ValueError("Invalid render job batch")
     renderer=settings.pop("renderer",None)
-    for job in jobs:_validate_scene_job(job,motion)
+    total=0
+    for job in jobs:
+        _,_,frames,_=_validate_scene_job(job,motion)
+        total+=frames
+        if max_total_frames is not None and total>max_total_frames:raise ValueError("Total frame budget exceeded")
     return [_materialize_prepared(cache_root,version,_prepare_scene_job(job,motion,**settings),renderer) for job in jobs]

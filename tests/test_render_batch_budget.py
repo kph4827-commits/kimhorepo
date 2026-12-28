@@ -1,0 +1,14 @@
+import unittest,tempfile
+from video_engine.render_job_cache import materialize_scene_jobs
+class RenderBatchBudget(unittest.TestCase):
+    def test_preflight_stops_before_render(self):
+        job=dict(start_frame=0,end_frame_exclusive=2,frames=2,fps=24);motion=dict(schema_version=1,fps=24,poses=[{},{}])
+        calls=[]
+        def render(**kw):calls.append(1);kw["output_path"].write_bytes(b"clip");return {"status":"pass"}
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaisesRegex(ValueError,"frame budget exceeded"):materialize_scene_jobs(d,"1",[job,job],motion,max_total_frames=3,renderer=render)
+            with self.assertRaises(ValueError):materialize_scene_jobs(d,"1",[job,job],motion,max_jobs=1,renderer=render)
+            self.assertEqual(calls,[])
+            r=materialize_scene_jobs(d,"1",[job,job],motion,max_jobs=2,max_total_frames=4,renderer=render)
+            self.assertEqual([x["cache_hit"] for x in r],[False,True])
+            self.assertEqual(len(calls),1)
