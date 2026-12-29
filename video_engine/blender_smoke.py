@@ -145,8 +145,12 @@ def _bilateral_denoise_image(im,sigma,*,stripe_rows=64):
         weights=np.ones((end-top,w),dtype=np.float32)
         for dy,dx,table in offsets:
             neighbor=padded[top+1+dy:end+1+dy,1+dx:w+1+dx].astype(np.float32)
-            delta=np.max(np.abs(neighbor-center),axis=2).astype(np.uint8)
-            factor=table[delta]
+            # Three direct channel reductions avoid a full RGB difference
+            # temporary and a generic axis-reduction loop on every stripe.
+            delta=np.abs(neighbor[...,0]-center[...,0])
+            np.maximum(delta,np.abs(neighbor[...,1]-center[...,1]),out=delta)
+            np.maximum(delta,np.abs(neighbor[...,2]-center[...,2]),out=delta)
+            factor=table[delta.astype(np.uint8)]
             weights+=factor
             accum+=neighbor*factor[...,None]
         out[top:end]=np.rint(accum/weights[...,None]).clip(0,255).astype(np.uint8)
