@@ -56,6 +56,16 @@ def build_frame_scene_contract(characters,scenes,initial_facts=(),*,fps=24):
     result.update(fps=fps,frame_count=frame(result["duration_seconds"]))
     return result
 
+def recommend_orbit_frames(orbit_degrees,max_step_degrees,*,easing="linear"):
+    """Conservative whole-shot frame count; never modifies authored scene timing."""
+    from math import isfinite,ceil
+    if type(orbit_degrees) not in (int,float) or not isfinite(orbit_degrees) or not 1<=abs(orbit_degrees)<=180:raise ValueError("Invalid orbit sweep")
+    if type(max_step_degrees) not in (int,float) or not isfinite(max_step_degrees) or not 0<max_step_degrees<=180 or easing not in ("linear","smooth"):raise ValueError("Invalid orbit step budget")
+    ratio=abs(orbit_degrees)*(1.5 if easing=="smooth" else 1)/max_step_degrees
+    if not isfinite(ratio) or ratio>99999:raise ValueError("Orbit frame recommendation exceeds bounds")
+    return max(2,ceil(ratio)+1)
+
+
 def scene_render_jobs(contract,*,max_frames_per_job=24,min_frames_per_job=1,max_jobs=100000,max_dialogue_windows=None,continuous_orbit=False):
     """Split scene intervals into bounded jobs, with an optional total job budget."""
     from itertools import pairwise
