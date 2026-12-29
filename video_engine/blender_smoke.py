@@ -264,7 +264,7 @@ def plan_preview_resources(*,frames=4,resolution=(96,96),png_cache_frames=2,max_
     return {"raw_rgb_frame_bytes":per,"raw_rgb_total_bytes":total,"png_cache_frames":png_cache_frames,"png_cache_capacity_bytes":per*png_cache_frames,"pixel_samples":pixel_samples}
 
 
-def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion=None,output_path=None,resolution=(96,96),samples=2,camera="wide",lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False,denoise_edge_threshold=None,crf=None,encode_preset=None,noise_threshold=None,max_bounces=None,max_output_bytes=None,max_motion_input_bytes=None,max_unique_geometries=None,max_unique_png_bytes=None,render_threads=2,encode_threads=2,png_cache_frames=2,max_png_cache_bytes=None,orbit_degrees=45,orbit_frame_offset=0,orbit_total_frames=None,orbit_easing="linear",max_orbit_step_degrees=None,max_raw_rgb_bytes=None,max_pixel_samples=None,max_rendered_pixel_samples=None,surface_style="default"):
+def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion=None,output_path=None,resolution=(96,96),samples=2,camera="wide",lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False,denoise_edge_threshold=None,crf=None,encode_preset=None,noise_threshold=None,max_bounces=None,max_output_bytes=None,max_motion_input_bytes=None,max_unique_geometries=None,max_unique_png_bytes=None,render_threads=2,encode_threads=2,png_cache_frames=2,max_png_cache_bytes=None,orbit_degrees=45,orbit_frame_offset=0,orbit_total_frames=None,orbit_easing="linear",max_orbit_step_degrees=None,max_raw_rgb_bytes=None,max_pixel_samples=None,max_rendered_pixel_samples=None,surface_style="default",edge_bevel=0.):
     """Bounded CPU animation test of an original asset, not full-quality output."""
     if type(frames) is not int or not 2<=frames<=24 or type(fps) is not int or not 24<=fps<=60:
         raise ValueError("Invalid frame count or FPS")
@@ -288,6 +288,7 @@ def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion
     if denoise_edge_threshold is not None and (not denoise or type(denoise_edge_threshold) is not int or not 0<=denoise_edge_threshold<=255):raise ValueError("Invalid denoise edge threshold")
     if camera not in ("wide","medium","close","tracking","low_angle","duel_tracking","high_angle","side_profile","orbit") or lighting not in ("neutral","dramatic","studio","moonlight"):
         raise ValueError("Invalid camera or lighting preset")
+    if type(edge_bevel) not in (int,float) or not math.isfinite(edge_bevel) or not 0<=edge_bevel<=.1:raise ValueError("Invalid edge bevel")
     if surface_style not in ("default","metallic","matte_ceramic"):raise ValueError("Invalid surface style")
     if camera in ("tracking","duel_tracking") and motion is None:raise ValueError("Tracking requires joint motion")
     if camera=="duel_tracking" and (not isinstance(motion,dict) or motion.get("secondary_poses") is None):raise ValueError("Duel tracking requires secondary motion")
@@ -439,6 +440,15 @@ if lighting=="dramatic":
     adaptive="" if noise_threshold is None else f"\nscene.cycles.use_adaptive_sampling=True\nscene.cycles.adaptive_threshold={noise_threshold!r}\n"
     if max_bounces is not None:adaptive+=f"\nscene.cycles.max_bounces={max_bounces}\n"
     script_text=_SCENE.rsplit("bpy.ops.render.render(write_still=True)",1)[0]+f"\nscene.render.resolution_x={width}\nscene.render.resolution_y={height}\nscene.cycles.samples={samples}\nscene.render.use_persistent_data={persistent_data}\nscene.render.image_settings.compression={png_compression}\n"+adaptive+preset+tail
+    if edge_bevel:
+        # Modify the shared box factory before any robot mesh (including animated limbs) is made.
+        # Width is in unit-cube local coordinates; the floor remains unchanged.
+        script_text=script_text.replace("    return o\nbox(",f"""    if name!="Ground":
+        bevel=o.modifiers.new("Rounded armor edges","BEVEL")
+        bevel.width={float(edge_bevel)!r}
+        bevel.segments=2
+    return o
+box(""",1)
     with tempfile.TemporaryDirectory() as d:
         root=Path(d);script=root/"motion.py";script.write_text(script_text,encoding="utf-8")
         input_bytes=_write_motion_input(root/"poses.json",motion,reuse_sources=plan["reuse_sources"] if reuse_static_frames else None,geometry_only=True,max_bytes=max_motion_input_bytes) if motion is not None else 0
@@ -458,6 +468,7 @@ if lighting=="dramatic":
         report["render_threads"]=render_threads
         report.update(resources)
         if surface_style!="default":report["surface_style"]=surface_style
+        if edge_bevel:report["edge_bevel"]=float(edge_bevel)
         if max_rendered_pixel_samples is not None:report["planned_rendered_pixel_samples"]=planned_pixel_samples
         if renders!=plan["planned_rendered_frames"]:raise ValueError("Render count differs from plan")
         if noise_threshold is not None:report["noise_threshold"]=noise_threshold
