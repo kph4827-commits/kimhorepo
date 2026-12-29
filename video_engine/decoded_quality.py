@@ -295,7 +295,7 @@ def validate_render_delivery(path,*,width,height,frames,fps,max_dark_fraction=0.
     if hold_ranges is not None and not r["holds"]["passed"]:reasons.append("hold_motion")
     return {"passed":not reasons,"reasons":reasons,"inspection":r}
 
-def inspect_clip_seams(path,boundaries,*,max_change=.08,max_pixels=3840*2160,max_frames=None,region_px=None,stop_after_last_boundary=False,exact_prefilter=False,include_summary=False,context_pairs=0):
+def inspect_clip_seams(path,boundaries,*,max_change=.08,max_pixels=3840*2160,max_frames=None,region_px=None,stop_after_last_boundary=False,exact_prefilter=False,include_summary=False,context_pairs=0,max_context_ratio=None):
     """Measure decoded RGB changes; optional prefix mode does not validate the tail."""
     from math import isfinite
     from itertools import islice
@@ -305,8 +305,10 @@ def inspect_clip_seams(path,boundaries,*,max_change=.08,max_pixels=3840*2160,max
     if type(stop_after_last_boundary) is not bool or (stop_after_last_boundary and not points):raise ValueError("Invalid seam prefix policy")
     if type(exact_prefilter) is not bool or type(include_summary) is not bool:raise ValueError("Invalid seam options")
     if type(context_pairs) is not int or not 0<=context_pairs<=8:raise ValueError("Invalid seam context count")
+    if max_context_ratio is not None and (not context_pairs or type(max_context_ratio) not in (int,float) or not isfinite(max_context_ratio) or max_context_ratio<1):raise ValueError("Invalid seam context ratio limit")
     if not isfinite(max_change) or not 0<=max_change<=1:raise ValueError("Invalid seam limit")
     if max_frames is not None and (type(max_frames) is not int or max_frames<1):raise ValueError("Invalid seam frame limit")
+    if max_frames is not None and points and points[-1]>=max_frames:raise ValueError("Seam frame limit exceeded")
     path,w,h,_=_metadata(path,max_pixels)
     if region_px is not None:
         if not isinstance(region_px,(list,tuple)) or len(region_px)!=4 or any(type(x) is not int for x in region_px):raise ValueError("Invalid seam region")
@@ -336,6 +338,9 @@ def inspect_clip_seams(path,boundaries,*,max_change=.08,max_pixels=3840*2160,max
             i=m["frame"];nearby=[changes[q] for q in range(max(1,i-context_pairs),i+context_pairs+1) if q!=i and q not in wanted and q in changes]
             mean=sum(nearby)/len(nearby) if nearby else None
             m.update(context_pairs=len(nearby),context_mean_change=mean,context_ratio=m["change"]/mean if mean else None)
+            if max_context_ratio is not None:
+                ok=mean is not None and (m["change"]<=max_context_ratio*mean)
+                m.update(context_passed=ok,passed=m["passed"] and ok)
     result={"frames":count,"passed":all(m["passed"] for m in measurements),"seams":measurements}
     if include_summary:
         worst=max(measurements,key=lambda row:row["change"],default=None)
