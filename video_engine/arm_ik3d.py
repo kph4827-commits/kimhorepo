@@ -207,15 +207,24 @@ def combine_bimanual_motion(primary,secondary,*,contact_distance=.15,release_dis
     return {"schema_version":1,"fps":primary["fps"],"poses":deepcopy(primary["poses"]),
         "secondary_poses":deepcopy(secondary["poses"]),"contact_events":contacts}
 
-def pack_motion_contract(contract):
+def _check_motion_row_counts(contract,primary_key,secondary_key,max_frames):
+    if type(max_frames) is not int or not 2<=max_frames<=100000:raise ValueError("Invalid motion frame limit")
+    primary=contract.get(primary_key)
+    if not isinstance(primary,list) or not 2<=len(primary)<=max_frames:raise ValueError("Invalid motion frame count")
+    if secondary_key in contract:
+        secondary=contract[secondary_key]
+        if not isinstance(secondary,list) or len(secondary)!=len(primary):raise ValueError("Unsynchronized motion")
+
+
+def pack_motion_contract(contract,*,max_frames=100000):
     """Lossless compact JSON pose rows (9 coordinates and clamped flag)."""
     from copy import deepcopy
     if not isinstance(contract,dict) or contract.get("schema_version")!=1 or any(k in contract for k in ("pose_rows","secondary_rows","format")):
         raise ValueError("Expected expanded motion contract")
+    _check_motion_row_counts(contract,"poses","secondary_poses",max_frames)
     result={k:deepcopy(v) for k,v in contract.items() if k not in ("poses","secondary_poses")}
     result["format"]="packed_pose_v1"
     def rows(poses):
-        if not isinstance(poses,list) or not 2<=len(poses)<=100000:raise ValueError("Invalid pose count")
         out=[]
         for pose in poses:
             if not isinstance(pose,dict) or set(pose)!={"shoulder","elbow","hand","clamped"} or type(pose["clamped"]) is not bool:
@@ -228,17 +237,16 @@ def pack_motion_contract(contract):
     result["pose_rows"]=rows(contract.get("poses"))
     if "secondary_poses" in contract:
         result["secondary_rows"]=rows(contract["secondary_poses"])
-        if len(result["secondary_rows"])!=len(result["pose_rows"]):raise ValueError("Unsynchronized motion")
     return result
 
-def unpack_motion_contract(contract):
+def unpack_motion_contract(contract,*,max_frames=100000):
     """Expand packed data without rounding; reject malformed rows."""
     from copy import deepcopy
     if not isinstance(contract,dict) or contract.get("schema_version")!=1 or contract.get("format")!="packed_pose_v1" or "poses" in contract or "secondary_poses" in contract:
         raise ValueError("Expected packed motion contract")
+    _check_motion_row_counts(contract,"pose_rows","secondary_rows",max_frames)
     result={k:deepcopy(v) for k,v in contract.items() if k not in ("format","pose_rows","secondary_rows")}
     def poses(rows):
-        if not isinstance(rows,list) or not 2<=len(rows)<=100000:raise ValueError("Invalid row count")
         out=[]
         for row in rows:
             if not isinstance(row,list) or len(row)!=10 or type(row[9]) is not bool:raise ValueError("Invalid pose row")
@@ -249,7 +257,6 @@ def unpack_motion_contract(contract):
     result["poses"]=poses(contract.get("pose_rows"))
     if "secondary_rows" in contract:
         result["secondary_poses"]=poses(contract["secondary_rows"])
-        if len(result["secondary_poses"])!=len(result["poses"]):raise ValueError("Unsynchronized motion")
     return result
 
 def insert_motion_holds(contract,holds):
