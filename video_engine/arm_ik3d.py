@@ -734,3 +734,35 @@ def plan_motion_effect_cues(contract,*,reference_speed=20.,duration_frames=3,fad
             events.append(event)
     events.sort(key=lambda e:(e["start_frame"],e["id"]))
     return {"fps":r["fps"],"frames":r["frames"],"events":events[:max_events]}
+
+
+def plan_segmented_motion_effect_cues(contract,windows,*,max_events=64,**settings):
+    """Plan cues independently within contiguous scene windows.
+
+    A hard cut does not contribute hand velocity across its boundary. Preserve
+    global indices and avoid expanding packed geometry or running IK.
+    """
+    from itertools import islice
+    if not isinstance(contract,dict) or contract.get("schema_version")!=1 or type(max_events) is not int or not 1<=max_events<=64:raise ValueError("Invalid segmented motion")
+    packed=contract.get("format")=="packed_pose_v1"
+    if packed and any(k in contract for k in ("poses","secondary_poses")) or not packed and any(k in contract for k in ("format","pose_rows","secondary_rows")):raise ValueError("Mixed motion formats")
+    pk,sk=("pose_rows","secondary_rows") if packed else ("poses","secondary_poses")
+    _check_motion_row_counts(contract,pk,sk,100000)
+    n=len(contract[pk]);rows=list(islice(windows,33));cursor=0;events=[]
+    if not 1<=len(rows)<=32:raise ValueError("Invalid scene window count")
+    for window in rows:
+        if not isinstance(window,(tuple,list)) or len(window)!=2 or any(type(x) is not int for x in window):raise ValueError("Invalid scene window")
+        a,b=window
+        if a!=cursor or not a+2<=b<=n:raise ValueError("Scene windows must cover timeline in order")
+        cursor=b
+        part={"schema_version":1,"fps":contract.get("fps"),pk:contract[pk][a:b]}
+        if packed:part["format"]="packed_pose_v1"
+        if sk in contract:part[sk]=contract[sk][a:b]
+        r=plan_motion_effect_cues(part,max_events=max_events,**settings)
+        for event in r["events"]:
+            if len(events)>=max_events:break
+            event["id"]=f"scene-{a}-{event['id']}"
+            event["start_frame"]+=a;event["end_frame_exclusive"]+=a
+            events.append(event)
+    if cursor!=n:raise ValueError("Scene windows must cover timeline in order")
+    return {"fps":contract["fps"],"frames":n,"events":events,"scene_windows":len(rows)}
