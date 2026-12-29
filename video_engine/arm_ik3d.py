@@ -639,3 +639,43 @@ def motion_speed_report(contract,*,max_speed=None,max_idle_pairs=None,max_accele
     hands={"primary":summarize(primary)}
     if secondary is not None:hands["secondary"]=summarize(secondary)
     return {"frames":len(primary),"fps":fps,"max_speed":max_speed,"hands":hands,"passed":all(h["passed"] for h in hands.values())}
+
+
+def motion_hand_speed_peaks(contract,*,min_speed=1.0,min_gap_frames=2,max_events=256,max_frames=100000):
+    """Propose non-contact audio cue candidates from local hand speed maxima.
+
+    Frame i denotes arrival at i from i-1. First point of a flat positive
+    maximum wins, then first qualifying maximum within each gap. Scan all
+    rows even if the event cap is reached; no pose expansion or IK.
+    """
+    from math import dist
+    if (type(min_speed) not in (int,float) or not isfinite(min_speed) or min_speed<=0
+            or type(min_gap_frames) is not int or not 1<=min_gap_frames<=100000
+            or type(max_events) is not int or not 1<=max_events<=10000):raise ValueError("Invalid peak settings")
+    if not isinstance(contract,dict) or contract.get("schema_version")!=1 or type(contract.get("fps")) is not int or not 24<=contract["fps"]<=60:raise ValueError("Invalid motion contract")
+    packed=contract.get("format")=="packed_pose_v1"
+    if "secondary_rows" in contract or "secondary_poses" in contract or (packed and "poses" in contract) or (not packed and ("format" in contract or "pose_rows" in contract)):raise ValueError("Expected single-arm motion")
+    primary="pose_rows" if packed else "poses"
+    _check_motion_row_counts(contract,primary,"secondary_rows" if packed else "secondary_poses",max_frames)
+    rows=contract[primary];fps=contract["fps"];events=[];previous_hand=None
+    left=0.;middle=0.;last=-min_gap_frames
+    def consider(frame,speed,left,right):
+        nonlocal last
+        if speed>=min_speed and speed>left and speed>=right and frame-last>=min_gap_frames and len(events)<max_events:
+            events.append({"frame":frame,"speed":speed});last=frame
+    for i,row in enumerate(rows):
+        if packed:
+            _decode_packed_pose(row,materialize=False);hand=tuple(row[6:9])
+        else:
+            if not isinstance(row,dict) or set(row)!={"shoulder","elbow","hand","clamped"} or type(row["clamped"]) is not bool:raise ValueError("Invalid pose")
+            for joint in ("shoulder","elbow","hand"):
+                if not isinstance(row[joint],(tuple,list)):raise ValueError("Invalid pose joint")
+                _validate_xyz(row[joint])
+            hand=tuple(row["hand"])
+        if previous_hand is not None:
+            right=dist(previous_hand,hand)*fps
+            if i>=2:consider(i-1,middle,left,right)
+            left,middle=middle,right
+        previous_hand=hand
+    consider(len(rows)-1,middle,left,0.)
+    return {"fps":fps,"frames":len(rows),"peaks":events}
