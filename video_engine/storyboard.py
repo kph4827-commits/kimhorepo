@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 from math import isfinite
 
-_CAMERAS=("wide","medium","close","tracking","low_angle","duel_tracking","high_angle")
+_CAMERAS=("wide","medium","close","tracking","low_angle","duel_tracking","high_angle","side_profile")
 
 @dataclass(frozen=True)
 class Shot:
@@ -53,7 +53,12 @@ class ShotTimeline:
             if type(t) not in (int,float) or not isfinite(t) or t<0 or (previous is not None and t<previous):raise ValueError("Invalid ordered timeline time")
             if previous is None:i=bisect_right(self.ends,t)
             else:
-                while i<len(self.ends) and t>=self.ends[i]:i+=1
+                # Dense streams sweep; long jumps seek instead of visiting every boundary.
+                if i<len(self.ends) and t>=self.ends[i]:
+                    if i+8<len(self.ends) and t>=self.ends[i+8]:i=bisect_right(self.ends,t,i+8)
+                    else:
+                        i+=1
+                        while i<len(self.ends) and t>=self.ends[i]:i+=1
             previous=t
             yield (self.shots[i],t-(self.ends[i-1] if i else 0)) if i<len(self.shots) else (None,0)
 
