@@ -71,7 +71,7 @@ def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2
         result["av_alignment"]=inspect_av_alignment(path,tolerance_ms=av_tolerance_ms,require_audio=require_audio)
     return result
 
-def compare_mp4(path,reference_frames,*,max_pixels=3840*2160,structural=False,block=8,max_frames=None,max_mean_mae=None,max_frame_mae=None,max_bad_frame_fraction=None,max_consecutive_bad_frames=None,min_psnr_db=None,min_frame_psnr_db=None,region_px=None,pixel_error_threshold=None,max_error_pixel_fraction=None,max_worst_error_pixel_fraction=None,min_worst_block_ssim=None,min_exact_frame_fraction=None):
+def compare_mp4(path,reference_frames,*,max_pixels=3840*2160,structural=False,block=8,max_frames=None,max_mean_mae=None,max_frame_mae=None,max_bad_frame_fraction=None,max_consecutive_bad_frames=None,min_psnr_db=None,min_frame_psnr_db=None,region_px=None,pixel_error_threshold=None,max_error_pixel_fraction=None,max_worst_error_pixel_fraction=None,min_worst_block_ssim=None,min_exact_frame_fraction=None,exact_prefilter=False):
     """Compare decoded RGB to exact, ordered reference images. One frame at a time.
 
     MSE/MAE and aggregate PSNR measure pixel error, not perceived quality.
@@ -79,6 +79,7 @@ def compare_mp4(path,reference_frames,*,max_pixels=3840*2160,structural=False,bl
     """
     if max_frames is not None and (type(max_frames) is not int or max_frames<1):raise ValueError("Invalid comparison frame limit")
     from math import isfinite
+    if type(exact_prefilter) is not bool:raise ValueError("Invalid exact prefilter policy")
     if min_exact_frame_fraction is not None and (type(min_exact_frame_fraction) not in (int,float) or not isfinite(min_exact_frame_fraction) or not 0<=min_exact_frame_fraction<=1):raise ValueError("Invalid exact frame fraction")
     if structural and (type(block) is not int or block<1):raise ValueError("Invalid block size")
     if min_worst_block_ssim is not None and (not structural or type(min_worst_block_ssim) not in (int,float) or not isfinite(min_worst_block_ssim) or not -1<=min_worst_block_ssim<=1):raise ValueError("Invalid structural quality limit")
@@ -110,8 +111,12 @@ def compare_mp4(path,reference_frames,*,max_pixels=3840*2160,structural=False,bl
             if max_frames is not None and count>=max_frames:raise ValueError("Comparison frame limit exceeded")
             if region_px is not None:ref,actual=ref.crop(region_px),actual.crop(region_px)
             rgb=ref if ref.mode=="RGB" else ref.convert("RGB")
-            error=rgb_difference(np.asarray(rgb,dtype=np.uint8),np.asarray(actual,dtype=np.uint8),out=error)
-            frame_abs=float(error.sum(dtype=np.float64))
+            lhs,rhs=np.asarray(rgb,dtype=np.uint8),np.asarray(actual,dtype=np.uint8)
+            if exact_prefilter and np.array_equal(lhs,rhs):
+                frame_abs=0.
+            else:
+                error=rgb_difference(lhs,rhs,out=error)
+                frame_abs=float(error.sum(dtype=np.float64))
             exact_frames+=frame_abs==0
             if pixel_error_threshold is not None:
                 frame_errors=0
