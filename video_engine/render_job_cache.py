@@ -566,7 +566,7 @@ def mix_pcm_scene_cues(plan,sources,output_path,*,block_samples=4096,max_input_b
         publication=_publish_verified_mp4(staged,output)
     return {"status":"pass","path":str(output),"samples":total,"sample_rate":rate,"channels":channels,"cues":len(rows),"unique_sources":len(paths),"processed_source_samples":processed,"read_source_samples":read_samples,"cached_pcm_bytes":cached_bytes,"silent_blocks":silent_blocks,"skipped_silent_sample_frames":skipped_frames,"mixed_blocks":mixed_blocks,"clipped_samples":clipped,"peak_before_clip":peak,"block_samples":block_samples,"input_bytes":input_bytes,"output_bytes":output.stat().st_size,"publication":publication}
 
-def materialize_scene_audio_mix(cache_root,version,plan,sources,*,cache_only=False,**settings):
+def materialize_scene_audio_mix(cache_root,version,plan,sources,*,cache_only=False,require_provenance=False,**settings):
     """Cache a verified local PCM mix by exact plan, settings and source content.
 
     Trusted cache root; corrupt entries fail closed. Atomic directory publishing
@@ -574,7 +574,7 @@ def materialize_scene_audio_mix(cache_root,version,plan,sources,*,cache_only=Fal
     """
     from copy import deepcopy
     from .stage_artifact import fingerprint_stage_artifact
-    if type(cache_only) is not bool or not isinstance(plan,dict) or not isinstance(plan.get("cues"),list) or len(plan["cues"])>64 or not isinstance(sources,dict) or len(sources)>64 or any(not isinstance(k,str) or not k for k in sources):raise ValueError("Invalid mix cache inputs")
+    if type(cache_only) is not bool or type(require_provenance) is not bool or not isinstance(plan,dict) or not isinstance(plan.get("cues"),list) or len(plan["cues"])>64 or not isinstance(sources,dict) or len(sources)>64 or any(not isinstance(k,str) or not k for k in sources):raise ValueError("Invalid mix cache inputs")
     limit=settings.get("max_input_bytes",64*1024*1024)
     if type(limit) is not int or not 1<=limit<=64*1024*1024:raise ValueError("Invalid mix input byte budget")
     output_limit=settings.get("max_output_bytes")
@@ -588,11 +588,15 @@ def materialize_scene_audio_mix(cache_root,version,plan,sources,*,cache_only=Fal
         return result
     inputs={"plan":frozen,"settings":options,"sources":fingerprints()}
     key=stage_cache_key("audio_mix",version,inputs);root=Path(cache_root);dest=root/key
+    provenance={"schema_version":1,"stage":"audio_mix","version":version,"source_fingerprints":inputs["sources"],"plan_digest":stage_cache_key("audio_mix_plan",version,frozen),"settings_digest":stage_cache_key("audio_mix_settings",version,options)}
     def read():
         artifact=dest/"mix.wav";mp=dest/"manifest.json"
         if dest.is_symlink() or mp.is_symlink() or not mp.is_file() or mp.stat().st_size>65536:raise ValueError("Invalid cached audio mix")
         manifest=json.loads(mp.read_text(encoding="utf-8"))
         if not isinstance(manifest,dict) or manifest.get("schema_version")!=1 or manifest.get("cache_key")!=key or not verify_stage_artifact(artifact,manifest.get("artifact"),max_bytes=output_limit if output_limit is not None else 512*1024*1024):raise ValueError("Invalid cached audio mix")
+        if "provenance" in manifest:
+            if manifest["provenance"]!=provenance:raise ValueError("Audio mix provenance mismatch")
+        elif require_provenance:raise ValueError("Audio mix provenance missing")
         return {"path":artifact,"manifest":manifest,"cache_hit":True}
     if dest.exists() or dest.is_symlink():return read()
     if cache_only:raise FileNotFoundError("Verified audio mix cache entry not found: "+key)
@@ -602,6 +606,7 @@ def materialize_scene_audio_mix(cache_root,version,plan,sources,*,cache_only=Fal
         report=mix_pcm_scene_cues(frozen,sources,artifact,**options)
         if report.get("status")!="pass" or fingerprints()!=inputs["sources"]:raise ValueError("Audio source changed during mixing")
         manifest=build_stage_cache_manifest(artifact,"audio_mix",version,inputs)
+        manifest["provenance"]=provenance
         (staged/"manifest.json").write_text(json.dumps(manifest),encoding="utf-8")
         try:os.rename(staged,dest)
         except OSError:
