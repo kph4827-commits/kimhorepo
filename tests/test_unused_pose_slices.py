@@ -15,3 +15,18 @@ class UnusedPoseSlices(unittest.TestCase):
         for invalid in (True,float("nan"),1e7):
             rows[0][0]=invalid
             with self.assertRaises(ValueError):unpack_render_motion_windows(c,[(3,7)])
+
+    def test_selected_validation_and_independent_vectors(self):
+        from unittest.mock import patch
+        from video_engine import arm_ik3d as m
+        rows=[[0,0,0,0,1,0,1,1,0,False] for _ in range(3)]
+        c=dict(schema_version=1,format="packed_pose_v1",fps=24,pose_rows=rows)
+        with patch.object(m,"_validate_xyz",side_effect=AssertionError("redundant vector validation")):
+            out=m.unpack_render_motion_windows(c,[(0,2)])
+        self.assertEqual(out["poses"][0]["elbow"],[0,1,0])
+        out["poses"][0]["elbow"][1]=99
+        self.assertEqual(out["poses"][1]["elbow"][1],1)
+        self.assertEqual(rows[0][4],1)
+        for invalid in (True,float("inf"),-1e7):
+            rows[1][8]=invalid
+            with self.assertRaisesRegex(ValueError,"Invalid 3D vector"):m.unpack_render_motion_windows(c,[(0,2)])
