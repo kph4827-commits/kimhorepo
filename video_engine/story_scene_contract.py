@@ -367,7 +367,7 @@ def plan_scene_audio_cues(jobs,events,*,sample_rate=48000,max_events=1024,max_to
     if len(rows)>max_events:raise ValueError("Audio cue count exceeded")
     for row in rows:
         required={"id","start_frame","end_frame_exclusive"}
-        optional={"source_id","gain_milli","fade_in_frames","fade_out_frames"}
+        optional={"source_id","gain_milli","fade_in_frames","fade_out_frames","source_start_sample","pan_milli"}
         if not isinstance(row,dict) or not required<=set(row) or not set(row)<=required|optional:raise ValueError("Invalid audio cue")
         name,a,b=row["id"],row["start_frame"],row["end_frame_exclusive"]
         if not isinstance(name,str) or not 1<=len(name)<=128 or name in seen or type(a) is not int or type(b) is not int or not 0<=a<b<=frames:raise ValueError("Invalid audio cue bounds")
@@ -379,6 +379,10 @@ def plan_scene_audio_cues(jobs,events,*,sample_rate=48000,max_events=1024,max_to
         if "gain_milli" in row:cue["gain_milli"]=gain
         if "fade_in_frames" in row:cue["fade_in_samples"]=sample(a+fi)-first
         if "fade_out_frames" in row:cue["fade_out_samples"]=last-sample(b-fo)
+        offset=row.get("source_start_sample",0);pan=row.get("pan_milli",0)
+        if type(offset) is not int or not 0<=offset<=1536000 or offset+last-first>1536000 or type(pan) is not int or not -1000<=pan<=1000:raise ValueError("Invalid cue source slice or pan")
+        if "source_start_sample" in row:cue["source_start_sample"]=offset
+        if "pan_milli" in row:cue["pan_milli"]=pan
         cues.append(cue)
     cues.sort(key=lambda c:(c["start_frame"],c["id"]))
     result={"sample_rate":sample_rate,"fps":fps,"frames":frames,"total_samples":sample(frames),"cues":cues}
