@@ -116,11 +116,11 @@ def _prepare_batch(jobs,motion,max_jobs,max_total_frames):
         if not isinstance(jobs.get("jobs"),list) or not 1<=len(jobs["jobs"])<=max_jobs:raise ValueError("Invalid render job batch")
         from .story_scene_contract import unpack_scene_render_plan
         jobs=unpack_scene_render_plan(jobs)
+    jobs=list(islice(jobs,max_jobs+1))
+    if not 1<=len(jobs)<=max_jobs:raise ValueError("Invalid render job batch")
     if isinstance(motion,dict) and motion.get("format")=="packed_pose_v1":
         from .arm_ik3d import unpack_motion_contract
         motion=unpack_motion_contract(motion)
-    jobs=list(islice(jobs,max_jobs+1))
-    if not 1<=len(jobs)<=max_jobs:raise ValueError("Invalid render job batch")
     total=0
     for job in jobs:
         _,_,frames,_=_validate_scene_job(job,motion)
@@ -167,18 +167,23 @@ def inspect_scene_cache(cache_root,version,job,motion,*,max_output_bytes=None,**
     return {"cache_hit":True,"cache_key":result["manifest"]["cache_key"],"bytes":result["manifest"]["artifact"]["bytes"]}
 
 
-def inspect_scene_jobs_cache(cache_root,version,jobs,motion,*,max_jobs=32,max_total_frames=None,max_output_bytes=None,max_cached_bytes=None,max_missing_jobs=None,**settings):
+def inspect_scene_jobs_cache(cache_root,version,jobs,motion,*,max_jobs=32,max_total_frames=None,max_output_bytes=None,max_cached_bytes=None,max_missing_jobs=None,include_keys=False,**settings):
     """Bounded read-only cache coverage summary; count bytes per requested job."""
     _validate_output_budget(max_output_bytes);_validate_output_budget(max_cached_bytes)
     if max_missing_jobs is not None and (type(max_missing_jobs) is not int or max_missing_jobs<0):raise ValueError("Invalid missing job budget")
+    if type(include_keys) is not bool:raise ValueError("Invalid cache key detail setting")
     jobs,motion=_prepare_batch(jobs,motion,max_jobs,max_total_frames)
-    hits=total_bytes=0;missing=[]
+    hits=total_bytes=0;missing=[];keys=[];missing_keys=set()
     for index,job in enumerate(jobs):
         r=inspect_scene_cache(cache_root,version,job,motion,max_output_bytes=max_output_bytes,**settings)
+        if include_keys:keys.append(r["cache_key"])
         if r["cache_hit"]:
             hits+=1;total_bytes+=r["bytes"]
             if max_cached_bytes is not None and total_bytes>max_cached_bytes:raise ValueError("Total cached byte budget exceeded")
         else:
             missing.append(index)
+            if include_keys:missing_keys.add(r["cache_key"])
             if max_missing_jobs is not None and len(missing)>max_missing_jobs:raise ValueError("Missing job budget exceeded")
-    return {"jobs":len(jobs),"hits":hits,"misses":len(missing),"missing_job_indices":missing,"cached_bytes":total_bytes}
+    result={"jobs":len(jobs),"hits":hits,"misses":len(missing),"missing_job_indices":missing,"cached_bytes":total_bytes}
+    if include_keys:result.update(job_keys=keys,unique_missing_keys=sorted(missing_keys))
+    return result
