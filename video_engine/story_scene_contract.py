@@ -154,6 +154,34 @@ def recommend_scene_render_samples(contract,*,resolution=(96,96),max_frames_per_
     return cap
 
 
+def recommend_scene_render_profile(contract,*,resolutions=((1920,1080),(1280,720),(854,480),(512,288)),max_frames_per_job=24,min_frames_per_job=1,min_samples=1,max_samples=32,max_total_raw_rgb_bytes=None,max_job_raw_rgb_bytes=None,max_total_pixel_samples=None,max_job_pixel_samples=None):
+    """Pick the first feasible preferred resolution, then the highest affordable samples.
+
+    Fixed story timing and split; conservative all-output-frame workload. This
+    ranks by caller preference, not subjective quality; no jobs are allocated.
+    """
+    if not isinstance(resolutions,(tuple,list)) or not 1<=len(resolutions)<=16:raise ValueError("Invalid resolution candidates")
+    for size in resolutions:
+        if not isinstance(size,(tuple,list)) or len(size)!=2 or any(type(v) is not int or not 64<=v<=1920 or v%2 for v in size) or size[0]*size[1]>1920*1080:raise ValueError("Invalid resolution candidate")
+    if type(min_samples) is not int or type(max_samples) is not int or not 1<=min_samples<=max_samples<=32:raise ValueError("Invalid render sample range")
+    for limit in (max_total_raw_rgb_bytes,max_job_raw_rgb_bytes,max_total_pixel_samples,max_job_pixel_samples):
+        if limit is not None and (type(limit) is not int or limit<1):raise ValueError("Invalid render profile workload budget")
+    base=summarize_scene_render_budget(contract,resolution=(1,1),samples=1,max_frames_per_job=max_frames_per_job,min_frames_per_job=min_frames_per_job)
+    n,peak=base["frames"],base["peak_job_frames"]
+    for w,h in resolutions:
+        output=w*h*n;job=w*h*peak
+        # HD renderer requires both explicit per-job caps, even when the
+        # recommendation has enough total resources.
+        if max(w,h)>512 and (max_job_raw_rgb_bytes is None or max_job_pixel_samples is None):continue
+        if (max_total_raw_rgb_bytes is not None and output*3>max_total_raw_rgb_bytes) or (max_job_raw_rgb_bytes is not None and job*3>max_job_raw_rgb_bytes):continue
+        cap=max_samples
+        if max_total_pixel_samples is not None:cap=min(cap,max_total_pixel_samples//output)
+        if max_job_pixel_samples is not None:cap=min(cap,max_job_pixel_samples//job)
+        if cap>=min_samples:
+            return {"resolution":[w,h],"samples":cap,"frames":n,"jobs":base["jobs"],"raw_rgb_bytes":output*3,"peak_job_raw_rgb_bytes":job*3,"pixel_samples":output*cap,"peak_job_pixel_samples":job*cap}
+    raise ValueError("No render profile fits workload budgets")
+
+
 def scene_render_jobs(contract,*,max_frames_per_job=24,min_frames_per_job=1,max_jobs=100000,max_dialogue_windows=None,continuous_orbit=False,resolution=(96,96),samples=2,max_job_raw_rgb_bytes=None,max_job_pixel_samples=None,max_total_raw_rgb_bytes=None,max_total_pixel_samples=None):
     """Split scene intervals, optionally deriving the frame cap from per-job resource budgets."""
     from itertools import pairwise
