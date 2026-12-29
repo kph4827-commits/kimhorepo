@@ -1,6 +1,7 @@
 """Deterministic 3D two-bone IK with an explicit elbow pole direction."""
 from dataclasses import dataclass
-from math import isfinite,sqrt,hypot
+from math import isfinite,sqrt,hypot,cos,pi
+_EASINGS=("smooth","linear","smoother","ease_in","ease_out","sine")
 @dataclass(frozen=True)
 class ArmPose3D:
     shoulder: tuple[float,float,float]
@@ -84,11 +85,16 @@ def _eased_segment(a,b,steps,start,stop,easing="smooth"):
         return
     delta=_sub(b,a)
     for i in range(start,stop):
+        if i==0:
+            yield a;continue
+        if i==steps:
+            yield b;continue
         t=i/steps
         if easing=="linear":u=t
         elif easing=="smoother":u=t*t*t*(t*(6*t-15)+10)
         elif easing=="ease_in":u=t*t
         elif easing=="ease_out":u=t*(2-t)
+        elif easing=="sine":u=(1-cos(pi*t))*.5
         else:u=t*t*(3-2*t)
         yield _add(a,_scale(delta,u))
 
@@ -99,7 +105,7 @@ def _sample_arm_poses(shoulder,keyframes,pole_direction,*,steps_per_segment=12,u
     Keyframes are uniformly spaced; downstream consumers assign a frame rate.
     Includes both boundary poses, with shared segment boundaries emitted once.
     """
-    if easing not in ("smooth","linear","smoother","ease_in","ease_out"):raise ValueError("Invalid motion easing")
+    if easing not in _EASINGS:raise ValueError("Invalid motion easing")
     if type(steps_per_segment) is not int or not 1<=steps_per_segment<=240:
         raise ValueError("Invalid motion sampling interval")
     from itertools import islice
@@ -131,7 +137,7 @@ def timed_arm_motion_contract(shoulder,keyframes,pole_direction,*,fps=24,upper=1
     """Frame-indexed targets, including both endpoints with variable segment lengths."""
     from itertools import islice
     if type(fps) is not int or not 24<=fps<=60:raise ValueError("Invalid motion FPS")
-    if easing not in ("smooth","linear","smoother","ease_in","ease_out"):raise ValueError("Invalid motion easing")
+    if easing not in _EASINGS:raise ValueError("Invalid motion easing")
     keys=list(islice(keyframes,129))
     if not 2<=len(keys)<=128:raise ValueError("Expected 2 to 128 keyframes")
     parsed=[]
@@ -148,7 +154,7 @@ def timed_arm_motion_contract(shoulder,keyframes,pole_direction,*,fps=24,upper=1
 
 def _segment_easings(count,easing,segment_easings):
     if segment_easings is None:return (easing,)*count
-    if not isinstance(segment_easings,(list,tuple)) or len(segment_easings)!=count or any(e not in ("smooth","linear","smoother","ease_in","ease_out") for e in segment_easings):raise ValueError("Invalid segment easings")
+    if not isinstance(segment_easings,(list,tuple)) or len(segment_easings)!=count or any(e not in _EASINGS for e in segment_easings):raise ValueError("Invalid segment easings")
     return tuple(segment_easings)
 
 def _timed_targets(parsed,easings):
@@ -163,7 +169,7 @@ def moving_shoulder_contract(keyframes,pole_direction,*,fps=24,upper=1.,lower=1.
     if not 2<=len(keys)<=128:raise ValueError("Expected 2 to 128 keyframes")
     parsed=[(i,_vec(s),_vec(t)) for i,s,t in keys]
     if type(fps) is not int or not 24<=fps<=60:raise ValueError("Invalid motion FPS")
-    if easing not in ("smooth","linear","smoother","ease_in","ease_out"):raise ValueError("Invalid motion easing")
+    if easing not in _EASINGS:raise ValueError("Invalid motion easing")
     if parsed[0][0]!=0 or any(type(i) is not int or not 0<=i<100000 or (j and i<=parsed[j-1][0]) for j,(i,_,_) in enumerate(parsed)):raise ValueError("Invalid keyframe indices")
     if type(max_frames) is not int or not 2<=max_frames<=100000 or parsed[-1][0]>=max_frames:raise ValueError("Motion frame budget exceeded")
     easings=_segment_easings(len(parsed)-1,easing,segment_easings)
