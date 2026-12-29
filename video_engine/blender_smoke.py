@@ -264,7 +264,7 @@ def plan_preview_resources(*,frames=4,resolution=(96,96),png_cache_frames=2,max_
     return {"raw_rgb_frame_bytes":per,"raw_rgb_total_bytes":total,"png_cache_frames":png_cache_frames,"png_cache_capacity_bytes":per*png_cache_frames,"pixel_samples":pixel_samples}
 
 
-def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion=None,output_path=None,resolution=(96,96),samples=2,camera="wide",lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False,denoise_edge_threshold=None,crf=None,encode_preset=None,noise_threshold=None,max_bounces=None,max_output_bytes=None,max_motion_input_bytes=None,max_unique_geometries=None,max_unique_png_bytes=None,render_threads=2,encode_threads=2,png_cache_frames=2,max_png_cache_bytes=None,orbit_degrees=45,orbit_frame_offset=0,orbit_total_frames=None,orbit_easing="linear",max_orbit_step_degrees=None,max_raw_rgb_bytes=None,max_pixel_samples=None,max_rendered_pixel_samples=None):
+def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion=None,output_path=None,resolution=(96,96),samples=2,camera="wide",lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False,denoise_edge_threshold=None,crf=None,encode_preset=None,noise_threshold=None,max_bounces=None,max_output_bytes=None,max_motion_input_bytes=None,max_unique_geometries=None,max_unique_png_bytes=None,render_threads=2,encode_threads=2,png_cache_frames=2,max_png_cache_bytes=None,orbit_degrees=45,orbit_frame_offset=0,orbit_total_frames=None,orbit_easing="linear",max_orbit_step_degrees=None,max_raw_rgb_bytes=None,max_pixel_samples=None,max_rendered_pixel_samples=None,surface_style="default"):
     """Bounded CPU animation test of an original asset, not full-quality output."""
     if type(frames) is not int or not 2<=frames<=24 or type(fps) is not int or not 24<=fps<=60:
         raise ValueError("Invalid frame count or FPS")
@@ -288,6 +288,7 @@ def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion
     if denoise_edge_threshold is not None and (not denoise or type(denoise_edge_threshold) is not int or not 0<=denoise_edge_threshold<=255):raise ValueError("Invalid denoise edge threshold")
     if camera not in ("wide","medium","close","tracking","low_angle","duel_tracking","high_angle","side_profile","orbit") or lighting not in ("neutral","dramatic","studio","moonlight"):
         raise ValueError("Invalid camera or lighting preset")
+    if surface_style not in ("default","metallic","matte_ceramic"):raise ValueError("Invalid surface style")
     if camera in ("tracking","duel_tracking") and motion is None:raise ValueError("Tracking requires joint motion")
     if camera=="duel_tracking" and (not isinstance(motion,dict) or motion.get("secondary_poses") is None):raise ValueError("Duel tracking requires secondary motion")
     if type(orbit_degrees) not in (int,float) or not math.isfinite(orbit_degrees) or not 1<=abs(orbit_degrees)<=180 or (camera!="orbit" and orbit_degrees!=45):raise ValueError("Invalid orbit sweep")
@@ -376,6 +377,12 @@ with open(output+"/render_stats.json","w") as f:json.dump({"renders":renders},f)
     preset=r"""
 camera=CAMERA
 lighting=LIGHTING
+surface_style=SURFACE_STYLE
+if surface_style!="default":
+    for mat in (blue,gold):
+        shader=mat.node_tree.nodes.get("Principled BSDF")
+        shader.inputs["Metallic"].default_value=.8 if surface_style=="metallic" else 0.
+        shader.inputs["Roughness"].default_value=.32 if surface_style=="metallic" else .72
 if camera in ("medium","close"):
     cam.data.ortho_scale=2.8 if camera=="medium" else 2.2
     focus=Vector((.15,0,1.35 if camera=="medium" else 1.55))
@@ -415,7 +422,7 @@ if lighting=="dramatic":
     bpy.ops.object.light_add(type="AREA",location=(-2,2,3))
     rim=bpy.context.object;rim.data.energy=450;rim.data.color=(.4,.65,1);rim.data.size=2
     rim.rotation_euler=(Vector((0,0,1.3))-rim.location).to_track_quat("-Z","Y").to_euler()
-""".replace("CAMERA",repr(camera)).replace("LIGHTING",repr(lighting))
+""".replace("CAMERA",repr(camera)).replace("LIGHTING",repr(lighting)).replace("SURFACE_STYLE",repr(surface_style))
     if camera=="tracking":
         tail=tail.replace('    segment(arm,pose["shoulder"],pose["elbow"])',
             '    cam.rotation_euler=(Vector(pose["shoulder"])-Vector((.45,0,.45))-cam.location).to_track_quat("-Z","Y").to_euler()\n    segment(arm,pose["shoulder"],pose["elbow"])')
@@ -450,6 +457,7 @@ if lighting=="dramatic":
         report["planned_rendered_frames"]=plan["planned_rendered_frames"]
         report["render_threads"]=render_threads
         report.update(resources)
+        if surface_style!="default":report["surface_style"]=surface_style
         if max_rendered_pixel_samples is not None:report["planned_rendered_pixel_samples"]=planned_pixel_samples
         if renders!=plan["planned_rendered_frames"]:raise ValueError("Render count differs from plan")
         if noise_threshold is not None:report["noise_threshold"]=noise_threshold
