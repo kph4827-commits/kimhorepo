@@ -175,6 +175,26 @@ def moving_shoulder_contract(keyframes,pole_direction,*,fps=24,upper=1.,lower=1.
             yield ArmPose3D(_add(p.shoulder,origin),_add(p.elbow,origin),_add(p.hand,origin),p.clamped)
     return _pose_contract(fps,world())
 
+def mirror_arm_motion(contract,*,axis="x",origin=0.):
+    """Reflect a canonical single-arm motion across a world-coordinate plane; no IK."""
+    if axis not in ("x","y","z") or type(origin) not in (int,float) or not isfinite(origin) or abs(origin)>1e6:raise ValueError("Invalid mirror plane")
+    if not isinstance(contract,dict) or set(contract)!={"schema_version","fps","poses"} or contract["schema_version"]!=1 or type(contract["fps"]) is not int or not 24<=contract["fps"]<=60:raise ValueError("Expected canonical single-arm motion")
+    poses=contract["poses"]
+    if not isinstance(poses,list) or not 2<=len(poses)<=100000:raise ValueError("Invalid pose count")
+    dim=("x","y","z").index(axis);out=[]
+    for p in poses:
+        if not isinstance(p,dict) or set(p)!={"shoulder","elbow","hand","clamped"} or type(p["clamped"]) is not bool:raise ValueError("Invalid pose fields")
+        row={"clamped":p["clamped"]}
+        for joint in ("shoulder","elbow","hand"):
+            if not isinstance(p[joint],(list,tuple)):raise ValueError("Invalid mirror joint")
+            point=list(p[joint]);_validate_xyz(point)
+            point[dim]=2*origin-point[dim]
+            if abs(point[dim])>1e6:raise ValueError("Mirrored joint exceeds bounds")
+            row[joint]=point
+        out.append(row)
+    return {"schema_version":1,"fps":contract["fps"],"poses":out}
+
+
 def combine_bimanual_motion(primary,secondary,*,contact_distance=.15,release_distance=None,min_contact_frames=1,min_approach_speed=None,max_contact_events=None):
     """Flag close-hand contacts; optional release hysteresis avoids event chatter."""
     from copy import deepcopy
