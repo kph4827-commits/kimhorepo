@@ -414,3 +414,37 @@ def plan_scene_audio_cues(jobs,events,*,sample_rate=48000,max_events=1024,max_to
         if max_overlap is not None and peak>max_overlap:raise ValueError("Audio overlap limit exceeded")
         if include_mix_stats:result["mix_stats"]={"max_overlap":peak,"covered_samples":covered,"overlap_samples":overlap,"input_samples":sum(c["samples"] for c in cues)}
     return result
+
+
+def scene_audio_windows(jobs,plan,*,max_total_frames=768):
+    """Index cue intersections by contiguous scene for bounded audio review.
+
+    Sample windows are exact; source positions retain their absolute offsets.
+    Metadata only: splitting a cue for review must not reapply its fades.
+    """
+    from itertools import islice
+    jobs=list(islice(jobs,33));timeline=summarize_scene_job_timeline(jobs,max_total_frames=max_total_frames)
+    if not isinstance(plan,dict) or plan.get("fps")!=timeline["fps"] or plan.get("frames")!=timeline["frames"]:raise ValueError("Audio plan timeline mismatch")
+    rate=plan.get("sample_rate");cues=plan.get("cues")
+    if type(rate) is not int or not 8000<=rate<=48000 or not isinstance(cues,list) or len(cues)>1024:raise ValueError("Invalid audio plan")
+    def sample(f):return (f*rate+timeline["fps"]//2)//timeline["fps"]
+    total=sample(timeline["frames"])
+    if type(plan.get("total_samples")) is not int or plan["total_samples"]!=total:raise ValueError("Audio sample count mismatch")
+    seen=set();rows=[]
+    for c in cues:
+        if not isinstance(c,dict):raise ValueError("Invalid cue")
+        name,a,b=c.get("id"),c.get("start_sample"),c.get("end_sample_exclusive")
+        offset=c.get("source_start_sample",0)
+        if not isinstance(name,str) or not name or name in seen or type(a) is not int or type(b) is not int or not 0<=a<b<=total or type(offset) is not int or not 0<=offset or offset+b-a>1536000 or type(c.get("samples")) is not int or c["samples"]!=b-a:raise ValueError("Invalid cue bounds")
+        seen.add(name);rows.append((a,b,name,offset))
+    rows.sort()
+    starts=[0]+timeline["scene_cut_boundaries"];ends=timeline["scene_cut_boundaries"]+[timeline["frames"]]
+    by_start={j["start_frame"]:j["scene_id"] for j in jobs};out=[]
+    for first,last in zip(starts,ends):
+        a,b=sample(first),sample(last);intersections=[]
+        for u,v,name,offset in rows:
+            if u>=b:break
+            left,right=max(a,u),min(b,v)
+            if left<right:intersections.append({"id":name,"start_sample":left,"end_sample_exclusive":right,"source_start_sample":offset+left-u,"cue_offset_samples":left-u})
+        out.append({"scene_id":by_start[first],"start_frame":first,"end_frame_exclusive":last,"start_sample":a,"end_sample_exclusive":b,"cues":intersections})
+    return {"sample_rate":rate,"total_samples":total,"scenes":out}
