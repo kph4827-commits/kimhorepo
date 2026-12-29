@@ -146,18 +146,28 @@ def scene_render_jobs(contract,*,max_frames_per_job=24,min_frames_per_job=1,max_
     if type(max_frames_per_job) is not int or not 1<=max_frames_per_job<=240:
         raise ValueError("Invalid job frame limit")
     if type(min_frames_per_job) is not int or not 1<=min_frames_per_job<=max_frames_per_job:raise ValueError("Invalid minimum frame count")
-    if contract.get("schema_version")!=1 or type(contract.get("fps")) is not int or type(contract.get("frame_count")) is not int:
+    if not isinstance(contract,dict) or contract.get("schema_version")!=1 or type(contract.get("fps")) is not int or type(contract.get("frame_count")) is not int:
         raise ValueError("Expected frame scene contract")
     fps=contract["fps"];cursor=0;jobs=[];window_count=0
     if not 1<=fps<=120 or not 1<=contract["frame_count"]<=100000:raise ValueError("Invalid timeline bounds")
-    for scene in contract["scenes"]:
-        first,last=scene["start_frame"],scene["end_frame_exclusive"]
+    scenes=contract.get("scenes")
+    if not isinstance(scenes,list) or not 1<=len(scenes)<=512:raise ValueError("Invalid scene list")
+    # Preflight all scene ranges and chunk counts before allocating job records.
+    planned=[];total_jobs=0
+    for scene in scenes:
+        if not isinstance(scene,dict):raise ValueError("Invalid scene")
+        first,last=scene.get("start_frame"),scene.get("end_frame_exclusive")
         if type(first) is not int or type(last) is not int or first!=cursor or not first<last<=contract["frame_count"]:
             raise ValueError("Noncontiguous scene frame ranges")
         length=last-first
         chunks=(length+max_frames_per_job-1)//max_frames_per_job
         if length<chunks*min_frames_per_job:raise ValueError("Scene cannot satisfy job frame limits")
-        if len(jobs)+chunks>max_jobs:raise ValueError("Render job count limit exceeded")
+        total_jobs+=chunks
+        if total_jobs>max_jobs:raise ValueError("Render job count limit exceeded")
+        planned.append((scene,first,last,chunks));cursor=last
+    if cursor!=contract["frame_count"]:raise ValueError("Incomplete timeline")
+    for scene,first,last,chunks in planned:
+        length=last-first
         timed=[];unmapped=[]
         for cue in scene["dialogue"]:
             a,b=cue["start_frame"],cue["end_frame_exclusive"]
@@ -188,8 +198,6 @@ def scene_render_jobs(contract,*,max_frames_per_job=24,min_frames_per_job=1,max_
             if continuous_orbit and scene["camera"]=="orbit":
                 jobs[-1].update(orbit_frame_offset=start-first,orbit_total_frames=length)
             start=end
-        cursor=last
-    if cursor!=contract["frame_count"]:raise ValueError("Incomplete timeline")
     return jobs
 
 _SCALAR_TYPES=(str,int,float,bool,type(None))
