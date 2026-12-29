@@ -10,7 +10,7 @@ class PNGCacheProfile(unittest.TestCase):
                 im=Image.new("RGB",(8,8));im.paste("white",box);im.save(p/f"frame_{i:03d}.png")
             for i in range(3,9):os.link(p/f"frame_{i%3:03d}.png",p/f"frame_{i:03d}.png")
             a=_inspect_motion_pngs(p,9,(8,8));b=_inspect_motion_pngs(p,9,(8,8),png_cache_frames=3)
-            self.assertEqual(a[:3],b[:3]);self.assertEqual((a[3],b[3]),(9,3));print("PNG_DECODES cache2=9 cache3=3")
+            self.assertEqual(a[:3],b[:3]);self.assertEqual((a[3],b[3]),(4,3));print("PNG_DECODES cache2=4 cache3=3")
     @unittest.skipUnless(shutil.which("blender"),"Blender absent")
     def test_moonlight(self):
         r=render_blender_motion_smoke(frames=2,resolution=(64,64),samples=1,lighting="moonlight",png_cache_frames=3)

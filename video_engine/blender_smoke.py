@@ -69,7 +69,20 @@ def _inspect_motion_pngs(root,frames,resolution,*,stats=None,max_unique_png_byte
     from PIL import Image,ImageChops,ImageStat
     from collections import OrderedDict
     if max_unique_png_bytes is not None and (type(max_unique_png_bytes) is not int or max_unique_png_bytes<1):raise ValueError("Invalid PNG byte budget")
-    previous=None;previous_key=None;changes=[];sizes=[];unique={};decoded=0;recent=OrderedDict();pair_changes={};unique_bytes=0
+    previous=None;previous_key=None;previous_path=None;changes=[];sizes=[];unique={};decoded=0;recent=OrderedDict();pair_changes={};unique_bytes=0
+    seen=set()
+    def load(key,path):
+        nonlocal decoded
+        if key in recent:
+            recent.move_to_end(key);return recent[key]
+        if len(recent)==png_cache_frames:recent.popitem(last=False)
+        with Image.open(path) as image:
+            if image.mode=="RGB":image.load();rgb=image
+            else:rgb=image.convert("RGB")
+        decoded+=1
+        if rgb.size!=resolution or (key not in seen and max(ImageStat.Stat(rgb).stddev)<5):raise ValueError("Invalid motion frame")
+        seen.add(key);recent[key]=rgb
+        return rgb
     for index in range(frames):
         path=root/("frame_%03d.png"%index)
         st=path.stat();sizes.append(st.st_size)
@@ -77,25 +90,21 @@ def _inspect_motion_pngs(root,frames,resolution,*,stats=None,max_unique_png_byte
         unique_bytes+=st.st_size-unique.get(inode,0);unique[inode]=st.st_size
         if max_unique_png_bytes is not None and unique_bytes>max_unique_png_bytes:raise ValueError("Unique PNG byte budget exceeded")
         key=(inode,st.st_size,st.st_mtime_ns,st.st_ctime_ns)
-        if previous is not None and key==previous_key:
+        if previous_key is not None and key==previous_key:
             changes.append(0.)
             continue
-        if key in recent:
-            rgb=recent[key];recent.move_to_end(key)
+        if previous_key is None:rgb=load(key,path)
         else:
-            if len(recent)==png_cache_frames:recent.popitem(last=False)
-            with Image.open(path) as image:
-                if image.mode=="RGB":image.load();rgb=image
-                else:rgb=image.convert("RGB")
-            decoded+=1
-            if rgb.size!=resolution or max(ImageStat.Stat(rgb).stddev)<5:raise ValueError("Invalid motion frame")
-            recent[key]=rgb
-        if previous is not None:
             pair=frozenset((previous_key,key))
-            if pair not in pair_changes:
+            if pair in pair_changes:
+                rgb=recent.get(key)
+                if rgb is not None:recent.move_to_end(key)
+            else:
+                if previous is None:previous=load(previous_key,previous_path)
+                rgb=load(key,path)
                 pair_changes[pair]=sum(ImageStat.Stat(ImageChops.difference(rgb,previous)).mean)/(3*255)
             changes.append(pair_changes[pair])
-        previous=rgb;previous_key=key
+        previous=rgb;previous_key=key;previous_path=path
     if stats is not None:stats["png_difference_evaluations"]=len(pair_changes)
     return changes,sizes,unique,decoded
 
@@ -229,7 +238,7 @@ def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion
     if crf is not None and (not encode or type(crf) is not int or not 0<=crf<=51):raise ValueError("Invalid encoding CRF")
     if type(denoise) is not bool:raise ValueError("Invalid denoise setting")
     if denoise_edge_threshold is not None and (not denoise or type(denoise_edge_threshold) is not int or not 0<=denoise_edge_threshold<=255):raise ValueError("Invalid denoise edge threshold")
-    if camera not in ("wide","medium","close","tracking","low_angle","duel_tracking","high_angle") or lighting not in ("neutral","dramatic","studio","moonlight"):
+    if camera not in ("wide","medium","close","tracking","low_angle","duel_tracking","high_angle","side_profile") or lighting not in ("neutral","dramatic","studio","moonlight"):
         raise ValueError("Invalid camera or lighting preset")
     if camera in ("tracking","duel_tracking") and motion is None:raise ValueError("Tracking requires joint motion")
     if camera=="duel_tracking" and (not isinstance(motion,dict) or motion.get("secondary_poses") is None):raise ValueError("Duel tracking requires secondary motion")
@@ -315,6 +324,10 @@ if camera=="low_angle":
     cam.location=(3.2,-5.8,.62)
     cam.data.ortho_scale=3.25
     cam.rotation_euler=(Vector((0,0,1.05))-cam.location).to_track_quat("-Z","Y").to_euler()
+if camera=="side_profile":
+    cam.location=(6,0,2.1)
+    cam.data.ortho_scale=3.5
+    cam.rotation_euler=(Vector((0,0,1.15))-cam.location).to_track_quat("-Z","Y").to_euler()
 if camera=="high_angle":
     cam.location=(3.2,-4.2,6.4)
     cam.data.ortho_scale=3.65
