@@ -54,8 +54,8 @@ def _validate_scene_job(job,motion):
     """Validate bounds without allocating pose slices."""
     if not isinstance(job,dict) or not isinstance(motion,dict):raise ValueError("Invalid scene job or motion")
     start,end,frames,fps=(job.get(k) for k in ("start_frame","end_frame_exclusive","frames","fps"))
-    if any(type(v) is not int for v in (start,end,frames,fps)) or not 0<=start<end or frames!=end-start or not 2<=frames<=24:
-        raise ValueError("Invalid render job bounds")
+    if any(type(v) is not int for v in (start,end,frames,fps)) or not 0<=start<end or frames!=end-start or not 2<=frames<=24 or not 24<=fps<=60:
+        raise ValueError("Invalid render job bounds or FPS")
     packed=motion.get("format")=="packed_pose_v1"
     main=motion.get("pose_rows" if packed else "poses")
     other=motion.get("secondary_rows" if packed else "secondary_poses")
@@ -170,12 +170,14 @@ def _prepare_batch(jobs,motion,max_jobs,max_total_frames):
     jobs=list(islice(jobs,max_jobs+1))
     if not 1<=len(jobs)<=max_jobs:raise ValueError("Invalid render job batch")
 
-    total=0;windows=[]
+    packed=isinstance(motion,dict) and motion.get("format")=="packed_pose_v1"
+    total=0;windows=[] if packed else None
     for job in jobs:
-        first,last,frames,_=_validate_scene_job(job,motion);windows.append((first,last))
+        first,last,frames,_=_validate_scene_job(job,motion)
+        if packed:windows.append((first,last))
         total+=frames
         if max_total_frames is not None and total>max_total_frames:raise ValueError("Total frame budget exceeded")
-    if isinstance(motion,dict) and motion.get("format")=="packed_pose_v1":
+    if packed:
         from .arm_ik3d import unpack_render_motion_windows
         motion=unpack_render_motion_windows(motion,windows)
     return jobs,motion

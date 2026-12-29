@@ -12,3 +12,12 @@ class RenderBatchBudget(unittest.TestCase):
             r=materialize_scene_jobs(d,"1",[job,job],motion,max_jobs=2,max_total_frames=4,renderer=render)
             self.assertEqual([x["cache_hit"] for x in r],[False,True])
             self.assertEqual(len(calls),1)
+
+    def test_unsupported_fps_rejected_before_unpack_or_renderer(self):
+        from unittest.mock import patch
+        from video_engine.render_job_cache import plan_scene_jobs
+        for fps in (23,61):
+            j=dict(start_frame=0,end_frame_exclusive=2,frames=2,fps=fps)
+            m=dict(schema_version=1,format="packed_pose_v1",fps=fps,pose_rows=[[0]*9+[False]]*1000)
+            with patch("video_engine.arm_ik3d.unpack_render_motion_windows",side_effect=AssertionError("unpacked")):
+                with self.assertRaisesRegex(ValueError,"FPS"):plan_scene_jobs("v",[j],m)
