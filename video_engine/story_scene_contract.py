@@ -137,6 +137,23 @@ def summarize_scene_render_budget(contract,*,max_frames_per_job=24,min_frames_pe
     return result
 
 
+def recommend_scene_render_samples(contract,*,resolution=(96,96),max_frames_per_job=24,min_frames_per_job=1,min_samples=1,max_samples=32,max_total_pixel_samples=None,max_job_pixel_samples=None):
+    """Choose the highest integer sample count that fits a fixed timeline/job split.
+
+    Budget counts every output pixel; it conservatively ignores geometry reuse.
+    A higher count is not a guarantee of higher perceptual quality.
+    """
+    if type(min_samples) is not int or type(max_samples) is not int or not 1<=min_samples<=max_samples<=32:raise ValueError("Invalid render sample range")
+    for limit in (max_total_pixel_samples,max_job_pixel_samples):
+        if limit is not None and (type(limit) is not int or limit<1):raise ValueError("Invalid pixel sample budget")
+    budget=summarize_scene_render_budget(contract,resolution=resolution,max_frames_per_job=max_frames_per_job,min_frames_per_job=min_frames_per_job,samples=1)
+    cap=max_samples
+    if max_total_pixel_samples is not None:cap=min(cap,max_total_pixel_samples//budget["pixel_samples"])
+    if max_job_pixel_samples is not None:cap=min(cap,max_job_pixel_samples//budget["peak_job_pixel_samples"])
+    if cap<min_samples:raise ValueError("Pixel sample budget cannot satisfy minimum samples")
+    return cap
+
+
 def scene_render_jobs(contract,*,max_frames_per_job=24,min_frames_per_job=1,max_jobs=100000,max_dialogue_windows=None,continuous_orbit=False,resolution=(96,96),samples=2,max_job_raw_rgb_bytes=None,max_job_pixel_samples=None,max_total_raw_rgb_bytes=None,max_total_pixel_samples=None):
     """Split scene intervals, optionally deriving the frame cap from per-job resource budgets."""
     from itertools import pairwise
