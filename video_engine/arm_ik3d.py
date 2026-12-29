@@ -259,32 +259,43 @@ def unpack_motion_contract(contract,*,max_frames=100000):
         result["secondary_poses"]=poses(contract["secondary_rows"])
     return result
 
-def insert_motion_holds(contract,holds):
+def insert_motion_holds(contract,holds,*,max_frames=100000):
     """Insert extra copies after specified original frame indices, without IK."""
     from copy import deepcopy
     if not isinstance(contract,dict) or contract.get("schema_version")!=1 or not isinstance(contract.get("poses"),list) or "hold_ranges" in contract:
         raise ValueError("Expected unmodified expanded motion")
+    if type(max_frames) is not int or not 2<=max_frames<=100000:raise ValueError("Invalid hold frame budget")
     n=len(contract["poses"])
-    if not isinstance(holds,dict) or not 2<=n<=100000 or any(type(i) is not int or not 0<=i<n or type(k) is not int or k<1 for i,k in holds.items()) or n+sum(holds.values())>100000:
-        raise ValueError("Invalid hold map")
+    if not isinstance(holds,dict) or not 2<=n<=100000 or any(type(i) is not int or not 0<=i<n or type(k) is not int or k<1 for i,k in holds.items()) or n+sum(holds.values())>max_frames:
+        raise ValueError("Invalid hold map or frame budget")
     source=contract.get("secondary_poses")
     if source is not None and (not isinstance(source,list) or len(source)!=n):raise ValueError("Invalid secondary motion")
-    result={k:deepcopy(v) for k,v in contract.items() if k not in ("poses","secondary_poses","contact_events")}
-    result["poses"]=[];result["hold_ranges"]=[]
     events=tuple(contract.get("contact_events",[]))
     event_frames=set()
     for event in events:
         frame=event["frame"]
         if type(frame) is not int or not 0<=frame<=n:raise ValueError("Invalid contact event")
         event_frames.add(frame)
+    result={k:deepcopy(v) for k,v in contract.items() if k not in ("poses","secondary_poses","contact_events")}
+    result["poses"]=[];result["hold_ranges"]=[]
+    def copier(pose):
+        # Common JSON pose: independent mutable joint lists, scalar values only.
+        # Preserve general deepcopy behavior for custom/aliased metadata.
+        if type(pose) is dict and set(pose)=={"shoulder","elbow","hand","clamped"} and type(pose["clamped"]) is bool:
+            joints=[pose[j] for j in ("shoulder","elbow","hand")]
+            if len({id(j) for j in joints})==3 and all(type(j) is list and len(j)==3 and all(type(x) in (int,float) for x in j) for j in joints):
+                return lambda:{"shoulder":joints[0].copy(),"elbow":joints[1].copy(),"hand":joints[2].copy(),"clamped":pose["clamped"]}
+        return lambda:deepcopy(pose)
     offsets={}
     if source is not None:result["secondary_poses"]=[]
     for i,pose in enumerate(contract["poses"]):
         start=len(result["poses"]);extra=holds.get(i,0)
         if i in event_frames:offsets[i]=start
+        copy_primary=copier(pose)
+        copy_secondary=copier(source[i]) if source is not None else None
         for _ in range(extra+1):
-            result["poses"].append(deepcopy(pose))
-            if source is not None:result["secondary_poses"].append(deepcopy(source[i]))
+            result["poses"].append(copy_primary())
+            if copy_secondary is not None:result["secondary_poses"].append(copy_secondary())
         if extra:result["hold_ranges"].append([start,start+extra+1])
     if n in event_frames:offsets[n]=len(result["poses"])
     if "contact_events" in contract:
