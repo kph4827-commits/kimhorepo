@@ -130,19 +130,23 @@ def _write_motion_input(path,motion,*,reuse_sources=None,geometry_only=False):
     if reuse_sources is not None:
         if len(reuse_sources)!=len(motion["poses"]) or any(s is not None and (type(s) is not int or not 0<=s<i) for i,s in enumerate(reuse_sources)):raise ValueError("Invalid reuse source plan")
         payload["reuse_sources"]=reuse_sources
+    if reuse_sources is not None or geometry_only:
         for name in ("poses","secondary_poses"):
-            if name in payload:payload[name]=[p if s is None else None for p,s in zip(payload[name],reuse_sources)]
-    if geometry_only:
-        for name in ("poses","secondary_poses"):
-            if name in payload:payload[name]=[{j:p[j] for j in ("shoulder","elbow","hand")} if p is not None else None for p in payload[name]]
+            if name not in payload:continue
+            poses=payload[name]
+            if reuse_sources is not None and len(poses)!=len(reuse_sources):raise ValueError("Invalid pose count")
+            payload[name]=[None if reuse_sources is not None and reuse_sources[i] is not None else
+                           {j:p[j] for j in ("shoulder","elbow","hand")} if geometry_only and p is not None else p
+                           for i,p in enumerate(poses)]
     with path.open("w",encoding="utf-8") as f:json.dump(payload,f,separators=(",",":"))
     return path.stat().st_size
 
-def plan_render_geometry(*,frames=4,fps=24,motion=None,reuse_static_frames=False,reuse_repeated_frames=False):
+def plan_render_geometry(*,frames=4,fps=24,motion=None,reuse_static_frames=False,reuse_repeated_frames=False,max_unique_geometries=None):
     """Validate and estimate unique render work without launching Blender."""
     if type(frames) is not int or not 2<=frames<=24 or type(fps) is not int or not 24<=fps<=60:raise ValueError("Invalid frame count or FPS")
     if type(reuse_static_frames) is not bool or (reuse_static_frames and motion is None):raise ValueError("Static reuse requires explicit motion")
     if type(reuse_repeated_frames) is not bool or (reuse_repeated_frames and not reuse_static_frames):raise ValueError("Repeated reuse requires static reuse")
+    if max_unique_geometries is not None and (type(max_unique_geometries) is not int or max_unique_geometries<1):raise ValueError("Invalid unique geometry budget")
     validated=set()
     if motion is not None:
         if not isinstance(motion,dict) or motion.get("schema_version")!=1 or motion.get("fps")!=fps or not isinstance(motion.get("poses"),list) or len(motion["poses"])!=frames:
@@ -159,6 +163,7 @@ def plan_render_geometry(*,frames=4,fps=24,motion=None,reuse_static_frames=False
             key=tuple(parts)
             if key not in validated:
                 if any(not .05<=math.dist(a,b)<=2 for a,b in zip(key,key[1:])):raise ValueError("Invalid bone length")
+                if max_unique_geometries is not None and len(validated)>=max_unique_geometries:raise ValueError("Unique geometry budget exceeded")
                 validated.add(key)
             return key
         primary_keys=[geometry(p) for p in motion["poses"]]
@@ -175,7 +180,7 @@ def plan_render_geometry(*,frames=4,fps=24,motion=None,reuse_static_frames=False
     return {"frames":frames,"planned_rendered_frames":sources.count(None),"validated_motion_geometries":len(validated),"reuse_sources":sources}
 
 
-def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion=None,output_path=None,resolution=(96,96),samples=2,camera="wide",lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False,denoise_edge_threshold=None,crf=None,encode_preset=None,noise_threshold=None,max_bounces=None,max_output_bytes=None,max_motion_input_bytes=None):
+def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion=None,output_path=None,resolution=(96,96),samples=2,camera="wide",lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False,denoise_edge_threshold=None,crf=None,encode_preset=None,noise_threshold=None,max_bounces=None,max_output_bytes=None,max_motion_input_bytes=None,max_unique_geometries=None):
     """Bounded CPU animation test of an original asset, not full-quality output."""
     if type(frames) is not int or not 2<=frames<=24 or type(fps) is not int or not 24<=fps<=60:
         raise ValueError("Invalid frame count or FPS")
@@ -206,7 +211,7 @@ def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion
         output_path=Path(output_path)
         if output_path.suffix.lower()!=".mp4":raise ValueError("MP4 output required")
         if output_path.exists() or output_path.is_symlink():raise FileExistsError(output_path)
-    plan=plan_render_geometry(frames=frames,fps=fps,motion=motion,reuse_static_frames=reuse_static_frames,reuse_repeated_frames=reuse_repeated_frames)
+    plan=plan_render_geometry(frames=frames,fps=fps,motion=motion,reuse_static_frames=reuse_static_frames,reuse_repeated_frames=reuse_repeated_frames,max_unique_geometries=max_unique_geometries)
     if max_rendered_frames is not None:
         if type(max_rendered_frames) is not int or not 1<=max_rendered_frames<=frames:raise ValueError("Invalid rendered frame limit")
         if plan["planned_rendered_frames"]>max_rendered_frames:raise ValueError("Rendered frame limit exceeded")
