@@ -43,13 +43,18 @@ class ShotTimeline:
         if i==len(self.shots):return None,0
         return self.shots[i],t-(self.ends[i-1] if i else 0)
 
-    def iter_at(self,times):
+    def iter_at(self,times,*,max_queries=None):
         """Look up nondecreasing timestamps in a single timeline sweep."""
+        from bisect import bisect_right
+        if max_queries is not None and (type(max_queries) is not int or max_queries<1):raise ValueError("Invalid query budget")
         i=0;previous=None
-        for t in times:
+        for count,t in enumerate(times):
+            if max_queries is not None and count>=max_queries:raise ValueError("Timeline query budget exceeded")
             if type(t) not in (int,float) or not isfinite(t) or t<0 or (previous is not None and t<previous):raise ValueError("Invalid ordered timeline time")
+            if previous is None:i=bisect_right(self.ends,t)
+            else:
+                while i<len(self.ends) and t>=self.ends[i]:i+=1
             previous=t
-            while i<len(self.ends) and t>=self.ends[i]:i+=1
             yield (self.shots[i],t-(self.ends[i-1] if i else 0)) if i<len(self.shots) else (None,0)
 
     def frame_ranges(self,fps=24):
