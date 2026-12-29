@@ -69,7 +69,7 @@ def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2
         result["av_alignment"]=inspect_av_alignment(path,tolerance_ms=av_tolerance_ms,require_audio=require_audio)
     return result
 
-def compare_mp4(path,reference_frames,*,max_pixels=3840*2160,structural=False,block=8,max_frames=None,max_mean_mae=None,max_frame_mae=None,max_bad_frame_fraction=None,max_consecutive_bad_frames=None,min_psnr_db=None,min_frame_psnr_db=None,region_px=None,pixel_error_threshold=None,max_error_pixel_fraction=None,max_worst_error_pixel_fraction=None):
+def compare_mp4(path,reference_frames,*,max_pixels=3840*2160,structural=False,block=8,max_frames=None,max_mean_mae=None,max_frame_mae=None,max_bad_frame_fraction=None,max_consecutive_bad_frames=None,min_psnr_db=None,min_frame_psnr_db=None,region_px=None,pixel_error_threshold=None,max_error_pixel_fraction=None,max_worst_error_pixel_fraction=None,min_worst_block_ssim=None):
     """Compare decoded RGB to exact, ordered reference images. One frame at a time.
 
     MSE/MAE and aggregate PSNR measure pixel error, not perceived quality.
@@ -77,6 +77,8 @@ def compare_mp4(path,reference_frames,*,max_pixels=3840*2160,structural=False,bl
     """
     if max_frames is not None and (type(max_frames) is not int or max_frames<1):raise ValueError("Invalid comparison frame limit")
     from math import isfinite
+    if structural and (type(block) is not int or block<1):raise ValueError("Invalid block size")
+    if min_worst_block_ssim is not None and (not structural or type(min_worst_block_ssim) not in (int,float) or not isfinite(min_worst_block_ssim) or not -1<=min_worst_block_ssim<=1):raise ValueError("Invalid structural quality limit")
     for limit in (min_psnr_db,min_frame_psnr_db):
         if limit is not None and (type(limit) not in (int,float) or not isfinite(limit) or limit<0):raise ValueError("Invalid PSNR limit")
     for name,limit in (("mean",max_mean_mae),("frame",max_frame_mae)):
@@ -126,7 +128,7 @@ def compare_mp4(path,reference_frames,*,max_pixels=3840*2160,structural=False,bl
             if frame_mae>worst_mae:
                 worst_mae,worst_mae_frame=frame_mae,count
             if structural:
-                score=block_luma_ssim(ref,actual,block)
+                score=1. if ref.mode=="RGB" and frame_squared==0 else block_luma_ssim(ref,actual,block)
                 similarity+=score
                 if score<worst_ssim:worst_ssim,worst_ssim_frame=score,count
             count+=1
@@ -139,7 +141,8 @@ def compare_mp4(path,reference_frames,*,max_pixels=3840*2160,structural=False,bl
     if structural:
         result.update(block_luma_ssim=similarity/count,worst_frame_block_ssim=worst_ssim,
                       worst_ssim_frame=worst_ssim_frame)
-    if max_mean_mae is not None:result.update(mean_mae_passed=result["mae"]<=max_mean_mae,passed=result["mae"]<=max_mean_mae)
+    if min_worst_block_ssim is not None:result.update(structural_passed=worst_ssim>=min_worst_block_ssim,passed=worst_ssim>=min_worst_block_ssim)
+    if max_mean_mae is not None:result.update(mean_mae_passed=result["mae"]<=max_mean_mae,passed=result.get("passed",True) and result["mae"]<=max_mean_mae)
     if max_frame_mae is not None:
         strict_pass=worst_mae<=max_frame_mae
         result["frame_mae_passed"]=strict_pass
