@@ -165,8 +165,8 @@ def inspect_scene_cache(cache_root,version,job,motion,*,max_output_bytes=None,**
     prepared=_prepare_scene_job(job,motion,**settings)
     return _inspect_prepared(cache_root,version,prepared,max_output_bytes=max_output_bytes)
 
-def _inspect_prepared(cache_root,version,prepared,*,max_output_bytes):
-    key=stage_cache_key("render",version,prepared)
+def _inspect_prepared(cache_root,version,prepared,*,max_output_bytes,key=None):
+    if key is None:key=stage_cache_key("render",version,prepared)
     try:
         result=_materialize_keyed(Path(cache_root),key,version,prepared,None,cache_only=True,max_output_bytes=max_output_bytes)
     except FileNotFoundError:
@@ -174,21 +174,33 @@ def _inspect_prepared(cache_root,version,prepared,*,max_output_bytes):
     return {"cache_hit":True,"cache_key":result["manifest"]["cache_key"],"bytes":result["manifest"]["artifact"]["bytes"]}
 
 
-def inspect_scene_jobs_cache(cache_root,version,jobs,motion,*,max_jobs=32,max_total_frames=None,max_output_bytes=None,max_cached_bytes=None,max_missing_jobs=None,include_keys=False,max_unique_missing_jobs=None,**settings):
-    """Bounded read-only cache coverage summary; count bytes per requested job."""
+def inspect_scene_jobs_cache(cache_root,version,jobs,motion,*,max_jobs=32,max_total_frames=None,max_output_bytes=None,max_cached_bytes=None,max_missing_jobs=None,include_keys=False,max_unique_missing_jobs=None,reuse_verified_keys=False,**settings):
+    """Bounded read-only cache coverage summary; count bytes per requested job.
+
+    Opt-in reuse_verified_keys treats verified hits as a snapshot for this call.
+    Default mode re-verifies each request even for repeated keys.
+    """
+    if type(reuse_verified_keys) is not bool:raise ValueError("Invalid verification reuse setting")
     _validate_output_budget(max_output_bytes);_validate_output_budget(max_cached_bytes)
     if max_missing_jobs is not None and (type(max_missing_jobs) is not int or max_missing_jobs<0):raise ValueError("Invalid missing job budget")
     if type(include_keys) is not bool:raise ValueError("Invalid cache key detail setting")
     if max_unique_missing_jobs is not None and (type(max_unique_missing_jobs) is not int or max_unique_missing_jobs<0):raise ValueError("Invalid unique missing job budget")
     jobs,motion=_prepare_batch(jobs,motion,max_jobs,max_total_frames)
-    hits=total_bytes=0;missing=[];keys=[];missing_keys=set()
+    hits=total_bytes=0;missing=[];keys=[];missing_keys=set();verified={}
     for index,job in enumerate(jobs):
         prepared=_prepare_scene_job(job,motion,**settings)
         remaining=None if max_cached_bytes is None else max_cached_bytes-total_bytes
         limit=max_output_bytes
         total_limited=remaining is not None and (limit is None or remaining<limit)
         if total_limited:limit=remaining
-        try:r=_inspect_prepared(cache_root,version,prepared,max_output_bytes=limit)
+        key=stage_cache_key("render",version,prepared) if reuse_verified_keys else None
+        try:
+            if key is not None and key in verified:
+                r=verified[key]
+                if limit is not None and r["bytes"]>limit:raise ValueError("Output byte budget exceeded")
+            else:
+                r=_inspect_prepared(cache_root,version,prepared,max_output_bytes=limit,key=key)
+                if key is not None and r["cache_hit"]:verified[key]=r
         except ValueError as e:
             if total_limited and str(e)=="Output byte budget exceeded":raise ValueError("Total cached byte budget exceeded") from e
             raise
@@ -203,4 +215,5 @@ def inspect_scene_jobs_cache(cache_root,version,jobs,motion,*,max_jobs=32,max_to
             if max_missing_jobs is not None and len(missing)>max_missing_jobs:raise ValueError("Missing job budget exceeded")
     result={"jobs":len(jobs),"hits":hits,"misses":len(missing),"missing_job_indices":missing,"cached_bytes":total_bytes}
     if include_keys:result.update(job_keys=keys,unique_missing_keys=sorted(missing_keys))
+    if reuse_verified_keys:result["verified_unique_hits"]=len(verified)
     return result
