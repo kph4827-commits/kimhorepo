@@ -87,6 +87,8 @@ def _eased_segment(a,b,steps,start,stop,easing="smooth"):
         t=i/steps
         if easing=="linear":u=t
         elif easing=="smoother":u=t*t*t*(t*(6*t-15)+10)
+        elif easing=="ease_in":u=t*t
+        elif easing=="ease_out":u=t*(2-t)
         else:u=t*t*(3-2*t)
         yield _add(a,_scale(delta,u))
 
@@ -97,7 +99,7 @@ def _sample_arm_poses(shoulder,keyframes,pole_direction,*,steps_per_segment=12,u
     Keyframes are uniformly spaced; downstream consumers assign a frame rate.
     Includes both boundary poses, with shared segment boundaries emitted once.
     """
-    if easing not in ("smooth","linear","smoother"):raise ValueError("Invalid motion easing")
+    if easing not in ("smooth","linear","smoother","ease_in","ease_out"):raise ValueError("Invalid motion easing")
     if type(steps_per_segment) is not int or not 1<=steps_per_segment<=240:
         raise ValueError("Invalid motion sampling interval")
     from itertools import islice
@@ -129,7 +131,7 @@ def timed_arm_motion_contract(shoulder,keyframes,pole_direction,*,fps=24,upper=1
     """Frame-indexed targets, including both endpoints with variable segment lengths."""
     from itertools import islice
     if type(fps) is not int or not 24<=fps<=60:raise ValueError("Invalid motion FPS")
-    if easing not in ("smooth","linear","smoother"):raise ValueError("Invalid motion easing")
+    if easing not in ("smooth","linear","smoother","ease_in","ease_out"):raise ValueError("Invalid motion easing")
     keys=list(islice(keyframes,129))
     if not 2<=len(keys)<=128:raise ValueError("Expected 2 to 128 keyframes")
     parsed=[]
@@ -140,11 +142,12 @@ def timed_arm_motion_contract(shoulder,keyframes,pole_direction,*,fps=24,upper=1
     if parsed[0][0]!=0:raise ValueError("First keyframe must start at zero")
     shoulder,pole_direction=_vec(shoulder),_vec(pole_direction)
     _validate_lengths(upper,lower)
-    def targets():
-        for (a,va),(b,vb) in zip(parsed,parsed[1:]):
-            yield from _eased_segment(va,vb,b-a,0,b-a,easing)
-        yield parsed[-1][1]
-    return _pose_contract(fps,_solve_targets(shoulder,targets(),pole_direction,upper,lower))
+    return _pose_contract(fps,_solve_targets(shoulder,_timed_targets(parsed,easing),pole_direction,upper,lower))
+
+def _timed_targets(parsed,easing):
+    for (a,va),(b,vb) in zip(parsed,parsed[1:]):
+        yield from _eased_segment(va,vb,b-a,0,b-a,easing)
+    yield parsed[-1][1]
 
 def moving_shoulder_contract(keyframes,pole_direction,*,fps=24,upper=1.,lower=1.,easing="smooth"):
     """Keyframes (frame, world shoulder, shoulder-relative hand target)."""
@@ -152,14 +155,16 @@ def moving_shoulder_contract(keyframes,pole_direction,*,fps=24,upper=1.,lower=1.
     keys=list(islice(keyframes,129))
     if not 2<=len(keys)<=128:raise ValueError("Expected 2 to 128 keyframes")
     parsed=[(i,_vec(s),_vec(t)) for i,s,t in keys]
-    local=timed_arm_motion_contract((0,0,0),[(i,t) for i,_,t in parsed],pole_direction,fps=fps,upper=upper,lower=lower,easing=easing)
-    def origins():
-        for (a,sa,_),(b,sb,_) in zip(parsed,parsed[1:]):
-            yield from _eased_segment(sa,sb,b-a,0,b-a,easing)
-        yield parsed[-1][1]
-    for pose,origin in zip(local["poses"],origins()):
-        for joint in ("shoulder","elbow","hand"):pose[joint]=list(_add(pose[joint],origin))
-    return local
+    if type(fps) is not int or not 24<=fps<=60:raise ValueError("Invalid motion FPS")
+    if easing not in ("smooth","linear","smoother","ease_in","ease_out"):raise ValueError("Invalid motion easing")
+    if parsed[0][0]!=0 or any(type(i) is not int or not 0<=i<100000 or (j and i<=parsed[j-1][0]) for j,(i,_,_) in enumerate(parsed)):raise ValueError("Invalid keyframe indices")
+    pole_direction=_vec(pole_direction);_validate_lengths(upper,lower)
+    local=_solve_targets((0.,0.,0.),_timed_targets([(i,t) for i,_,t in parsed],easing),pole_direction,upper,lower)
+    origins=_timed_targets([(i,s) for i,s,_ in parsed],easing)
+    def world():
+        for p,origin in zip(local,origins):
+            yield ArmPose3D(_add(p.shoulder,origin),_add(p.elbow,origin),_add(p.hand,origin),p.clamped)
+    return _pose_contract(fps,world())
 
 def combine_bimanual_motion(primary,secondary,*,contact_distance=.15,release_distance=None,min_contact_frames=1,min_approach_speed=None,max_contact_events=None):
     """Flag close-hand contacts; optional release hysteresis avoids event chatter."""
