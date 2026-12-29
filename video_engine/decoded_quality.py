@@ -295,7 +295,7 @@ def validate_render_delivery(path,*,width,height,frames,fps,max_dark_fraction=0.
     if hold_ranges is not None and not r["holds"]["passed"]:reasons.append("hold_motion")
     return {"passed":not reasons,"reasons":reasons,"inspection":r}
 
-def inspect_clip_seams(path,boundaries,*,max_change=.08,max_pixels=3840*2160,max_frames=None,region_px=None,stop_after_last_boundary=False,exact_prefilter=False,include_summary=False,context_pairs=0,max_context_ratio=None):
+def inspect_clip_seams(path,boundaries,*,max_change=.08,max_pixels=3840*2160,max_frames=None,region_px=None,stop_after_last_boundary=False,exact_prefilter=False,include_summary=False,context_pairs=0,max_context_ratio=None,max_decoded_rgb_bytes=None):
     """Measure decoded RGB changes; optional prefix mode does not validate the tail."""
     from math import isfinite
     from itertools import islice
@@ -309,7 +309,9 @@ def inspect_clip_seams(path,boundaries,*,max_change=.08,max_pixels=3840*2160,max
     if not isfinite(max_change) or not 0<=max_change<=1:raise ValueError("Invalid seam limit")
     if max_frames is not None and (type(max_frames) is not int or max_frames<1):raise ValueError("Invalid seam frame limit")
     if max_frames is not None and points and points[-1]>=max_frames:raise ValueError("Seam frame limit exceeded")
+    if max_decoded_rgb_bytes is not None and (not stop_after_last_boundary or type(max_decoded_rgb_bytes) is not int or max_decoded_rgb_bytes<1):raise ValueError("Decoded RGB budget requires bounded prefix scan")
     path,w,h,_=_metadata(path,max_pixels)
+    if max_decoded_rgb_bytes is not None and (points[-1]+context_pairs+1)*w*h*3>max_decoded_rgb_bytes:raise ValueError("Decoded RGB budget exceeded")
     if region_px is not None:
         if not isinstance(region_px,(list,tuple)) or len(region_px)!=4 or any(type(x) is not int for x in region_px):raise ValueError("Invalid seam region")
         l,t,r,b=region_px
@@ -347,6 +349,7 @@ def inspect_clip_seams(path,boundaries,*,max_change=.08,max_pixels=3840*2160,max
         result["summary"]={"limit":max_change,"failed_seams":sum(not m["passed"] for m in measurements),"worst_frame":None if worst is None else worst["frame"],"worst_change":None if worst is None else worst["change"]}
     if stop_after_last_boundary:
         result.pop("frames");result.update(frames_examined=count,complete_scan=False)
+    if max_decoded_rgb_bytes is not None:result["decoded_rgb_bytes"]=count*w*h*3
     if region_px is not None:result["region_px"]=list(region_px)
     return result
 
