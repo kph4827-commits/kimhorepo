@@ -86,12 +86,13 @@ def _orbit_job_settings(job,orbit_degrees,orbit_easing="linear",max_orbit_step_d
         settings["max_orbit_step_degrees"]=max_orbit_step_degrees
     return settings
 
-def _prepare_scene_job(job,motion,*,resolution=(96,96),samples=2,lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False,denoise_edge_threshold=None,crf=None,encode_preset=None,noise_threshold=None,max_bounces=None,render_threads=2,encode_threads=2,png_cache_frames=2,orbit_degrees=45,orbit_easing="linear",max_orbit_step_degrees=None,max_raw_rgb_bytes=None,max_png_cache_bytes=None,max_pixel_samples=None,max_rendered_pixel_samples=None,surface_style="default",edge_bevel=0.,bilateral_sigma=None,bilateral_stripe_rows=64):
+def _prepare_scene_job(job,motion,*,resolution=(96,96),samples=2,lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False,denoise_edge_threshold=None,crf=None,encode_preset=None,noise_threshold=None,max_bounces=None,render_threads=2,encode_threads=2,png_cache_frames=2,orbit_degrees=45,orbit_easing="linear",max_orbit_step_degrees=None,max_raw_rgb_bytes=None,max_png_cache_bytes=None,max_pixel_samples=None,max_rendered_pixel_samples=None,surface_style="default",edge_bevel=0.,bilateral_sigma=None,bilateral_stripe_rows=64,camera_scale=1.0):
     resource_settings={"render_threads":render_threads,"encode_threads":encode_threads,"png_cache_frames":png_cache_frames}
     if any(type(v) is not int or not 1<=v<=8 for v in resource_settings.values()):raise ValueError("Invalid render resource setting")
     start,end,frames,fps=_validate_scene_job(job,motion)
     if type(bilateral_stripe_rows) is not int or not 1<=bilateral_stripe_rows<=256 or (bilateral_stripe_rows!=64 and bilateral_sigma is None):raise ValueError("Invalid bilateral stripe size")
     if bilateral_sigma is not None and (type(bilateral_sigma) not in (int,float) or not math.isfinite(bilateral_sigma) or not 1<=bilateral_sigma<=80 or denoise):raise ValueError("Invalid bilateral denoise setting")
+    if type(camera_scale) not in (int,float) or not math.isfinite(camera_scale) or not .75<=camera_scale<=1.5:raise ValueError("Invalid camera scale")
     if type(edge_bevel) not in (int,float) or not math.isfinite(edge_bevel) or not 0<=edge_bevel<=.1:raise ValueError("Invalid edge bevel")
     if surface_style not in ("default","metallic","matte_ceramic"):raise ValueError("Invalid surface style")
     if max_rendered_pixel_samples is not None and (type(max_rendered_pixel_samples) is not int or max_rendered_pixel_samples<1):raise ValueError("Invalid rendered pixel sample budget")
@@ -113,6 +114,7 @@ def _prepare_scene_job(job,motion,*,resolution=(96,96),samples=2,lighting="neutr
     settings={"frames":frames,"fps":fps,"motion":sliced,"resolution":list(resolution),"samples":samples,
               "camera":job.get("camera","wide"),"lighting":lighting,"persistent_data":persistent_data,"png_compression":png_compression,"reuse_static_frames":reuse_static_frames}
     settings.update(_orbit_job_settings(job,orbit_degrees,orbit_easing,max_orbit_step_degrees))
+    if camera_scale!=1:settings["camera_scale"]=float(camera_scale)
     if surface_style!="default":settings["surface_style"]=surface_style
     if edge_bevel:settings["edge_bevel"]=float(edge_bevel)
     if max_rendered_pixel_samples is not None or max_rendered_frames is not None:
@@ -387,3 +389,61 @@ def inspect_scene_jobs_cache(cache_root,version,jobs,motion,*,max_jobs=32,max_to
     if include_keys:result.update(job_keys=keys,unique_missing_keys=sorted(missing_keys))
     if reuse_verified_keys:result["verified_unique_hits"]=len(verified)
     return result
+
+
+def mux_verified_scene_audio(video_path,audio_path,output_path,*,frames,fps,max_input_bytes=512*1024*1024,max_output_bytes=512*1024*1024,timeout=120,av_tolerance_ms=25.0):
+    """Copy silent H.264 video and encode supplied exact-length PCM WAV to AAC.
+
+    Bounded local trusted inputs only; verifies CFR and container boundaries.
+    No video re-encoding, no overwriting, no claim of content-level lip sync.
+    """
+    import wave,subprocess,time
+    from fractions import Fraction
+    from .frame_timing import timing_report
+    from .av_alignment import av_alignment_report
+    from .blender_smoke import _publish_verified_mp4
+    if type(frames) is not int or not 2<=frames<=768 or type(fps) is not int or not 24<=fps<=60:raise ValueError("Invalid mux timeline")
+    for bound in (max_input_bytes,max_output_bytes):
+        if type(bound) is not int or not 1<=bound<=512*1024*1024:raise ValueError("Invalid mux byte budget")
+    if type(timeout) is not int or not 1<=timeout<=120:raise ValueError("Invalid mux timeout")
+    if type(av_tolerance_ms) not in (int,float) or not math.isfinite(av_tolerance_ms) or av_tolerance_ms<0:raise ValueError("Invalid AV tolerance")
+    video,audio,output=map(Path,(video_path,audio_path,output_path))
+    if video.suffix.lower()!=".mp4" or audio.suffix.lower()!=".wav" or output.suffix.lower()!=".mp4":raise ValueError("Expected MP4 and WAV")
+    if output.exists() or output.is_symlink():raise FileExistsError(output)
+    if any(p.is_symlink() or not p.is_file() for p in (video,audio)):raise ValueError("Invalid input path")
+    total=video.stat().st_size+audio.stat().st_size
+    if total>max_input_bytes:raise ValueError("Mux input byte budget exceeded")
+    with wave.open(str(audio),"rb") as w:
+        rate,n=w.getframerate(),w.getnframes()
+        if w.getcomptype()!="NONE" or w.getsampwidth()!=2 or w.getnchannels() not in (1,2) or not 8000<=rate<=48000:raise ValueError("Expected 16-bit mono/stereo PCM WAV")
+        if n!=(frames*rate+fps//2)//fps:raise ValueError("WAV sample count mismatch")
+        # Check actual data length with a small bounded read, not just header.
+        w.setpos(n-1)
+        if len(w.readframes(1))!=w.getnchannels()*2:raise ValueError("Truncated WAV")
+    deadline=time.monotonic()+timeout
+    def remaining():
+        t=deadline-time.monotonic()
+        if t<=0:raise TimeoutError("Mux time budget exceeded")
+        return t
+    def probe(path,with_audio):
+        meta=json.loads(subprocess.check_output(["ffprobe","-v","error","-count_frames","-show_entries","stream=codec_type,codec_name,width,height,pix_fmt,avg_frame_rate,nb_read_frames,start_time,duration","-of","json",str(path)],timeout=remaining()))
+        streams=meta.get("streams",[])
+        if len(streams)!=(2 if with_audio else 1) or streams[0].get("codec_type")!="video":raise ValueError("Invalid mux streams")
+        v=streams[0]
+        if v.get("codec_name")!="h264" or v.get("pix_fmt")!="yuv420p" or Fraction(v["avg_frame_rate"])!=fps or int(v["nb_read_frames"])!=frames:raise ValueError("Invalid mux video format")
+        if with_audio and (streams[1].get("codec_type")!="audio" or streams[1].get("codec_name")!="aac"):raise ValueError("Invalid mux audio")
+        stamps=subprocess.check_output(["ffprobe","-v","error","-select_streams","v:0","-show_frames","-show_entries","frame=best_effort_timestamp_time","-of","csv=p=0",str(path)],timeout=remaining(),text=True)
+        timing=timing_report((float(line.split(",",1)[0]) for line in stamps.splitlines() if line.strip()),expected_fps=fps,expected_frames=frames,max_frames=frames)
+        if not timing["passed"]:raise ValueError("Invalid mux cadence")
+        return (v["width"],v["height"]),timing,streams
+    fmt,_,_=probe(video,False)
+    with tempfile.TemporaryDirectory(dir=output.parent) as d:
+        staged=Path(d)/"muxed.mp4"
+        subprocess.run(["ffmpeg","-nostdin","-v","error","-i",str(video.resolve()),"-i",str(audio.resolve()),"-map","0:v:0","-map","1:a:0","-c:v","copy","-c:a","aac","-b:a","128k","-movflags","+faststart",str(staged)],check=True,capture_output=True,timeout=remaining())
+        _check_output_budget(staged,max_output_bytes)
+        result_fmt,timing,streams=probe(staged,True)
+        if result_fmt!=fmt:raise ValueError("Mux resolution changed")
+        av=av_alignment_report(streams,tolerance_ms=av_tolerance_ms,require_audio=True)
+        if not av["passed"]:raise ValueError("Mux AV boundary mismatch")
+        publication=_publish_verified_mp4(staged,output)
+        return {"status":"pass","path":str(output),"frames":frames,"fps":fps,"resolution":list(fmt),"audio_samples":n,"sample_rate":rate,"mode":"video_stream_copy","av_alignment":av,"timing":timing,"input_bytes":total,"output_bytes":output.stat().st_size,"publication":publication}
