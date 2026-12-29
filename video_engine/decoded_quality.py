@@ -342,10 +342,14 @@ class RegionDifferenceAccumulator:
         if difference is not None:
             if difference.shape!=(h,w,3):raise ValueError("Invalid difference shape")
             if self.slices is None:
-                self.slices={name:(slice(floor(t*h),ceil(b*h)),slice(floor(l*w),ceil(r*w))) for name,(l,t,r,b) in self.regions.items()}
-            for name,region in self.slices.items():
-                v=float(difference[region].mean()/255)
-                row=self.stats[name];row[0]+=v;row[1]=max(row[1],v);row[2]+=v>self.threshold
+                self.slices={}
+                for name,(l,t,r,b) in self.regions.items():
+                    bounds=(floor(t*h),ceil(b*h),floor(l*w),ceil(r*w))
+                    self.slices.setdefault(bounds,[]).append(name)
+            for (t,b,l,r),names in self.slices.items():
+                v=float(difference[t:b,l:r].mean()/255)
+                for name in names:
+                    row=self.stats[name];row[0]+=v;row[1]=max(row[1],v);row[2]+=v>self.threshold
         self.count+=1
     def report(self):
         count=self.count
@@ -353,21 +357,28 @@ class RegionDifferenceAccumulator:
         return {name:{"frames":count,"mean_change":total/(count-1),"peak_change":peak,
             "active_pairs":active,"active_fraction":active/(count-1)} for name,(total,peak,active) in self.stats.items()}
 
-def multi_region_motion_report(frames,regions,*,active_threshold=.003):
+def multi_region_motion_report(frames,regions,*,active_threshold=.003,min_active_fraction=None):
     """Evaluate named regions via one RGB difference pass."""
+    from math import isfinite
     acc=RegionDifferenceAccumulator(regions,active_threshold=active_threshold)
-    previous=None
+    if min_active_fraction is not None and (not isinstance(min_active_fraction,dict) or not set(min_active_fraction)<=set(regions) or any(type(v) not in (int,float) or not isfinite(v) or not 0<=v<=1 for v in min_active_fraction.values())):raise ValueError("Invalid region active fraction limits")
+    previous=None;difference=None
     for image in frames:
         current=np.asarray(image if image.mode=="RGB" else image.convert("RGB"),dtype=np.uint8)
         if previous is not None and previous.shape!=current.shape:raise ValueError("Inconsistent frame dimensions")
-        acc.add(rgb_difference(current,previous) if previous is not None else None,image.size)
+        if previous is not None:difference=rgb_difference(current,previous,out=difference)
+        acc.add(difference,image.size)
         previous=current
-    return acc.report()
+    result=acc.report()
+    if min_active_fraction is not None:
+        for name,limit in min_active_fraction.items():
+            result[name]["active_fraction_passed"]=result[name]["active_fraction"]>=limit
+    return result
 
-def inspect_multi_region_motion(path,regions,*,active_threshold=.003,max_pixels=3840*2160):
+def inspect_multi_region_motion(path,regions,*,active_threshold=.003,max_pixels=3840*2160,min_active_fraction=None):
     path,w,h,_=_metadata(path,max_pixels)
     with closing(_decode_rgb(path,w,h)) as decoded:
-        return multi_region_motion_report(decoded,regions,active_threshold=active_threshold)
+        return multi_region_motion_report(decoded,regions,active_threshold=active_threshold,min_active_fraction=min_active_fraction)
 
 class HoldDifferenceAccumulator:
     """Validate authored half-open freeze ranges using already computed RGB differences."""
