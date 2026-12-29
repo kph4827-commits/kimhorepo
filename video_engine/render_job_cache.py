@@ -89,23 +89,24 @@ def _orbit_job_settings(job,orbit_degrees,orbit_easing="linear",max_orbit_step_d
 def _prepare_scene_job(job,motion,*,resolution=(96,96),samples=2,lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False,denoise_edge_threshold=None,crf=None,encode_preset=None,noise_threshold=None,max_bounces=None,render_threads=2,encode_threads=2,png_cache_frames=2,orbit_degrees=45,orbit_easing="linear",max_orbit_step_degrees=None,max_raw_rgb_bytes=None,max_png_cache_bytes=None,max_pixel_samples=None):
     resource_settings={"render_threads":render_threads,"encode_threads":encode_threads,"png_cache_frames":png_cache_frames}
     if any(type(v) is not int or not 1<=v<=8 for v in resource_settings.values()):raise ValueError("Invalid render resource setting")
-    if isinstance(motion,dict) and motion.get("format")=="packed_pose_v1":
+    start,end,frames,fps=_validate_scene_job(job,motion)
+    guarded=any(v is not None for v in (max_raw_rgb_bytes,max_png_cache_bytes,max_pixel_samples))
+    if guarded:
+        from .blender_smoke import plan_preview_resources
+        resources=plan_preview_resources(frames=frames,resolution=resolution,png_cache_frames=png_cache_frames,max_raw_rgb_bytes=max_raw_rgb_bytes,max_png_cache_bytes=max_png_cache_bytes,samples=samples,max_pixel_samples=max_pixel_samples)
+        resource_settings["png_cache_frames"]=resources["png_cache_frames"]
+    if motion.get("format")=="packed_pose_v1":
         from .arm_ik3d import unpack_render_motion_windows
-        first,last,_,_=_validate_scene_job(job,motion)
-        motion=unpack_render_motion_windows(motion,[(first,last)])
+        motion=unpack_render_motion_windows(motion,[(start,end)])
     if type(reuse_repeated_frames) is not bool or (reuse_repeated_frames and not reuse_static_frames):raise ValueError("Repeated reuse requires static reuse")
     from math import isfinite
     if type(min_motion_change) not in (int,float) or not isfinite(min_motion_change) or not 0<=min_motion_change<1:raise ValueError("Invalid motion change threshold")
-    start,end,frames,fps=_validate_scene_job(job,motion)
     sliced={"schema_version":1,"fps":fps,"poses":motion["poses"][start:end]}
     if motion.get("secondary_poses") is not None:sliced["secondary_poses"]=motion["secondary_poses"][start:end]
     settings={"frames":frames,"fps":fps,"motion":sliced,"resolution":list(resolution),"samples":samples,
               "camera":job.get("camera","wide"),"lighting":lighting,"persistent_data":persistent_data,"png_compression":png_compression,"reuse_static_frames":reuse_static_frames}
     settings.update(_orbit_job_settings(job,orbit_degrees,orbit_easing,max_orbit_step_degrees))
-    if any(v is not None for v in (max_raw_rgb_bytes,max_png_cache_bytes,max_pixel_samples)):
-        from .blender_smoke import plan_preview_resources
-        resources=plan_preview_resources(frames=frames,resolution=resolution,png_cache_frames=png_cache_frames,max_raw_rgb_bytes=max_raw_rgb_bytes,max_png_cache_bytes=max_png_cache_bytes,samples=samples,max_pixel_samples=max_pixel_samples)
-        resource_settings["png_cache_frames"]=resources["png_cache_frames"]
+    if guarded:
         if max_raw_rgb_bytes is not None:settings["max_raw_rgb_bytes"]=max_raw_rgb_bytes
         if max_pixel_samples is not None:settings["max_pixel_samples"]=max_pixel_samples
     if type(denoise) is not bool:raise ValueError("Invalid denoise setting")

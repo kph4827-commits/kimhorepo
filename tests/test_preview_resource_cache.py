@@ -13,3 +13,11 @@ class PreviewResourceCache(unittest.TestCase):
             self.assertTrue(materialize_scene_job(d,"v",j,m,renderer=render,**{**settings,"max_pixel_samples":9000})["cache_hit"])
             with self.assertRaisesRegex(ValueError,"Pixel sample budget exceeded"):materialize_scene_job(d,"v",j,m,renderer=render,**{**settings,"max_pixel_samples":8191})
             self.assertEqual(len(calls),1);self.assertEqual(calls[0].get("png_cache_frames",2),2)
+
+    def test_packed_overbudget_rejects_without_unpacking(self):
+        from unittest.mock import patch
+        job=dict(start_frame=0,end_frame_exclusive=2,frames=2,fps=24)
+        motion=dict(schema_version=1,format="packed_pose_v1",fps=24,pose_rows=[[0]*9+[False]]*1000)
+        with tempfile.TemporaryDirectory() as d,patch("video_engine.arm_ik3d.unpack_render_motion_windows",side_effect=AssertionError("unpacked before budget")):
+            with self.assertRaisesRegex(ValueError,"Pixel sample budget exceeded"):
+                materialize_scene_job(d,"v",job,motion,resolution=(64,64),samples=1,max_pixel_samples=8191)
