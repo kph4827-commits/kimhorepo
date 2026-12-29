@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 from math import isfinite
 
-_CAMERAS=("wide","medium","close","tracking","low_angle","duel_tracking","high_angle","side_profile")
+_CAMERAS=("wide","medium","close","tracking","low_angle","duel_tracking","high_angle","side_profile","orbit")
 
 @dataclass(frozen=True)
 class Shot:
@@ -92,9 +92,10 @@ class FrameTimeline:
         if type(max_frames) is not int or not 1<=max_frames<=100000:raise ValueError("Invalid frame limit")
         self.ranges=tuple(timeline.frame_ranges(fps));self.fps=fps
         self.ends=tuple(end for _,_,end in self.ranges)
-        by_name={};by_camera={}
+        by_name={};by_camera={};by_transition={}
         for i,(shot,_,_) in enumerate(self.ranges):
-            by_name.setdefault(shot.name,[]).append(i);by_camera.setdefault(shot.camera,[]).append(i)
+            by_name.setdefault(shot.name,[]).append(i);by_camera.setdefault(shot.camera,[]).append(i);by_transition.setdefault(shot.transition,[]).append(i)
+        self._transition_indices={name:tuple(indices) for name,indices in by_transition.items()}
         self._camera_indices={name:tuple(indices) for name,indices in by_camera.items()}
         self._shot_indices={name:tuple(indices) for name,indices in by_name.items()}
         self._shot_names=frozenset(by_name)
@@ -108,7 +109,7 @@ class FrameTimeline:
         shot,first,_=self.ranges[index]
         return shot,frame-first
 
-    def iter_shot_spans(self,start,end,*,shot_names=None,camera_names=None):
+    def iter_shot_spans(self,start,end,*,shot_names=None,camera_names=None,transition_names=None):
         """Yield (shot, clipped start, clipped end, local start) without per-frame expansion."""
         from bisect import bisect_right
         if type(start) is not int or type(end) is not int or not 0<=start<=end<=self.frame_count:raise ValueError("Invalid frame span")
@@ -119,6 +120,9 @@ class FrameTimeline:
         if camera_names is not None:
             if not isinstance(camera_names,(list,tuple,set,frozenset)) or not 1<=len(camera_names)<=len(_CAMERAS) or any(name not in _CAMERAS for name in camera_names):raise ValueError("Invalid camera selection")
             camera_names=frozenset(camera_names)
+        if transition_names is not None:
+            if not isinstance(transition_names,(list,tuple,set,frozenset)) or not 1<=len(transition_names)<=3 or any(name not in ("cut","fade","wipe") for name in transition_names):raise ValueError("Invalid transition selection")
+            transition_names=frozenset(transition_names)
         if start==end:return
         index=bisect_right(self.ends,start)
         stop=bisect_right(self.ends,end-1)+1
@@ -128,33 +132,32 @@ class FrameTimeline:
                 candidates=mapping.get(name,())
                 result.update(candidates[bisect_right(candidates,index-1):bisect_right(candidates,stop-1)])
             return result
-        if shot_names is None and camera_names is None:indices=range(index,stop)
-        else:
-            indices=selected(shot_names,self._shot_indices) if shot_names is not None else None
-            if camera_names is not None:
-                camera_indices=selected(camera_names,self._camera_indices)
-                indices=camera_indices if indices is None else indices&camera_indices
-            indices=sorted(indices)
+        indices=None
+        for names,mapping in ((shot_names,self._shot_indices),(camera_names,self._camera_indices),(transition_names,self._transition_indices)):
+            if names is not None:
+                subset=selected(names,mapping)
+                indices=subset if indices is None else indices&subset
+        indices=range(index,stop) if indices is None else sorted(indices)
         for i in indices:
             shot,first,last=self.ranges[i]
             if first>=end:break
             clipped=max(start,first)
             yield shot,clipped,min(end,last),clipped-first
 
-    def iter_span(self,start,end,*,step=1,shot_names=None,camera_names=None):
+    def iter_span(self,start,end,*,step=1,shot_names=None,camera_names=None,transition_names=None):
         """Yield frames on a stride anchored at start, without visiting skipped frames."""
         if type(step) is not int or step<1:raise ValueError("Invalid frame step")
-        for shot,first,last,local in self.iter_shot_spans(start,end,shot_names=shot_names,camera_names=camera_names):
+        for shot,first,last,local in self.iter_shot_spans(start,end,shot_names=shot_names,camera_names=camera_names,transition_names=transition_names):
             sample=first+(start-first)%step
             for frame in range(sample,last,step):
                 yield shot,frame,local+frame-first
 
-    def _batch_plan(self,start,end,*,max_frames=24,min_frames=1,max_batches=None,shot_names=None,max_total_frames=None,camera_names=None):
+    def _batch_plan(self,start,end,*,max_frames=24,min_frames=1,max_batches=None,shot_names=None,max_total_frames=None,camera_names=None,transition_names=None):
         """Return validated shot spans with batch counts, without expanding jobs."""
         if type(max_frames) is not int or type(min_frames) is not int or not 1<=min_frames<=max_frames<=100000:raise ValueError("Invalid batch size")
         if max_batches is not None and (type(max_batches) is not int or max_batches<1):raise ValueError("Invalid batch count limit")
         if max_total_frames is not None and (type(max_total_frames) is not int or max_total_frames<1):raise ValueError("Invalid total frame budget")
-        spans=self.iter_shot_spans(start,end,shot_names=shot_names,camera_names=camera_names)
+        spans=self.iter_shot_spans(start,end,shot_names=shot_names,camera_names=camera_names,transition_names=transition_names)
         def plan():
             total=total_frames=0
             for shot,first,last,local in spans:
@@ -166,9 +169,9 @@ class FrameTimeline:
                 yield shot,first,last,local,chunks
         return tuple(plan()) if min_frames>1 or max_batches is not None or max_total_frames is not None else plan()
 
-    def iter_batches(self,start,end,*,max_frames=24,min_frames=1,max_batches=None,shot_names=None,max_total_frames=None,camera_names=None):
+    def iter_batches(self,start,end,*,max_frames=24,min_frames=1,max_batches=None,shot_names=None,max_total_frames=None,camera_names=None,transition_names=None):
         """Yield bounded shot-local ranges; optional minimum avoids undersized tails."""
-        for shot,first,last,local,chunks in self._batch_plan(start,end,max_frames=max_frames,min_frames=min_frames,max_batches=max_batches,shot_names=shot_names,max_total_frames=max_total_frames,camera_names=camera_names):
+        for shot,first,last,local,chunks in self._batch_plan(start,end,max_frames=max_frames,min_frames=min_frames,max_batches=max_batches,shot_names=shot_names,max_total_frames=max_total_frames,camera_names=camera_names,transition_names=transition_names):
             batch=first
             for remaining in range(chunks-1,-1,-1):
                 stop=batch+min(max_frames,last-batch-remaining*min_frames)
@@ -178,19 +181,19 @@ class FrameTimeline:
     def _validate_render_bounds(self,max_frames,min_frames,max_jobs,camera_override):
         if not 24<=self.fps<=60 or type(max_frames) is not int or type(min_frames) is not int or not 2<=min_frames<=max_frames<=24 or type(max_jobs) is not int or not 1<=max_jobs<=32:raise ValueError("Invalid render job bounds")
         if camera_override is not None and camera_override not in _CAMERAS:raise ValueError("Invalid camera override")
-    def iter_render_jobs(self,start,end,*,max_frames=24,min_frames=2,max_jobs=32,shot_names=None,camera_override=None,max_total_frames=None,camera_names=None):
+    def iter_render_jobs(self,start,end,*,max_frames=24,min_frames=2,max_jobs=32,shot_names=None,camera_override=None,max_total_frames=None,camera_names=None,transition_names=None):
         """Yield bounded render-cache compatible jobs directly from shot spans."""
         self._validate_render_bounds(max_frames,min_frames,max_jobs,camera_override)
-        for shot,first,last,local in self.iter_batches(start,end,max_frames=max_frames,min_frames=min_frames,max_batches=max_jobs,shot_names=shot_names,max_total_frames=max_total_frames,camera_names=camera_names):
+        for shot,first,last,local in self.iter_batches(start,end,max_frames=max_frames,min_frames=min_frames,max_batches=max_jobs,shot_names=shot_names,max_total_frames=max_total_frames,camera_names=camera_names,transition_names=transition_names):
             yield {"shot_name":shot.name,"camera":shot.camera if camera_override is None else camera_override,"fps":self.fps,"start_frame":first,
                    "end_frame_exclusive":last,"frames":last-first,"scene_start_frame":local}
 
-    def summarize_render_jobs(self,start,end,*,include_shots=False,include_transitions=False,max_frames=24,min_frames=2,max_jobs=32,shot_names=None,camera_override=None,max_total_frames=None,camera_names=None):
+    def summarize_render_jobs(self,start,end,*,include_shots=False,include_transitions=False,max_frames=24,min_frames=2,max_jobs=32,shot_names=None,camera_override=None,max_total_frames=None,camera_names=None,transition_names=None):
         """Count work directly from shot spans; no per-job dictionaries or loops."""
         if type(include_shots) is not bool or type(include_transitions) is not bool:raise ValueError("Invalid shot summary setting")
         self._validate_render_bounds(max_frames,min_frames,max_jobs,camera_override)
         count=frames=0;cameras={};shots={};transitions={}
-        for shot,first,last,_,chunks in self._batch_plan(start,end,max_frames=max_frames,min_frames=min_frames,max_batches=max_jobs,shot_names=shot_names,max_total_frames=max_total_frames,camera_names=camera_names):
+        for shot,first,last,_,chunks in self._batch_plan(start,end,max_frames=max_frames,min_frames=min_frames,max_batches=max_jobs,shot_names=shot_names,max_total_frames=max_total_frames,camera_names=camera_names,transition_names=transition_names):
             n=last-first;count+=chunks;frames+=n
             camera=shot.camera if camera_override is None else camera_override
             cameras[camera]=cameras.get(camera,0)+n
