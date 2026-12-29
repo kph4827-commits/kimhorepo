@@ -184,6 +184,28 @@ def plan_render_geometry(*,frames=4,fps=24,motion=None,reuse_static_frames=False
     return {"frames":frames,"planned_rendered_frames":sources.count(None),"validated_motion_geometries":len(validated),"reuse_sources":sources}
 
 
+def _publish_verified_mp4(output,output_path):
+    """Publish private verified output without replacement or a redundant same-device copy."""
+    import errno
+    os.chmod(output,0o600)
+    with output.open("rb") as source:os.fsync(source.fileno())
+    try:
+        os.link(output,output_path)
+        return "hardlink"
+    except OSError as e:
+        if e.errno not in (errno.EXDEV,errno.EPERM,errno.EOPNOTSUPP):raise
+    with tempfile.NamedTemporaryFile(dir=output_path.parent,delete=False) as f:
+        staged=Path(f.name)
+        try:
+            with output.open("rb") as source:shutil.copyfileobj(source,f)
+            f.flush();os.fsync(f.fileno())
+        except BaseException:
+            f.close();staged.unlink(missing_ok=True);raise
+    try:os.link(staged,output_path)
+    finally:staged.unlink(missing_ok=True)
+    return "staged_copy"
+
+
 def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion=None,output_path=None,resolution=(96,96),samples=2,camera="wide",lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False,denoise_edge_threshold=None,crf=None,encode_preset=None,noise_threshold=None,max_bounces=None,max_output_bytes=None,max_motion_input_bytes=None,max_unique_geometries=None,max_unique_png_bytes=None):
     """Bounded CPU animation test of an original asset, not full-quality output."""
     if type(frames) is not int or not 2<=frames<=24 or type(fps) is not int or not 24<=fps<=60:
@@ -358,14 +380,5 @@ if lighting=="dramatic":
             if crf is not None:report["encoded"]["crf"]=crf
             if encode_preset is not None:report["encoded"]["preset"]=encode_preset
             if output_path is not None:
-                # Publish a fully verified file without replacing an existing artifact.
-                with tempfile.NamedTemporaryFile(dir=output_path.parent,delete=False) as f:
-                    staged=Path(f.name)
-                    try:
-                        with output.open("rb") as source:shutil.copyfileobj(source,f)
-                        f.flush();os.fsync(f.fileno())
-                    except BaseException:
-                        f.close();staged.unlink(missing_ok=True);raise
-                try:os.link(staged,output_path)
-                finally:staged.unlink(missing_ok=True)
+                report["encoded"]["publication"]=_publish_verified_mp4(output,output_path)
         return report
