@@ -87,7 +87,10 @@ class FrameTimeline:
         if type(max_frames) is not int or not 1<=max_frames<=100000:raise ValueError("Invalid frame limit")
         self.ranges=tuple(timeline.frame_ranges(fps));self.fps=fps
         self.ends=tuple(end for _,_,end in self.ranges)
-        self._shot_names=frozenset(shot.name for shot,_,_ in self.ranges)
+        by_name={}
+        for i,(shot,_,_) in enumerate(self.ranges):by_name.setdefault(shot.name,[]).append(i)
+        self._shot_indices={name:tuple(indices) for name,indices in by_name.items()}
+        self._shot_names=frozenset(by_name)
         self.frame_count=self.ends[-1]
         if self.frame_count>max_frames:raise ValueError("Timeline frame limit exceeded")
     def at(self,frame):
@@ -108,17 +111,24 @@ class FrameTimeline:
             if not shot_names.issubset(self._shot_names):raise ValueError("Unknown shot selection")
         if start==end:return
         index=bisect_right(self.ends,start)
-        while index<len(self.ranges):
-            shot,first,last=self.ranges[index]
+        if shot_names is None:indices=range(index,len(self.ranges))
+        else:
+            stop=bisect_right(self.ends,end-1)+1
+            indices=[]
+            for name in shot_names:
+                candidates=self._shot_indices[name]
+                indices.extend(candidates[bisect_right(candidates,index-1):bisect_right(candidates,stop-1)])
+            indices.sort()
+        for i in indices:
+            shot,first,last=self.ranges[i]
             if first>=end:break
             clipped=max(start,first)
-            if shot_names is None or shot.name in shot_names:yield shot,clipped,min(end,last),clipped-first
-            index+=1
+            yield shot,clipped,min(end,last),clipped-first
 
-    def iter_span(self,start,end,*,step=1):
+    def iter_span(self,start,end,*,step=1,shot_names=None):
         """Yield frames on a stride anchored at start, without visiting skipped frames."""
         if type(step) is not int or step<1:raise ValueError("Invalid frame step")
-        for shot,first,last,local in self.iter_shot_spans(start,end):
+        for shot,first,last,local in self.iter_shot_spans(start,end,shot_names=shot_names):
             sample=first+(start-first)%step
             for frame in range(sample,last,step):
                 yield shot,frame,local+frame-first
