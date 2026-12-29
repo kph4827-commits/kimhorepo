@@ -63,8 +63,9 @@ def render_blender_cpu_smoke(*,timeout=60):
         version=subprocess.check_output([exe,"--version"],timeout=10,text=True).splitlines()[0]
         return {"status":"pass","device":"CPU","resolution":size,"contrast":contrast,"bytes":output.stat().st_size,"blender":version}
 
-def _inspect_motion_pngs(root,frames,resolution,*,stats=None,max_unique_png_bytes=None):
-    """Reuse the two most recently decoded PNGs by inode and stat identity."""
+def _inspect_motion_pngs(root,frames,resolution,*,stats=None,max_unique_png_bytes=None,png_cache_frames=2):
+    """Reuse a bounded number of decoded PNGs by inode and stat identity."""
+    if type(png_cache_frames) is not int or not 1<=png_cache_frames<=8:raise ValueError("Invalid PNG cache size")
     from PIL import Image,ImageChops,ImageStat
     from collections import OrderedDict
     if max_unique_png_bytes is not None and (type(max_unique_png_bytes) is not int or max_unique_png_bytes<1):raise ValueError("Invalid PNG byte budget")
@@ -82,7 +83,7 @@ def _inspect_motion_pngs(root,frames,resolution,*,stats=None,max_unique_png_byte
         if key in recent:
             rgb=recent[key];recent.move_to_end(key)
         else:
-            if len(recent)==2:recent.popitem(last=False)
+            if len(recent)==png_cache_frames:recent.popitem(last=False)
             with Image.open(path) as image:
                 if image.mode=="RGB":image.load();rgb=image
                 else:rgb=image.convert("RGB")
@@ -204,7 +205,7 @@ def _publish_verified_mp4(output,output_path):
     return "staged_copy"
 
 
-def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion=None,output_path=None,resolution=(96,96),samples=2,camera="wide",lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False,denoise_edge_threshold=None,crf=None,encode_preset=None,noise_threshold=None,max_bounces=None,max_output_bytes=None,max_motion_input_bytes=None,max_unique_geometries=None,max_unique_png_bytes=None,render_threads=2,encode_threads=2):
+def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion=None,output_path=None,resolution=(96,96),samples=2,camera="wide",lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False,denoise_edge_threshold=None,crf=None,encode_preset=None,noise_threshold=None,max_bounces=None,max_output_bytes=None,max_motion_input_bytes=None,max_unique_geometries=None,max_unique_png_bytes=None,render_threads=2,encode_threads=2,png_cache_frames=2):
     """Bounded CPU animation test of an original asset, not full-quality output."""
     if type(frames) is not int or not 2<=frames<=24 or type(fps) is not int or not 24<=fps<=60:
         raise ValueError("Invalid frame count or FPS")
@@ -213,6 +214,7 @@ def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion
         raise ValueError("Resolution must be even dimensions in 64..512")
     if type(samples) is not int or not 1<=samples<=32:raise ValueError("Invalid render sample count")
     if any(type(t) is not int or not 1<=t<=8 for t in (render_threads,encode_threads)):raise ValueError("Invalid thread count")
+    if type(png_cache_frames) is not int or not 1<=png_cache_frames<=8:raise ValueError("Invalid PNG cache size")
     if max_motion_input_bytes is not None and (type(max_motion_input_bytes) is not int or max_motion_input_bytes<1):raise ValueError("Invalid motion input byte budget")
     if max_unique_png_bytes is not None and (type(max_unique_png_bytes) is not int or max_unique_png_bytes<1):raise ValueError("Invalid PNG byte budget")
     if max_output_bytes is not None and (not encode or type(max_output_bytes) is not int or max_output_bytes<1):raise ValueError("Invalid output byte budget")
@@ -227,7 +229,7 @@ def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion
     if crf is not None and (not encode or type(crf) is not int or not 0<=crf<=51):raise ValueError("Invalid encoding CRF")
     if type(denoise) is not bool:raise ValueError("Invalid denoise setting")
     if denoise_edge_threshold is not None and (not denoise or type(denoise_edge_threshold) is not int or not 0<=denoise_edge_threshold<=255):raise ValueError("Invalid denoise edge threshold")
-    if camera not in ("wide","medium","close","tracking","low_angle","duel_tracking","high_angle") or lighting not in ("neutral","dramatic","studio"):
+    if camera not in ("wide","medium","close","tracking","low_angle","duel_tracking","high_angle") or lighting not in ("neutral","dramatic","studio","moonlight"):
         raise ValueError("Invalid camera or lighting preset")
     if camera in ("tracking","duel_tracking") and motion is None:raise ValueError("Tracking requires joint motion")
     if camera=="duel_tracking" and (not isinstance(motion,dict) or motion.get("secondary_poses") is None):raise ValueError("Duel tracking requires secondary motion")
@@ -325,6 +327,13 @@ if lighting=="studio":
         bpy.ops.object.light_add(type="AREA",location=loc)
         light=bpy.context.object;light.data.energy=power;light.data.color=color;light.data.size=size
         light.rotation_euler=(Vector((0,0,1.3))-light.location).to_track_quat("-Z","Y").to_euler()
+if lighting=="moonlight":
+    scene.world.color=(.045,.065,.12)
+    key=bpy.context.object
+    key.data.energy=500;key.data.size=3;key.data.color=(.5,.68,1)
+    bpy.ops.object.light_add(type="AREA",location=(-2,2.5,3.5))
+    rim=bpy.context.object;rim.data.energy=650;rim.data.color=(.75,.85,1);rim.data.size=2.5
+    rim.rotation_euler=(Vector((0,0,1.3))-rim.location).to_track_quat("-Z","Y").to_euler()
 if lighting=="dramatic":
     key=bpy.context.object
     key.data.energy=750
@@ -353,13 +362,14 @@ if lighting=="dramatic":
         if type(renders) is not int or not 1<=renders<=frames:raise ValueError("Invalid render count")
         denoised_frames=_median_denoise_frames(root,frames,denoise_edge_threshold) if denoise else 0
         stats={}
-        changes,sizes,unique,decoded=_inspect_motion_pngs(root,frames,(width,height),stats=stats,max_unique_png_bytes=max_unique_png_bytes)
+        changes,sizes,unique,decoded=_inspect_motion_pngs(root,frames,(width,height),stats=stats,max_unique_png_bytes=max_unique_png_bytes,png_cache_frames=png_cache_frames)
         if not changes or ((max(changes) if motion is not None else min(changes))<=min_motion_change and not (reuse_static_frames and renders==1)):raise ValueError("Motion frames did not change")
         report={"status":"pass","device":"CPU","frames":frames,"fps":fps,"resolution":[width,height],"samples":samples,"camera":camera,"lighting":lighting,"persistent_data":persistent_data,"png_compression":png_compression,"reuse_repeated_frames":reuse_repeated_frames,"rendered_frames":renders,"reused_frames":frames-renders,"arms":2 if motion is not None and motion.get("secondary_poses") is not None else 1,
                 "minimum_frame_change":min(changes),"mean_frame_change":sum(changes)/len(changes),"total_bytes":sum(sizes),"unique_png_bytes":sum(unique.values()),"unique_png_files":len(unique),"validated_png_decodes":decoded,"motion_input_bytes":input_bytes,**stats}
         if motion is not None:report["validated_motion_geometries"]=plan["validated_motion_geometries"]
         report["planned_rendered_frames"]=plan["planned_rendered_frames"]
         report["render_threads"]=render_threads
+        report["png_cache_frames"]=png_cache_frames
         if renders!=plan["planned_rendered_frames"]:raise ValueError("Render count differs from plan")
         if noise_threshold is not None:report["noise_threshold"]=noise_threshold
         if max_bounces is not None:report["max_bounces"]=max_bounces
