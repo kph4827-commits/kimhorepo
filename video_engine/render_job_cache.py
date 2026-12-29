@@ -167,9 +167,10 @@ def inspect_scene_cache(cache_root,version,job,motion,*,max_output_bytes=None,**
     return {"cache_hit":True,"cache_key":result["manifest"]["cache_key"],"bytes":result["manifest"]["artifact"]["bytes"]}
 
 
-def inspect_scene_jobs_cache(cache_root,version,jobs,motion,*,max_jobs=32,max_total_frames=None,max_output_bytes=None,max_cached_bytes=None,**settings):
+def inspect_scene_jobs_cache(cache_root,version,jobs,motion,*,max_jobs=32,max_total_frames=None,max_output_bytes=None,max_cached_bytes=None,max_missing_jobs=None,**settings):
     """Bounded read-only cache coverage summary; count bytes per requested job."""
     _validate_output_budget(max_output_bytes);_validate_output_budget(max_cached_bytes)
+    if max_missing_jobs is not None and (type(max_missing_jobs) is not int or max_missing_jobs<0):raise ValueError("Invalid missing job budget")
     jobs,motion=_prepare_batch(jobs,motion,max_jobs,max_total_frames)
     hits=total_bytes=0;missing=[]
     for index,job in enumerate(jobs):
@@ -177,5 +178,7 @@ def inspect_scene_jobs_cache(cache_root,version,jobs,motion,*,max_jobs=32,max_to
         if r["cache_hit"]:
             hits+=1;total_bytes+=r["bytes"]
             if max_cached_bytes is not None and total_bytes>max_cached_bytes:raise ValueError("Total cached byte budget exceeded")
-        else:missing.append(index)
+        else:
+            missing.append(index)
+            if max_missing_jobs is not None and len(missing)>max_missing_jobs:raise ValueError("Missing job budget exceeded")
     return {"jobs":len(jobs),"hits":hits,"misses":len(missing),"missing_job_indices":missing,"cached_bytes":total_bytes}
