@@ -1,0 +1,218 @@
+"""Versioned character generation adapter with verified, reusable local assets.
+
+The caller supplies a licensed generator for the requested model. The bundled
+CPU preview is a procedural reference-sheet fallback, not a trained AI model.
+No network access or model download is performed by this module.
+"""
+import json
+import os
+import re
+import struct
+import tempfile
+from copy import deepcopy
+from pathlib import Path
+
+from .stage_artifact import fingerprint_stage_artifact, stage_cache_key, verify_stage_artifact
+
+_VIEWS = ("front", "side", "back")
+_CPU_MODEL = "kimho-procedural-preview"
+_MAX_ASSET_BYTES = 64 * 1024 * 1024
+_ID = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
+_COLOR = re.compile(r"#[0-9a-fA-F]{6}\Z")
+
+
+def _request(character_id, prompt, seed, *, model_id, model_version, dimension,
+             views, outfit_color, reference_fingerprint):
+    if not isinstance(character_id, str) or not _ID.fullmatch(character_id):
+        raise ValueError("Invalid character ID")
+    if not isinstance(prompt, str) or not 1 <= len(prompt.strip()) <= 2048:
+        raise ValueError("Invalid character prompt")
+    if type(seed) is not int or not 0 <= seed < 2**32:
+        raise ValueError("Invalid character seed")
+    if any(not isinstance(x, str) or not 1 <= len(x.strip()) <= 128
+           for x in (model_id, model_version)):
+        raise ValueError("Invalid generator identity")
+    if dimension not in ("2d", "3d"):
+        raise ValueError("Invalid character dimension")
+    if not isinstance(views, (tuple, list)) or not 1 <= len(views) <= 3 or any(v not in _VIEWS for v in views) or len(set(views)) != len(views):
+        raise ValueError("Invalid character views")
+    if outfit_color is not None and (not isinstance(outfit_color, str) or not _COLOR.fullmatch(outfit_color)):
+        raise ValueError("Invalid outfit color")
+    return {"schema_version": 1, "type": "kimho_character_request",
+            "character_id": character_id, "prompt": prompt.strip(), "seed": seed,
+            "model_id": model_id, "model_version": model_version,
+            "dimension": dimension, "views": [v for v in _VIEWS if v in views],
+            "outfit_color": outfit_color.lower() if outfit_color else None,
+            "reference": reference_fingerprint}
+
+
+def _expected(request):
+    names = [v + ".png" for v in request["views"]]
+    if request["dimension"] == "3d":
+        names.append("character.glb")
+    return names
+
+
+def _check_image(path, formats):
+    from PIL import Image
+    with Image.open(path, formats=formats) as image:
+        w, h = image.size
+        if not 1 <= w <= 4096 or not 1 <= h <= 4096:
+            raise ValueError("Character image dimensions exceed budget")
+        image.verify()
+    with Image.open(path, formats=formats) as image:
+        image.load()
+
+
+def _check_format(path):
+    """Validate PNG decode and GLB container metadata, not artistic quality."""
+    if path.suffix == ".png":
+        _check_image(path, ["PNG"])
+    else:
+        with path.open("rb") as f:
+            header = f.read(12)
+            if len(header) != 12:
+                raise ValueError("Invalid GLB header")
+            magic, version, length = struct.unpack("<4sII", header)
+            if (magic, version, length) != (b"glTF", 2, path.stat().st_size) or length < 20:
+                raise ValueError("Invalid GLB container")
+            size, kind = struct.unpack("<I4s", f.read(8))
+            if kind != b"JSON" or not 0 < size <= min(length-20, 4*1024*1024) or size % 4:
+                raise ValueError("Invalid GLB JSON chunk")
+            data = json.loads(f.read(size))
+            if (not isinstance(data, dict) or not isinstance(data.get("asset"), dict) or
+                    data["asset"].get("version") != "2.0" or not isinstance(data.get("meshes"), list) or not data["meshes"]):
+                raise ValueError("GLB character mesh metadata missing")
+            while f.tell() < length:
+                chunk = f.read(8)
+                if len(chunk) != 8:
+                    raise ValueError("Truncated GLB chunk")
+                size, kind = struct.unpack("<I4s", chunk)
+                if size % 4 or size > length-f.tell():
+                    raise ValueError("Invalid GLB chunk length")
+                f.seek(size, os.SEEK_CUR)
+
+
+def procedural_character_preview(request, output_dir, reference_path):
+    """Create matching front/side/back original raster character previews on CPU."""
+    if request["dimension"] != "2d" or reference_path is not None:
+        raise ValueError("CPU preview supports text-seeded 2D only")
+    from PIL import Image, ImageDraw
+    import random
+    rng = random.Random(request["seed"] ^ int(stage_cache_key("appearance", "1", request["prompt"])[:8], 16))
+    suit = request["outfit_color"] or rng.choice(["#326e99", "#7b416d", "#397d6b", "#b36c37"])
+    hair = rng.choice(["#302b36", "#6c4839", "#875840"])
+    skin = rng.choice(["#e5b18e", "#ac7655", "#f4d2ad"])
+    width = rng.randint(17, 22)
+    root = Path(output_dir)
+    for view in request["views"]:
+        image = Image.new("RGB", (128, 160), "#edf2f5")
+        draw = ImageDraw.Draw(image)
+        draw.ellipse((31, 139, 97, 150), fill="#cbd5dd")
+        side = view == "side"
+        radius = width - (5 if side else 0)
+        draw.rounded_rectangle((64-radius, 64, 64+radius, 112), 8, fill=suit, outline="#263245", width=2)
+        for x in ([64] if side else [54, 74]):
+            draw.rounded_rectangle((x-6, 106, x+6, 141), 4, fill="#314051", outline="#263245")
+            draw.rounded_rectangle((x-8, 135, x+8, 144), 3, fill="#263245")
+        for x in ([64+radius] if side else [64-radius,64+radius]):
+            draw.rounded_rectangle((x-5, 68, x+5, 105), 4, fill=suit, outline="#263245")
+            draw.ellipse((x-5, 100, x+5, 110), fill=skin)
+        draw.ellipse((64-radius, 24, 64+radius, 66), fill=skin, outline="#263245", width=2)
+        draw.pieslice((64-radius, 21, 64+radius, 60), 180, 360, fill=hair)
+        if view == "back":
+            draw.rounded_rectangle((64-radius+2, 33, 64+radius-2, 61), 5, fill=hair)
+        else:
+            for x in ([70] if side else [57, 71]):
+                draw.ellipse((x-2, 46, x+2, 50), fill="#263245")
+            draw.line((66 if side else 60, 57, 73 if side else 68, 57), fill="#885b54", width=2)
+        image.save(root / (view + ".png"), format="PNG")
+
+
+def materialize_character_assets(cache_root, character_id, prompt, seed, *,
+                                 model_id=_CPU_MODEL, model_version="1",
+                                 dimension="2d", views=_VIEWS, outfit_color=None,
+                                 reference_path=None, generator=None,
+                                 cache_only=False, max_asset_bytes=_MAX_ASSET_BYTES):
+    """Return verified assets keyed by exact request and model version.
+
+    Generator signature: (request_dict, private_output_dir, local_reference).
+    It must write the requested PNG views and optional GLB file. The reference
+    fingerprint contributes to the key; source changes during generation abort
+    publication. The trusted cache root is shared by PC/mobile jobs.
+    """
+    if type(cache_only) is not bool or type(max_asset_bytes) is not int or not 1 <= max_asset_bytes <= _MAX_ASSET_BYTES:
+        raise ValueError("Invalid character cache budget")
+    reference = Path(reference_path) if reference_path is not None else None
+    fp = fingerprint_stage_artifact(reference, max_bytes=16*1024*1024) if reference is not None else None
+    request = _request(character_id, prompt, seed, model_id=model_id, model_version=model_version,
+                       dimension=dimension, views=views, outfit_color=outfit_color,
+                       reference_fingerprint=fp)
+    if model_id == _CPU_MODEL and (model_version != "1" or dimension != "2d" or reference is not None or generator is not None):
+        raise ValueError("CPU preview supports text-seeded 2D only")
+    names = _expected(request)
+    key = stage_cache_key("character_assets", "1", request)
+    root = Path(cache_root)
+    dest = root / key
+
+    def read(hit):
+        manifest_path = dest / "manifest.json"
+        if dest.is_symlink() or not dest.is_dir() or manifest_path.is_symlink() or not manifest_path.is_file() or manifest_path.stat().st_size > 16384:
+            raise ValueError("Invalid character cache manifest")
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if (not isinstance(manifest, dict) or manifest.get("schema_version") != 1 or
+                manifest.get("cache_key") != key or manifest.get("request") != request or
+                not isinstance(manifest.get("assets"), dict) or set(manifest["assets"]) != set(names)):
+            raise ValueError("Invalid character cache identity")
+        remaining = max_asset_bytes
+        for name in names:
+            data = manifest["assets"][name]
+            if not verify_stage_artifact(dest / name, data, max_bytes=remaining):
+                raise ValueError("Invalid cached character artifact")
+            remaining -= data["bytes"]
+        return {"cache_key": key, "character_id": character_id, "cache_hit": hit,
+                "manifest": manifest, "assets": {name: dest/name for name in names}}
+
+    if dest.exists() or dest.is_symlink():
+        return read(True)
+    if cache_only:
+        raise FileNotFoundError("Verified character cache entry not found")
+    if generator is None:
+        if model_id != _CPU_MODEL:
+            raise ValueError("Requested character generation backend unavailable")
+        generator = procedural_character_preview
+    if not callable(generator):
+        raise ValueError("Invalid character generation backend")
+    if reference is not None:
+        _check_image(reference, ["PNG", "JPEG", "WEBP"])
+        if fingerprint_stage_artifact(reference, max_bytes=16*1024*1024) != fp:
+            raise ValueError("Character reference changed before generation")
+    root.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=root) as tmp:
+        staged = Path(tmp) / "entry"
+        staged.mkdir()
+        generator(deepcopy(request), staged, reference)
+        if reference is not None and fingerprint_stage_artifact(reference, max_bytes=16*1024*1024) != fp:
+            raise ValueError("Character reference changed during generation")
+        if set(p.name for p in staged.iterdir()) != set(names):
+            raise ValueError("Character generator returned unexpected asset set")
+        fingerprints = {}
+        remaining = max_asset_bytes
+        for name in names:
+            path = staged / name
+            data = fingerprint_stage_artifact(path, max_bytes=remaining)
+            _check_format(path)
+            if not verify_stage_artifact(path, data, max_bytes=remaining):
+                raise ValueError("Character asset changed during validation")
+            fingerprints[name] = data
+            remaining -= data["bytes"]
+        manifest = {"schema_version": 1, "cache_key": key, "request": request, "assets": fingerprints}
+        (staged / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+        try:
+            os.rename(staged, dest)
+        except OSError:
+            if dest.exists() or dest.is_symlink():
+                return read(True)
+            raise
+    return {"cache_key": key, "character_id": character_id, "cache_hit": False,
+            "manifest": manifest, "assets": {name: dest/name for name in names}}
