@@ -235,22 +235,27 @@ def plan_orbit_camera(*,frames=4,orbit_degrees=45,orbit_frame_offset=0,orbit_tot
     return {"angles":angles,"total_frames":total,"step_bound_degrees":bound,"peak_step_degrees":abs(angle(mid+1)-angle(mid))}
 
 
-def plan_preview_resources(*,frames=4,resolution=(96,96),png_cache_frames=2,max_png_cache_bytes=None,max_raw_rgb_bytes=None):
+def plan_preview_resources(*,frames=4,resolution=(96,96),png_cache_frames=2,max_png_cache_bytes=None,max_raw_rgb_bytes=None,samples=2,max_pixel_samples=None):
     """Estimate raw RGB workload and bound the decoded-frame LRU, not peak RAM."""
     if type(frames) is not int or not 2<=frames<=24:raise ValueError("Invalid frame count")
     if not isinstance(resolution,(tuple,list)) or len(resolution)!=2 or any(type(v) is not int or not 64<=v<=512 or v%2 for v in resolution):raise ValueError("Resolution must be even dimensions in 64..512")
     if type(png_cache_frames) is not int or not 1<=png_cache_frames<=8:raise ValueError("Invalid PNG cache size")
+    if type(samples) is not int or not 1<=samples<=32:raise ValueError("Invalid render sample count")
     per=resolution[0]*resolution[1]*3;total=per*frames
+    pixel_samples=resolution[0]*resolution[1]*frames*samples
+    if max_pixel_samples is not None:
+        if type(max_pixel_samples) is not int or max_pixel_samples<1:raise ValueError("Invalid pixel sample budget")
+        if pixel_samples>max_pixel_samples:raise ValueError("Pixel sample budget exceeded")
     if max_png_cache_bytes is not None:
         if type(max_png_cache_bytes) is not int or max_png_cache_bytes<per:raise ValueError("Invalid decoded PNG cache byte budget")
         png_cache_frames=min(png_cache_frames,max_png_cache_bytes//per)
     if max_raw_rgb_bytes is not None:
         if type(max_raw_rgb_bytes) is not int or max_raw_rgb_bytes<1:raise ValueError("Invalid raw RGB budget")
         if total>max_raw_rgb_bytes:raise ValueError("Raw RGB workload budget exceeded")
-    return {"raw_rgb_frame_bytes":per,"raw_rgb_total_bytes":total,"png_cache_frames":png_cache_frames,"png_cache_capacity_bytes":per*png_cache_frames}
+    return {"raw_rgb_frame_bytes":per,"raw_rgb_total_bytes":total,"png_cache_frames":png_cache_frames,"png_cache_capacity_bytes":per*png_cache_frames,"pixel_samples":pixel_samples}
 
 
-def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion=None,output_path=None,resolution=(96,96),samples=2,camera="wide",lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False,denoise_edge_threshold=None,crf=None,encode_preset=None,noise_threshold=None,max_bounces=None,max_output_bytes=None,max_motion_input_bytes=None,max_unique_geometries=None,max_unique_png_bytes=None,render_threads=2,encode_threads=2,png_cache_frames=2,max_png_cache_bytes=None,orbit_degrees=45,orbit_frame_offset=0,orbit_total_frames=None,orbit_easing="linear",max_orbit_step_degrees=None,max_raw_rgb_bytes=None):
+def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion=None,output_path=None,resolution=(96,96),samples=2,camera="wide",lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False,denoise_edge_threshold=None,crf=None,encode_preset=None,noise_threshold=None,max_bounces=None,max_output_bytes=None,max_motion_input_bytes=None,max_unique_geometries=None,max_unique_png_bytes=None,render_threads=2,encode_threads=2,png_cache_frames=2,max_png_cache_bytes=None,orbit_degrees=45,orbit_frame_offset=0,orbit_total_frames=None,orbit_easing="linear",max_orbit_step_degrees=None,max_raw_rgb_bytes=None,max_pixel_samples=None):
     """Bounded CPU animation test of an original asset, not full-quality output."""
     if type(frames) is not int or not 2<=frames<=24 or type(fps) is not int or not 24<=fps<=60:
         raise ValueError("Invalid frame count or FPS")
@@ -288,7 +293,7 @@ def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion
     orbit_plan=plan_orbit_camera(frames=frames,orbit_degrees=orbit_degrees,orbit_frame_offset=orbit_frame_offset,orbit_total_frames=orbit_total,orbit_easing=orbit_easing,max_orbit_step_degrees=max_orbit_step_degrees) if camera=="orbit" else None
     if camera=="orbit" and reuse_static_frames:raise ValueError("Orbit camera requires rendering each frame")
     width,height=resolution
-    resources=plan_preview_resources(frames=frames,resolution=resolution,png_cache_frames=png_cache_frames,max_png_cache_bytes=max_png_cache_bytes,max_raw_rgb_bytes=max_raw_rgb_bytes)
+    resources=plan_preview_resources(frames=frames,resolution=resolution,png_cache_frames=png_cache_frames,max_png_cache_bytes=max_png_cache_bytes,max_raw_rgb_bytes=max_raw_rgb_bytes,samples=samples,max_pixel_samples=max_pixel_samples)
     png_cache_frames=resources["png_cache_frames"]
     if output_path is not None and not encode:raise ValueError("Output path requires encoding")
     if output_path is not None:
