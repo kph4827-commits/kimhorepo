@@ -159,10 +159,17 @@ def materialize_scene_job(cache_root,version,job,motion,*,renderer=None,cache_on
     prepared=_prepare_scene_job(job,motion,**settings)
     return _materialize_prepared(cache_root,version,prepared,renderer,cache_only=cache_only,max_output_bytes=max_output_bytes)
 
-def _prepare_batch(jobs,motion,max_jobs,max_total_frames):
+def _prepare_batch(jobs,motion,max_jobs,max_total_frames,*,max_total_pixel_samples=None,resolution=(96,96),samples=2):
     from itertools import islice
     if type(max_jobs) is not int or not 1<=max_jobs<=32:raise ValueError("Invalid render job limit")
     if max_total_frames is not None and (type(max_total_frames) is not int or max_total_frames<1):raise ValueError("Invalid total frame budget")
+    if max_total_pixel_samples is not None:
+        if type(max_total_pixel_samples) is not int or max_total_pixel_samples<1:raise ValueError("Invalid total pixel sample budget")
+        from .blender_smoke import plan_preview_resources
+        # Same validation and units as renderer; count every requested output frame.
+        per_frame=plan_preview_resources(frames=2,resolution=resolution,samples=samples)["pixel_samples"]//2
+        sample_frame_limit=max_total_pixel_samples//per_frame
+    else:sample_frame_limit=None
     if isinstance(jobs,dict) and jobs.get("format") in ("packed_scene_jobs_v1","packed_scene_jobs_v2"):
         if not isinstance(jobs.get("jobs"),list) or not 1<=len(jobs["jobs"])<=max_jobs:raise ValueError("Invalid render job batch")
         from .story_scene_contract import unpack_scene_render_plan
@@ -177,16 +184,17 @@ def _prepare_batch(jobs,motion,max_jobs,max_total_frames):
         if packed:windows.append((first,last))
         total+=frames
         if max_total_frames is not None and total>max_total_frames:raise ValueError("Total frame budget exceeded")
+        if sample_frame_limit is not None and total>sample_frame_limit:raise ValueError("Total pixel sample budget exceeded")
     if packed:
         from .arm_ik3d import unpack_render_motion_windows
         motion=unpack_render_motion_windows(motion,windows)
     return jobs,motion
 
 
-def plan_scene_jobs(version,jobs,motion,*,max_jobs=32,max_total_frames=None,max_unique_jobs=None,**settings):
+def plan_scene_jobs(version,jobs,motion,*,max_jobs=32,max_total_frames=None,max_unique_jobs=None,max_total_pixel_samples=None,**settings):
     """Read-only deterministic grouping before rendering; no cache directory or artifact scan."""
     if max_unique_jobs is not None and (type(max_unique_jobs) is not int or max_unique_jobs<1):raise ValueError("Invalid unique job budget")
-    jobs,motion=_prepare_batch(jobs,motion,max_jobs,max_total_frames)
+    jobs,motion=_prepare_batch(jobs,motion,max_jobs,max_total_frames,max_total_pixel_samples=max_total_pixel_samples,resolution=settings.get("resolution",(96,96)),samples=settings.get("samples",2))
     identities={};groups={};keys=[]
     for i,job in enumerate(jobs):
         camera=job.get("camera","wide")
@@ -201,13 +209,13 @@ def plan_scene_jobs(version,jobs,motion,*,max_jobs=32,max_total_frames=None,max_
     return {"jobs":len(jobs),"unique_jobs":len(groups),"job_keys":keys,"groups":[{"key":key,"job_indices":indices} for key,indices in groups.items()]}
 
 
-def iter_materialize_scene_jobs(cache_root,version,jobs,motion,*,max_jobs=32,max_total_frames=None,cache_only=False,max_output_bytes=None,max_total_output_bytes=None,max_cache_misses=None,reuse_verified_jobs=False,**settings):
+def iter_materialize_scene_jobs(cache_root,version,jobs,motion,*,max_jobs=32,max_total_frames=None,cache_only=False,max_output_bytes=None,max_total_output_bytes=None,max_cache_misses=None,reuse_verified_jobs=False,max_total_pixel_samples=None,**settings):
     """Bounded sequential batch; each clip can be resumed independently."""
     # Opt-in snapshot: caller must keep verified artifacts immutable during iteration.
     if type(reuse_verified_jobs) is not bool:raise ValueError("Invalid verified job reuse setting")
     _validate_output_budget(max_output_bytes);_validate_output_budget(max_total_output_bytes)
     if max_cache_misses is not None and (type(max_cache_misses) is not int or max_cache_misses<0):raise ValueError("Invalid cache miss budget")
-    jobs,motion=_prepare_batch(jobs,motion,max_jobs,max_total_frames)
+    jobs,motion=_prepare_batch(jobs,motion,max_jobs,max_total_frames,max_total_pixel_samples=max_total_pixel_samples,resolution=settings.get("resolution",(96,96)),samples=settings.get("samples",2))
     renderer=settings.pop("renderer",None)
     remaining=max_total_output_bytes;misses=0;verified={}
     from copy import deepcopy
@@ -252,7 +260,7 @@ def _inspect_prepared(cache_root,version,prepared,*,max_output_bytes,key=None):
     return {"cache_hit":True,"cache_key":result["manifest"]["cache_key"],"bytes":result["manifest"]["artifact"]["bytes"]}
 
 
-def inspect_scene_jobs_cache(cache_root,version,jobs,motion,*,max_jobs=32,max_total_frames=None,max_output_bytes=None,max_cached_bytes=None,max_missing_jobs=None,include_keys=False,max_unique_missing_jobs=None,reuse_verified_keys=False,**settings):
+def inspect_scene_jobs_cache(cache_root,version,jobs,motion,*,max_jobs=32,max_total_frames=None,max_output_bytes=None,max_cached_bytes=None,max_missing_jobs=None,include_keys=False,max_unique_missing_jobs=None,reuse_verified_keys=False,max_total_pixel_samples=None,**settings):
     """Bounded read-only cache coverage summary; count bytes per requested job.
 
     Opt-in reuse_verified_keys treats verified hits as a snapshot for this call.
@@ -263,7 +271,7 @@ def inspect_scene_jobs_cache(cache_root,version,jobs,motion,*,max_jobs=32,max_to
     if max_missing_jobs is not None and (type(max_missing_jobs) is not int or max_missing_jobs<0):raise ValueError("Invalid missing job budget")
     if type(include_keys) is not bool:raise ValueError("Invalid cache key detail setting")
     if max_unique_missing_jobs is not None and (type(max_unique_missing_jobs) is not int or max_unique_missing_jobs<0):raise ValueError("Invalid unique missing job budget")
-    jobs,motion=_prepare_batch(jobs,motion,max_jobs,max_total_frames)
+    jobs,motion=_prepare_batch(jobs,motion,max_jobs,max_total_frames,max_total_pixel_samples=max_total_pixel_samples,resolution=settings.get("resolution",(96,96)),samples=settings.get("samples",2))
     hits=total_bytes=0;missing=[];keys=[];missing_keys=set();verified={}
     for index,job in enumerate(jobs):
         prepared=_prepare_scene_job(job,motion,**settings)
