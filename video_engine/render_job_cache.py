@@ -159,6 +159,9 @@ def inspect_scene_cache(cache_root,version,job,motion,*,max_output_bytes=None,**
     """Read-only verified hit/miss check using the same render identity; invalid data raises."""
     _validate_output_budget(max_output_bytes)
     prepared=_prepare_scene_job(job,motion,**settings)
+    return _inspect_prepared(cache_root,version,prepared,max_output_bytes=max_output_bytes)
+
+def _inspect_prepared(cache_root,version,prepared,*,max_output_bytes):
     key=stage_cache_key("render",version,prepared)
     try:
         result=_materialize_keyed(Path(cache_root),key,version,prepared,None,cache_only=True,max_output_bytes=max_output_bytes)
@@ -167,22 +170,32 @@ def inspect_scene_cache(cache_root,version,job,motion,*,max_output_bytes=None,**
     return {"cache_hit":True,"cache_key":result["manifest"]["cache_key"],"bytes":result["manifest"]["artifact"]["bytes"]}
 
 
-def inspect_scene_jobs_cache(cache_root,version,jobs,motion,*,max_jobs=32,max_total_frames=None,max_output_bytes=None,max_cached_bytes=None,max_missing_jobs=None,include_keys=False,**settings):
+def inspect_scene_jobs_cache(cache_root,version,jobs,motion,*,max_jobs=32,max_total_frames=None,max_output_bytes=None,max_cached_bytes=None,max_missing_jobs=None,include_keys=False,max_unique_missing_jobs=None,**settings):
     """Bounded read-only cache coverage summary; count bytes per requested job."""
     _validate_output_budget(max_output_bytes);_validate_output_budget(max_cached_bytes)
     if max_missing_jobs is not None and (type(max_missing_jobs) is not int or max_missing_jobs<0):raise ValueError("Invalid missing job budget")
     if type(include_keys) is not bool:raise ValueError("Invalid cache key detail setting")
+    if max_unique_missing_jobs is not None and (type(max_unique_missing_jobs) is not int or max_unique_missing_jobs<0):raise ValueError("Invalid unique missing job budget")
     jobs,motion=_prepare_batch(jobs,motion,max_jobs,max_total_frames)
     hits=total_bytes=0;missing=[];keys=[];missing_keys=set()
     for index,job in enumerate(jobs):
-        r=inspect_scene_cache(cache_root,version,job,motion,max_output_bytes=max_output_bytes,**settings)
+        prepared=_prepare_scene_job(job,motion,**settings)
+        remaining=None if max_cached_bytes is None else max_cached_bytes-total_bytes
+        limit=max_output_bytes
+        total_limited=remaining is not None and (limit is None or remaining<limit)
+        if total_limited:limit=remaining
+        try:r=_inspect_prepared(cache_root,version,prepared,max_output_bytes=limit)
+        except ValueError as e:
+            if total_limited and str(e)=="Output byte budget exceeded":raise ValueError("Total cached byte budget exceeded") from e
+            raise
         if include_keys:keys.append(r["cache_key"])
         if r["cache_hit"]:
             hits+=1;total_bytes+=r["bytes"]
             if max_cached_bytes is not None and total_bytes>max_cached_bytes:raise ValueError("Total cached byte budget exceeded")
         else:
             missing.append(index)
-            if include_keys:missing_keys.add(r["cache_key"])
+            if include_keys or max_unique_missing_jobs is not None:missing_keys.add(r["cache_key"])
+            if max_unique_missing_jobs is not None and len(missing_keys)>max_unique_missing_jobs:raise ValueError("Unique missing job budget exceeded")
             if max_missing_jobs is not None and len(missing)>max_missing_jobs:raise ValueError("Missing job budget exceeded")
     result={"jobs":len(jobs),"hits":hits,"misses":len(missing),"missing_job_indices":missing,"cached_bytes":total_bytes}
     if include_keys:result.update(job_keys=keys,unique_missing_keys=sorted(missing_keys))
