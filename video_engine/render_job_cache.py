@@ -56,10 +56,11 @@ def _validate_scene_job(job,motion):
     start,end,frames,fps=(job.get(k) for k in ("start_frame","end_frame_exclusive","frames","fps"))
     if any(type(v) is not int for v in (start,end,frames,fps)) or not 0<=start<end or frames!=end-start or not 2<=frames<=24:
         raise ValueError("Invalid render job bounds")
-    if motion.get("schema_version")!=1 or motion.get("fps")!=fps or not isinstance(motion.get("poses"),list) or end>len(motion["poses"]):
-        raise ValueError("Motion does not cover requested job")
-    other=motion.get("secondary_poses")
-    if other is not None and (not isinstance(other,list) or len(other)!=len(motion["poses"])):raise ValueError("Invalid secondary motion")
+    packed=motion.get("format")=="packed_pose_v1"
+    main=motion.get("pose_rows" if packed else "poses")
+    other=motion.get("secondary_rows" if packed else "secondary_poses")
+    if motion.get("schema_version")!=1 or motion.get("fps")!=fps or not isinstance(main,list) or end>len(main):raise ValueError("Motion does not cover requested job")
+    if other is not None and (not isinstance(other,list) or len(other)!=len(main)):raise ValueError("Invalid secondary motion")
     return start,end,frames,fps
 
 def _orbit_job_settings(job,orbit_degrees,orbit_easing="linear",max_orbit_step_degrees=None):
@@ -89,8 +90,9 @@ def _prepare_scene_job(job,motion,*,resolution=(96,96),samples=2,lighting="neutr
     resource_settings={"render_threads":render_threads,"encode_threads":encode_threads,"png_cache_frames":png_cache_frames}
     if any(type(v) is not int or not 1<=v<=8 for v in resource_settings.values()):raise ValueError("Invalid render resource setting")
     if isinstance(motion,dict) and motion.get("format")=="packed_pose_v1":
-        from .arm_ik3d import unpack_motion_contract
-        motion=unpack_motion_contract(motion)
+        from .arm_ik3d import unpack_render_motion_windows
+        first,last,_,_=_validate_scene_job(job,motion)
+        motion=unpack_render_motion_windows(motion,[(first,last)])
     if type(reuse_repeated_frames) is not bool or (reuse_repeated_frames and not reuse_static_frames):raise ValueError("Repeated reuse requires static reuse")
     from math import isfinite
     if type(min_motion_change) not in (int,float) or not isfinite(min_motion_change) or not 0<=min_motion_change<1:raise ValueError("Invalid motion change threshold")
@@ -159,14 +161,15 @@ def _prepare_batch(jobs,motion,max_jobs,max_total_frames):
         jobs=unpack_scene_render_plan(jobs)
     jobs=list(islice(jobs,max_jobs+1))
     if not 1<=len(jobs)<=max_jobs:raise ValueError("Invalid render job batch")
-    if isinstance(motion,dict) and motion.get("format")=="packed_pose_v1":
-        from .arm_ik3d import unpack_motion_contract
-        motion=unpack_motion_contract(motion)
-    total=0
+
+    total=0;windows=[]
     for job in jobs:
-        _,_,frames,_=_validate_scene_job(job,motion)
+        first,last,frames,_=_validate_scene_job(job,motion);windows.append((first,last))
         total+=frames
         if max_total_frames is not None and total>max_total_frames:raise ValueError("Total frame budget exceeded")
+    if isinstance(motion,dict) and motion.get("format")=="packed_pose_v1":
+        from .arm_ik3d import unpack_render_motion_windows
+        motion=unpack_render_motion_windows(motion,windows)
     return jobs,motion
 
 
