@@ -679,3 +679,23 @@ def motion_hand_speed_peaks(contract,*,min_speed=1.0,min_gap_frames=2,max_events
         previous_hand=hand
     consider(len(rows)-1,middle,left,0.)
     return {"fps":fps,"frames":len(rows),"peaks":events}
+
+
+def motion_dual_hand_speed_peaks(contract,*,min_speed=1.0,min_gap_frames=2,max_events=256,max_frames=100000):
+    """Report each arm's speed peaks independently with shared frame indices.
+
+    Only the outer contract wrappers are allocated; never expand packed rows.
+    Results are candidates for effects, not evidence of physical contact.
+    """
+    if not isinstance(contract,dict) or contract.get("schema_version")!=1:raise ValueError("Invalid motion contract")
+    packed=contract.get("format")=="packed_pose_v1"
+    if packed and ("poses" in contract or "secondary_poses" in contract) or not packed and any(k in contract for k in ("format","pose_rows","secondary_rows")):raise ValueError("Mixed motion formats")
+    primary,secondary=("pose_rows","secondary_rows") if packed else ("poses","secondary_poses")
+    _check_motion_row_counts(contract,primary,secondary,max_frames)
+    if secondary not in contract:raise ValueError("Expected two arms")
+    base={"schema_version":1,"fps":contract.get("fps")}
+    if packed:base["format"]="packed_pose_v1"
+    settings=dict(min_speed=min_speed,min_gap_frames=min_gap_frames,max_events=max_events,max_frames=max_frames)
+    a=motion_hand_speed_peaks(dict(base,**{primary:contract[primary]}),**settings)
+    b=motion_hand_speed_peaks(dict(base,**{primary:contract[secondary]}),**settings)
+    return {"fps":a["fps"],"frames":a["frames"],"primary_peaks":a["peaks"],"secondary_peaks":b["peaks"]}
