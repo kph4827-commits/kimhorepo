@@ -544,8 +544,8 @@ class HoldDifferenceAccumulator:
         return {"passed":not self.bad,"expected_pairs":expected,"bad_pairs":self.bad,"peak_change":self.peak}
 
 
-def inspect_audio_cue_energy(path,cue_windows,*,sample_rate,total_samples,min_cue_rms=50.,max_outside_rms=None,max_samples=1536000,timeout=30,cue_rms_limits=None,max_peak_abs=None):
-    """Decode one bounded mono PCM prefix and measure cue-window RMS energy.
+def inspect_audio_cue_energy(path,cue_windows,*,sample_rate,total_samples,min_cue_rms=50.,max_outside_rms=None,max_samples=1536000,timeout=30,cue_rms_limits=None,max_peak_abs=None,channels=1):
+    """Decode one bounded mono/stereo PCM prefix and measure cue-window RMS energy.
 
     Values are PCM16 sample units, not a perceptual or lip-sync score.
     Trim decoder padding to the planned duration. All overlapping windows
@@ -554,6 +554,7 @@ def inspect_audio_cue_energy(path,cue_windows,*,sample_rate,total_samples,min_cu
     from itertools import islice
     from math import isfinite,sqrt
     if type(sample_rate) is not int or not 8000<=sample_rate<=48000 or type(max_samples) is not int or not 1<=max_samples<=1536000 or type(total_samples) is not int or not 1<=total_samples<=max_samples or type(timeout) is not int or not 1<=timeout<=120:raise ValueError("Invalid audio inspection budget")
+    if type(channels) is not int or channels not in (1,2):raise ValueError("Invalid audio channel count")
     for value in (min_cue_rms,max_outside_rms):
         if value is not None and (type(value) not in (int,float) or not isfinite(value) or not 0<=value<=32768):raise ValueError("Invalid RMS threshold")
     windows=list(islice(cue_windows,1025))
@@ -566,28 +567,33 @@ def inspect_audio_cue_energy(path,cue_windows,*,sample_rate,total_samples,min_cu
         for pair in limits:
             if not isinstance(pair,(tuple,list)) or len(pair)!=2 or any(v is not None and (type(v) not in (int,float) or not isfinite(v) or not 0<=v<=32768) for v in pair) or (pair[0] is not None and pair[1] is not None and pair[0]>pair[1]):raise ValueError("Invalid cue RMS limits")
     path=Path(path).resolve(strict=True)
-    raw=subprocess.check_output(["ffmpeg","-nostdin","-v","error","-i",str(path),"-map","0:a:0","-af",f"aresample={sample_rate},atrim=end_sample={total_samples}","-ac","1","-ar",str(sample_rate),"-f","s16le","-"],timeout=timeout)
-    if len(raw)!=total_samples*2:raise ValueError("Decoded audio sample count mismatch")
-    pcm=np.frombuffer(raw,dtype="<i2");edges={0:0,total_samples:0}
+    if channels==2:
+        meta=json.loads(subprocess.check_output(["ffprobe","-v","error","-select_streams","a:0","-show_entries","stream=channels","-of","json",str(path)],timeout=timeout))
+        if not meta.get("streams") or meta["streams"][0].get("channels")!=2:raise ValueError("Expected native stereo stream")
+    raw=subprocess.check_output(["ffmpeg","-nostdin","-v","error","-i",str(path),"-map","0:a:0","-af",f"aresample={sample_rate},atrim=end_sample={total_samples}","-ac",str(channels),"-ar",str(sample_rate),"-f","s16le","-"],timeout=timeout)
+    if len(raw)!=total_samples*2*channels:raise ValueError("Decoded audio sample count mismatch")
+    pcm=np.frombuffer(raw,dtype="<i2").reshape(-1,channels);edges={0:0,total_samples:0}
     for a,b in windows:edges[a]=edges.get(a,0)+1;edges[b]=edges.get(b,0)-1
-    prefix={0:0.};active=0;previous=0;energy=outside=0.;outside_samples=0;peak=0
+    prefix={0:np.zeros(channels)};active=0;previous=0;energy=np.zeros(channels);outside=np.zeros(channels);outside_samples=0;peak=0
     for position,delta in sorted(edges.items()):
-        segment=0.
+        segment=np.zeros(channels)
         for start in range(previous,position,4096):
             values=pcm[start:min(position,start+4096)].astype(np.float64)
-            segment+=float(np.dot(values,values))
+            segment+=np.einsum("ij,ij->j",values,values)
             if max_peak_abs is not None:peak=max(peak,int(np.max(np.abs(values))))
-        energy+=segment;prefix[position]=energy
+        energy+=segment;prefix[position]=energy.copy()
         if not active:outside+=segment;outside_samples+=position-previous
         active+=delta;previous=position
     reports=[]
     for i,(a,b) in enumerate(windows):
-        rms=sqrt(max(0.,prefix[b]-prefix[a])/(b-a))
+        channel_energy=np.maximum(0.,prefix[b]-prefix[a]);rms=sqrt(float(channel_energy.mean())/(b-a))
         lo,hi=(min_cue_rms,None) if limits is None else limits[i]
         reports.append({"start_sample":a,"end_sample_exclusive":b,"rms":rms,"passed":(lo is None or rms>=lo) and (hi is None or rms<=hi)})
-    outside_rms=sqrt(outside/outside_samples) if outside_samples else None
+        if channels==2:reports[-1]["channel_rms"]=[sqrt(float(v)/(b-a)) for v in channel_energy]
+    outside_rms=sqrt(float(outside.mean())/outside_samples) if outside_samples else None
     outside_ok=max_outside_rms is None or outside_rms is None or outside_rms<=max_outside_rms
     result={"passed":all(r["passed"] for r in reports) and outside_ok,"cues":reports,"outside_rms":outside_rms,"outside_samples":outside_samples,"decoded_samples":total_samples,"energy_scan_samples":total_samples,"outside_passed":outside_ok}
+    if channels==2:result.update(channels=2,outside_channel_rms=[sqrt(float(v)/outside_samples) for v in outside] if outside_samples else None)
     if max_peak_abs is not None:
         result.update(peak_abs=peak,peak_passed=peak<=max_peak_abs)
         result["passed"]&=result["peak_passed"]
