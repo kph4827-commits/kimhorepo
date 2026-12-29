@@ -56,9 +56,10 @@ def build_frame_scene_contract(characters,scenes,initial_facts=(),*,fps=24):
     result.update(fps=fps,frame_count=frame(result["duration_seconds"]))
     return result
 
-def scene_render_jobs(contract,*,max_frames_per_job=24,min_frames_per_job=1,max_jobs=100000,max_dialogue_windows=None):
+def scene_render_jobs(contract,*,max_frames_per_job=24,min_frames_per_job=1,max_jobs=100000,max_dialogue_windows=None,continuous_orbit=False):
     """Split scene intervals into bounded jobs, with an optional total job budget."""
     from itertools import pairwise
+    if type(continuous_orbit) is not bool:raise ValueError("Invalid continuous orbit setting")
     if max_dialogue_windows is not None and (type(max_dialogue_windows) is not int or max_dialogue_windows<0):raise ValueError("Invalid dialogue window limit")
     if type(max_jobs) is not int or not 1<=max_jobs<=100000:raise ValueError("Invalid job count limit")
     if type(max_frames_per_job) is not int or not 1<=max_frames_per_job<=240:
@@ -103,6 +104,8 @@ def scene_render_jobs(contract,*,max_frames_per_job=24,min_frames_per_job=1,max_
                     windows.append({"cue_id":cue["id"],"character_id":cue["character_id"],"start_frame":lo-start,"end_frame_exclusive":hi-start,"continues_before":a<start,"continues_after":b>end})
             jobs.append({"id":_id("job",scene["id"]+":"+str(fps)+":"+str(start)+":"+str(end)),
                 "scene_id":scene["id"],"character_ids":list(scene["character_ids"]),"dialogue_windows":windows,"pending_dialogue_ids":pending,"camera":scene["camera"],"transition":scene["transition"] if index==0 else None,"fps":fps,"start_frame":start,"end_frame_exclusive":end,"frames":end-start,"scene_start_frame":start-first,"scene_end_frame_exclusive":end-first})
+            if continuous_orbit and scene["camera"]=="orbit":
+                jobs[-1].update(orbit_frame_offset=start-first,orbit_total_frames=length)
             start=end
         cursor=last
     if cursor!=contract["frame_count"]:raise ValueError("Incomplete timeline")
