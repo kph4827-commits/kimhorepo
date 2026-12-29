@@ -38,6 +38,12 @@ def _request(character_id, prompt, seed, *, model_id, model_version, dimension,
         raise ValueError("Invalid character views")
     if outfit_color is not None and (not isinstance(outfit_color, str) or not _COLOR.fullmatch(outfit_color)):
         raise ValueError("Invalid outfit color")
+    if reference_fingerprint is not None and (
+            not isinstance(reference_fingerprint,dict) or set(reference_fingerprint)!={"schema_version","bytes","sha256"} or
+            type(reference_fingerprint["schema_version"]) is not int or reference_fingerprint["schema_version"]!=1 or
+            type(reference_fingerprint["bytes"]) is not int or not 1<=reference_fingerprint["bytes"]<=16*1024*1024 or
+            not isinstance(reference_fingerprint["sha256"],str) or not re.fullmatch(r"[0-9a-f]{64}",reference_fingerprint["sha256"])):
+        raise ValueError("Invalid reference fingerprint")
     return {"schema_version": 1, "type": "kimho_character_request",
             "character_id": character_id, "prompt": prompt.strip(), "seed": seed,
             "model_id": model_id, "model_version": model_version,
@@ -129,6 +135,41 @@ def procedural_character_preview(request, output_dir, reference_path):
         image.save(root / (view + ".png"), format="PNG")
 
 
+def _read_character_asset(root, key, max_asset_bytes, *, expected_request=None, hit=True):
+    """Read a verified artifact bundle by canonical identity."""
+    if not isinstance(key,str) or not re.fullmatch(r"[0-9a-f]{64}",key):
+        raise ValueError("Invalid character cache key")
+    dest=Path(root)/key
+    manifest_path=dest/"manifest.json"
+    if dest.is_symlink() or not dest.is_dir() or manifest_path.is_symlink() or not manifest_path.is_file() or manifest_path.stat().st_size > 16384:
+        raise ValueError("Invalid character cache manifest")
+    manifest=json.loads(manifest_path.read_text(encoding="utf-8"))
+    if not isinstance(manifest,dict) or manifest.get("schema_version")!=1 or manifest.get("cache_key")!=key:
+        raise ValueError("Invalid character cache identity")
+    request=manifest.get("request")
+    if not isinstance(request,dict) or request.get("schema_version")!=1 or request.get("type")!="kimho_character_request":
+        raise ValueError("Invalid character request metadata")
+    try:
+        canonical=_request(request["character_id"],request["prompt"],request["seed"],model_id=request["model_id"],
+                           model_version=request["model_version"],dimension=request["dimension"],views=request["views"],
+                           outfit_color=request["outfit_color"],reference_fingerprint=request["reference"])
+    except (KeyError,TypeError) as e:
+        raise ValueError("Invalid character request metadata") from e
+    if canonical!=request or stage_cache_key("character_assets","1",request)!=key or (expected_request is not None and request!=expected_request):
+        raise ValueError("Invalid character cache identity")
+    names=_expected(request)
+    if not isinstance(manifest.get("assets"),dict) or set(manifest["assets"])!=set(names):
+        raise ValueError("Invalid character cache asset list")
+    remaining=max_asset_bytes
+    for name in names:
+        data=manifest["assets"][name]
+        if not verify_stage_artifact(dest/name,data,max_bytes=remaining):
+            raise ValueError("Invalid cached character artifact")
+        remaining-=data["bytes"]
+    return {"cache_key":key,"character_id":request["character_id"],"cache_hit":hit,
+            "manifest":manifest,"assets":{name:dest/name for name in names}}
+
+
 def materialize_character_assets(cache_root, character_id, prompt, seed, *,
                                  model_id=_CPU_MODEL, model_version="1",
                                  dimension="2d", views=_VIEWS, outfit_color=None,
@@ -156,22 +197,7 @@ def materialize_character_assets(cache_root, character_id, prompt, seed, *,
     dest = root / key
 
     def read(hit):
-        manifest_path = dest / "manifest.json"
-        if dest.is_symlink() or not dest.is_dir() or manifest_path.is_symlink() or not manifest_path.is_file() or manifest_path.stat().st_size > 16384:
-            raise ValueError("Invalid character cache manifest")
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        if (not isinstance(manifest, dict) or manifest.get("schema_version") != 1 or
-                manifest.get("cache_key") != key or manifest.get("request") != request or
-                not isinstance(manifest.get("assets"), dict) or set(manifest["assets"]) != set(names)):
-            raise ValueError("Invalid character cache identity")
-        remaining = max_asset_bytes
-        for name in names:
-            data = manifest["assets"][name]
-            if not verify_stage_artifact(dest / name, data, max_bytes=remaining):
-                raise ValueError("Invalid cached character artifact")
-            remaining -= data["bytes"]
-        return {"cache_key": key, "character_id": character_id, "cache_hit": hit,
-                "manifest": manifest, "assets": {name: dest/name for name in names}}
+        return _read_character_asset(root,key,max_asset_bytes,expected_request=request,hit=hit)
 
     if dest.exists() or dest.is_symlink():
         return read(True)
@@ -216,3 +242,48 @@ def materialize_character_assets(cache_root, character_id, prompt, seed, *,
             raise
     return {"cache_key": key, "character_id": character_id, "cache_hit": False,
             "manifest": manifest, "assets": {name: dest/name for name in names}}
+
+
+def bind_scene_character_assets(cache_root,scene_contract,bindings,*,max_total_asset_bytes=_MAX_ASSET_BYTES):
+    """Resolve a storyboard's cast into a JSON-ready, verified asset plan.
+
+    Each used character is checked once regardless of scene count. The
+    artifact keys are stable, portable across a shared cache and do not
+    expose machine-specific paths. No renderer or story mutation occurs.
+    """
+    if type(max_total_asset_bytes) is not int or not 1<=max_total_asset_bytes<=_MAX_ASSET_BYTES:
+        raise ValueError("Invalid character scene byte budget")
+    if (not isinstance(scene_contract,dict) or scene_contract.get("schema_version")!=1 or
+            scene_contract.get("type")!="kimho_scene_contract" or not isinstance(bindings,dict)):
+        raise ValueError("Invalid character scene contract")
+    chars=scene_contract.get("characters");scenes=scene_contract.get("scenes")
+    if not isinstance(chars,list) or len(chars)>128 or not isinstance(scenes,list) or not 1<=len(scenes)<=512:
+        raise ValueError("Invalid character scene contract bounds")
+    declared=set()
+    for char in chars:
+        cid=char.get("id") if isinstance(char,dict) else None
+        if not isinstance(cid,str) or not _ID.fullmatch(cid) or cid in declared:
+            raise ValueError("Invalid or duplicate declared character")
+        declared.add(cid)
+    used=set();scene_ids=set();rows=[]
+    for scene in scenes:
+        sid=scene.get("id") if isinstance(scene,dict) else None
+        cast=scene.get("character_ids") if isinstance(scene,dict) else None
+        if (not isinstance(sid,str) or not _ID.fullmatch(sid) or sid in scene_ids or
+                not isinstance(cast,list) or len(cast)>len(declared) or
+                any(not isinstance(cid,str) or cid not in declared for cid in cast) or len(set(cast))!=len(cast)):
+            raise ValueError("Invalid scene cast or identity")
+        scene_ids.add(sid);used.update(cast);rows.append({"scene_id":sid,"character_ids":list(cast)})
+    if set(bindings)!=used:
+        raise ValueError("Missing or unexpected character binding")
+    assets={};remaining=max_total_asset_bytes
+    for cid in sorted(used):
+        bundle=_read_character_asset(cache_root,bindings[cid],remaining)
+        if bundle["character_id"]!=cid:
+            raise ValueError("Character asset ID mismatch")
+        manifest=bundle["manifest"]
+        files=manifest["assets"]
+        remaining-=sum(data["bytes"] for data in files.values())
+        assets[cid]={"cache_key":bundle["cache_key"],"dimension":manifest["request"]["dimension"],"assets":files}
+    return {"schema_version":1,"type":"kimho_scene_character_assets","characters":assets,
+            "scenes":rows,"verified_characters":len(assets),"asset_bytes":max_total_asset_bytes-remaining}
