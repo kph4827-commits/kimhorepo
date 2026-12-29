@@ -121,9 +121,36 @@ def _median_denoise_image(im,edge_threshold=None):
     if im.mode=="RGBA":result.putalpha(im.getchannel("A"))
     return result
 
-def _median_denoise_frames(root,frames,edge_threshold=None):
-    """Portable optional CPU median filter; process hard-linked frames once."""
-    if edge_threshold==0:return 0
+def _bilateral_denoise_image(im,sigma):
+    """Bounded 3x3 edge-aware RGB filtering; keep alpha and process 64-row stripes."""
+    import numpy as np
+    from PIL import Image
+    if type(sigma) not in (int,float) or not math.isfinite(sigma) or not 1<=sigma<=80:raise ValueError("Invalid bilateral denoise setting")
+    rgb=np.asarray(im.convert("RGB"),dtype=np.uint8)
+    h,w=rgb.shape[:2]
+    padded=np.pad(rgb,((1,1),(1,1),(0,0)),mode="edge")
+    out=np.empty_like(rgb)
+    scale=2*float(sigma)**2
+    offsets=tuple((dy,dx,.5 if dy==0 or dx==0 else .25) for dy in (-1,0,1) for dx in (-1,0,1) if dy or dx)
+    for top in range(0,h,64):
+        end=min(h,top+64)
+        center=rgb[top:end].astype(np.float32)
+        accum=center.copy()
+        weights=np.ones((end-top,w),dtype=np.float32)
+        for dy,dx,spatial in offsets:
+            neighbor=padded[top+1+dy:end+1+dy,1+dx:w+1+dx].astype(np.float32)
+            delta=np.max(np.abs(neighbor-center),axis=2)
+            factor=spatial*np.exp(-(delta*delta)/scale)
+            weights+=factor
+            accum+=neighbor*factor[...,None]
+        out[top:end]=np.rint(accum/weights[...,None]).clip(0,255).astype(np.uint8)
+    result=Image.fromarray(out,"RGB")
+    if im.mode=="RGBA":result.putalpha(im.getchannel("A"))
+    return result
+
+
+def _filter_unique_pngs(root,frames,filter_image):
+    """Filter each private PNG inode once; hard-linked duplicate frames remain shared."""
     from PIL import Image
     seen=set();processed=0
     for i in range(frames):
@@ -131,11 +158,18 @@ def _median_denoise_frames(root,frames,edge_threshold=None):
         st=path.stat();key=(st.st_dev,st.st_ino) if st.st_ino else path
         if key in seen:continue
         seen.add(key)
-        with Image.open(path) as im:filtered=_median_denoise_image(im,edge_threshold)
+        with Image.open(path) as im:filtered=filter_image(im)
         # Temporary render tree is private; retain inode so hard links stay valid.
         filtered.save(path,format="PNG")
         processed+=1
     return processed
+
+
+def _median_denoise_frames(root,frames,edge_threshold=None):
+    """Portable optional CPU median filter; process hard-linked frames once."""
+    if edge_threshold==0:return 0
+    return _filter_unique_pngs(root,frames,lambda im:_median_denoise_image(im,edge_threshold))
+
 
 def _write_motion_input(path,motion,*,reuse_sources=None,geometry_only=False,max_bytes=None):
     """Serialize consumed fields, optionally stopping before exceeding the file budget."""
@@ -267,7 +301,7 @@ def plan_preview_resources(*,frames=4,resolution=(96,96),png_cache_frames=2,max_
     return {"raw_rgb_frame_bytes":per,"raw_rgb_total_bytes":total,"png_cache_frames":png_cache_frames,"png_cache_capacity_bytes":per*png_cache_frames,"pixel_samples":pixel_samples}
 
 
-def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion=None,output_path=None,resolution=(96,96),samples=2,camera="wide",lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False,denoise_edge_threshold=None,crf=None,encode_preset=None,noise_threshold=None,max_bounces=None,max_output_bytes=None,max_motion_input_bytes=None,max_unique_geometries=None,max_unique_png_bytes=None,render_threads=2,encode_threads=2,png_cache_frames=2,max_png_cache_bytes=None,orbit_degrees=45,orbit_frame_offset=0,orbit_total_frames=None,orbit_easing="linear",max_orbit_step_degrees=None,max_raw_rgb_bytes=None,max_pixel_samples=None,max_rendered_pixel_samples=None,surface_style="default",edge_bevel=0.):
+def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion=None,output_path=None,resolution=(96,96),samples=2,camera="wide",lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False,denoise_edge_threshold=None,crf=None,encode_preset=None,noise_threshold=None,max_bounces=None,max_output_bytes=None,max_motion_input_bytes=None,max_unique_geometries=None,max_unique_png_bytes=None,render_threads=2,encode_threads=2,png_cache_frames=2,max_png_cache_bytes=None,orbit_degrees=45,orbit_frame_offset=0,orbit_total_frames=None,orbit_easing="linear",max_orbit_step_degrees=None,max_raw_rgb_bytes=None,max_pixel_samples=None,max_rendered_pixel_samples=None,surface_style="default",edge_bevel=0.,bilateral_sigma=None):
     """Bounded CPU animation test of an original asset, not full-quality output."""
     if type(frames) is not int or not 2<=frames<=24 or type(fps) is not int or not 24<=fps<=60:
         raise ValueError("Invalid frame count or FPS")
@@ -288,6 +322,7 @@ def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion
     if encode_preset is not None and (not encode or encode_preset not in ("ultrafast","superfast","veryfast","faster","fast","medium","slow")):raise ValueError("Invalid encoding preset")
     if crf is not None and (not encode or type(crf) is not int or not 0<=crf<=51):raise ValueError("Invalid encoding CRF")
     if type(denoise) is not bool:raise ValueError("Invalid denoise setting")
+    if bilateral_sigma is not None and (type(bilateral_sigma) not in (int,float) or not math.isfinite(bilateral_sigma) or not 1<=bilateral_sigma<=80 or denoise):raise ValueError("Invalid bilateral denoise setting")
     if denoise_edge_threshold is not None and (not denoise or type(denoise_edge_threshold) is not int or not 0<=denoise_edge_threshold<=255):raise ValueError("Invalid denoise edge threshold")
     if camera not in ("wide","medium","close","tracking","low_angle","duel_tracking","high_angle","side_profile","orbit") or lighting not in ("neutral","dramatic","studio","moonlight"):
         raise ValueError("Invalid camera or lighting preset")
@@ -460,6 +495,7 @@ box(""",1)
         renders=json.loads((root/"render_stats.json").read_text())["renders"] if motion is not None else frames
         if type(renders) is not int or not 1<=renders<=frames:raise ValueError("Invalid render count")
         denoised_frames=_median_denoise_frames(root,frames,denoise_edge_threshold) if denoise else 0
+        if bilateral_sigma is not None:denoised_frames=_filter_unique_pngs(root,frames,lambda im:_bilateral_denoise_image(im,bilateral_sigma))
         stats={}
         changes,sizes,unique,decoded=_inspect_motion_pngs(root,frames,(width,height),stats=stats,max_unique_png_bytes=max_unique_png_bytes,png_cache_frames=png_cache_frames)
         if not changes or ((max(changes) if motion is not None else min(changes))<=min_motion_change and not (reuse_static_frames and renders==1)):raise ValueError("Motion frames did not change")
@@ -477,6 +513,7 @@ box(""",1)
         if noise_threshold is not None:report["noise_threshold"]=noise_threshold
         if max_bounces is not None:report["max_bounces"]=max_bounces
         if denoise:report.update(denoise=True,denoise_method="cpu_median_3x3",denoised_unique_frames=denoised_frames)
+        if bilateral_sigma is not None:report.update(bilateral_sigma=float(bilateral_sigma),denoise_method="cpu_bilateral_3x3",denoised_unique_frames=denoised_frames)
         if denoise_edge_threshold is not None:report["denoise_edge_threshold"]=denoise_edge_threshold
         if encode:
             output=root/"motion.mp4"
