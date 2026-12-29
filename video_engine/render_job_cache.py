@@ -62,7 +62,9 @@ def _validate_scene_job(job,motion):
     if other is not None and (not isinstance(other,list) or len(other)!=len(motion["poses"])):raise ValueError("Invalid secondary motion")
     return start,end,frames,fps
 
-def _prepare_scene_job(job,motion,*,resolution=(96,96),samples=2,lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False,denoise_edge_threshold=None,crf=None,encode_preset=None,noise_threshold=None,max_bounces=None):
+def _prepare_scene_job(job,motion,*,resolution=(96,96),samples=2,lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False,denoise_edge_threshold=None,crf=None,encode_preset=None,noise_threshold=None,max_bounces=None,render_threads=2,encode_threads=2,png_cache_frames=2):
+    resource_settings={"render_threads":render_threads,"encode_threads":encode_threads,"png_cache_frames":png_cache_frames}
+    if any(type(v) is not int or not 1<=v<=8 for v in resource_settings.values()):raise ValueError("Invalid render resource setting")
     if isinstance(motion,dict) and motion.get("format")=="packed_pose_v1":
         from .arm_ik3d import unpack_motion_contract
         motion=unpack_motion_contract(motion)
@@ -95,6 +97,8 @@ def _prepare_scene_job(job,motion,*,resolution=(96,96),samples=2,lighting="neutr
     if max_rendered_frames is not None:
         if type(max_rendered_frames) is not int or not 1<=max_rendered_frames<=frames:raise ValueError("Invalid rendered frame limit")
         settings["max_rendered_frames"]=max_rendered_frames
+    # Keep legacy cache identities for default resource settings.
+    settings.update({k:v for k,v in resource_settings.items() if v!=2})
     # Nonvisual dialogue/transition metadata is deliberately not rendered here.
     return settings
 
