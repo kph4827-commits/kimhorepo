@@ -771,10 +771,17 @@ def plan_segmented_motion_effect_cues(contract,windows,*,max_events=64,**setting
     return {"fps":contract["fps"],"frames":n,"events":events,"scene_windows":count}
 
 
-def segmented_motion_speed_report(contract,windows,**limits):
-    """Run motion quality per scene, excluding deliberate inter-scene cuts."""
-    reports=[]
+def segmented_motion_speed_report(contract,windows,*,scene_limits=None,**limits):
+    """Run motion quality per scene, with optional limits keyed by start frame.
+
+    Scene overrides replace individual default limits; no artificial velocity
+    is measured across a deliberate cut and each scene is scanned only once.
+    """
+    if scene_limits is not None and (not isinstance(scene_limits,dict) or len(scene_limits)>32 or any(type(k) is not int or k<0 or not isinstance(v,dict) for k,v in scene_limits.items())):raise ValueError("Invalid scene limit mapping")
+    overrides=scene_limits or {};seen=set();reports=[]
     for a,b,part in _segmented_motion_parts(contract,windows):
-        report=motion_speed_report(part,**limits)
+        seen.add(a);effective={**limits,**overrides.get(a,{})}
+        report=motion_speed_report(part,**effective)
         reports.append({"start_frame":a,"end_frame_exclusive":b,"motion":report})
+    if overrides.keys()-seen:raise ValueError("Unknown scene limit start frame")
     return {"frames":reports[-1]["end_frame_exclusive"],"fps":contract["fps"],"scenes":reports,"passed":all(r["motion"]["passed"] for r in reports)}
