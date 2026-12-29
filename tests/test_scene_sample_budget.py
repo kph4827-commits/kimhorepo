@@ -8,3 +8,14 @@ class SceneSampleBudget(unittest.TestCase):
         r=summarize_scene_render_budget(c,resolution=(64,64),samples=2,max_pixel_samples=65535)
         self.assertEqual(r["pixel_samples"],65536);self.assertFalse(r["passed"])
         self.assertTrue(summarize_scene_render_budget(c,resolution=(64,64),samples=2,max_pixel_samples=65536)["passed"])
+
+    def test_peak_job_matches_split_policy(self):
+        from video_engine.story_scene_contract import scene_render_jobs
+        c=build_frame_scene_contract(["A"],[Scene(Shot("one",5/24),("A",)),Scene(Shot("two",3/24),("A",))])
+        for maximum,minimum in ((4,2),(3,1),(8,1)):
+            jobs=scene_render_jobs(c,max_frames_per_job=maximum,min_frames_per_job=minimum)
+            r=summarize_scene_render_budget(c,max_frames_per_job=maximum,min_frames_per_job=minimum,resolution=(64,64),samples=2)
+            peak=max(j["frames"] for j in jobs)
+            self.assertEqual(r["peak_job_frames"],peak)
+            self.assertEqual(r["peak_job_raw_rgb_bytes"],peak*64*64*3)
+            self.assertEqual(r["peak_job_pixel_samples"],peak*64*64*2)
