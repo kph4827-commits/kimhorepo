@@ -448,3 +448,15 @@ def scene_audio_windows(jobs,plan,*,max_total_frames=768):
             if left<right:intersections.append({"id":name,"start_sample":left,"end_sample_exclusive":right,"source_start_sample":offset+left-u,"cue_offset_samples":left-u})
         out.append({"scene_id":by_start[first],"start_frame":first,"end_frame_exclusive":last,"start_sample":a,"end_sample_exclusive":b,"cues":intersections})
     return {"sample_rate":rate,"total_samples":total,"scenes":out}
+
+
+def scene_review_windows(jobs,*,max_total_frames=768,sample_rate=48000):
+    """Canonical contiguous scene windows for motion and audio verification."""
+    from itertools import islice
+    if type(sample_rate) is not int or not 8000<=sample_rate<=48000:raise ValueError("Invalid sample rate")
+    jobs=list(islice(jobs,33));timeline=summarize_scene_job_timeline(jobs,max_total_frames=max_total_frames)
+    fps=timeline["fps"];cuts=timeline["scene_cut_boundaries"]
+    ids={j["start_frame"]:j["scene_id"] for j in jobs}
+    def sample(f):return (f*sample_rate+fps//2)//fps
+    windows=[{"scene_id":ids[a],"start_frame":a,"end_frame_exclusive":b,"start_sample":sample(a),"end_sample_exclusive":sample(b)} for a,b in zip([0]+cuts,cuts+[timeline["frames"]])]
+    return {"fps":fps,"frames":timeline["frames"],"sample_rate":sample_rate,"total_samples":sample(timeline["frames"]),"windows":windows}
