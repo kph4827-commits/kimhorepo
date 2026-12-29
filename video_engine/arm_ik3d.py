@@ -233,6 +233,22 @@ def translate_arm_motion(contract,offset):
     return _transform_single_arm(contract,offset=offset if any(offset) else None)
 
 
+def slice_arm_motion(contract,start,end,*,max_frames=100000):
+    """Copy a canonical single-arm frame window [start,end), without solving IK.
+
+    Only selected poses are validated/copied; source metadata and row count are
+    checked first. Packed input stays packed, so no unused pose expansion.
+    """
+    if type(max_frames) is not int or not 2<=max_frames<=100000:raise ValueError("Invalid slice frame budget")
+    if not isinstance(contract,dict) or contract.get("schema_version")!=1 or type(contract.get("fps")) is not int or not 24<=contract["fps"]<=60:raise ValueError("Expected canonical single-arm motion")
+    packed=contract.get("format")=="packed_pose_v1"
+    key="pose_rows" if packed else "poses"
+    if set(contract)!=({"schema_version","fps","format","pose_rows"} if packed else {"schema_version","fps","poses"}):raise ValueError("Expected canonical single-arm motion")
+    _check_motion_row_counts(contract,key,"secondary_rows" if packed else "secondary_poses",100000)
+    if type(start) is not int or type(end) is not int or not 0<=start<end<=len(contract[key]) or not 2<=end-start<=max_frames:raise ValueError("Invalid motion slice bounds or budget")
+    return _transform_single_arm({**contract,key:contract[key][start:end]})
+
+
 def rotate_arm_motion(contract,*,axis="z",degrees=0.,origin=(0.,0.,0.)):
     """Rigidly rotate every joint about a world-space pivot, without IK reconstruction."""
     if axis not in ("x","y","z") or type(degrees) not in (int,float) or not isfinite(degrees) or abs(degrees)>360:raise ValueError("Invalid arm rotation")
