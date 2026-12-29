@@ -137,12 +137,22 @@ class FrameTimeline:
             if names is not None:
                 subset=selected(names,mapping)
                 indices=subset if indices is None else indices&subset
+                if not indices:return
         indices=range(index,stop) if indices is None else sorted(indices)
         for i in indices:
             shot,first,last=self.ranges[i]
             if first>=end:break
             clipped=max(start,first)
             yield shot,clipped,min(end,last),clipped-first
+
+    def iter_transition_boundaries(self,start,end,*,transition_names=None,camera_names=None,shot_names=None):
+        """Yield authored shot-entry boundaries in the half-open frame interval.
+
+        The initial shot is excluded; clipped spans never invent a transition.
+        """
+        for shot,first,last,local in self.iter_shot_spans(start,end,shot_names=shot_names,camera_names=camera_names,transition_names=transition_names):
+            if first and local==0:
+                yield first,shot.transition,shot.name
 
     def iter_span(self,start,end,*,step=1,shot_names=None,camera_names=None,transition_names=None):
         """Yield frames on a stride anchored at start, without visiting skipped frames."""
