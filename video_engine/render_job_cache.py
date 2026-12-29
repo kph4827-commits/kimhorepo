@@ -62,7 +62,7 @@ def _validate_scene_job(job,motion):
     if other is not None and (not isinstance(other,list) or len(other)!=len(motion["poses"])):raise ValueError("Invalid secondary motion")
     return start,end,frames,fps
 
-def _orbit_job_settings(job,orbit_degrees,orbit_easing="linear"):
+def _orbit_job_settings(job,orbit_degrees,orbit_easing="linear",max_orbit_step_degrees=None):
     """Validate shot-local orbit phase and retain legacy default cache identity."""
     from math import isfinite
     if type(orbit_degrees) not in (int,float) or not isfinite(orbit_degrees) or not 1<=abs(orbit_degrees)<=180:raise ValueError("Invalid orbit sweep")
@@ -70,17 +70,22 @@ def _orbit_job_settings(job,orbit_degrees,orbit_easing="linear"):
     camera=job.get("camera","wide");phase_fields=("orbit_frame_offset","orbit_total_frames")
     present=[k in job for k in phase_fields]
     if any(present) and (not all(present) or camera!="orbit"):raise ValueError("Invalid orbit frame window")
+    if max_orbit_step_degrees is not None and (type(max_orbit_step_degrees) not in (int,float) or not isfinite(max_orbit_step_degrees) or not 0<max_orbit_step_degrees<=180):raise ValueError("Invalid orbit step budget")
     if camera!="orbit":return {}
     settings={}
     if orbit_degrees!=45:settings["orbit_degrees"]=orbit_degrees
     if orbit_easing!="linear":settings["orbit_easing"]=orbit_easing
+    total=job["frames"]
     if all(present):
         offset,total=(job[k] for k in phase_fields)
         if type(offset) is not int or type(total) is not int or not 0<=offset or not 2<=total<=100000 or offset+job["frames"]>total:raise ValueError("Invalid orbit frame window")
         if offset or total!=job["frames"]:settings.update(orbit_frame_offset=offset,orbit_total_frames=total)
+    if max_orbit_step_degrees is not None:
+        if abs(orbit_degrees)*(1.5 if orbit_easing=="smooth" else 1)/(total-1)>max_orbit_step_degrees:raise ValueError("Orbit step budget exceeded")
+        settings["max_orbit_step_degrees"]=max_orbit_step_degrees
     return settings
 
-def _prepare_scene_job(job,motion,*,resolution=(96,96),samples=2,lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False,denoise_edge_threshold=None,crf=None,encode_preset=None,noise_threshold=None,max_bounces=None,render_threads=2,encode_threads=2,png_cache_frames=2,orbit_degrees=45,orbit_easing="linear"):
+def _prepare_scene_job(job,motion,*,resolution=(96,96),samples=2,lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False,denoise_edge_threshold=None,crf=None,encode_preset=None,noise_threshold=None,max_bounces=None,render_threads=2,encode_threads=2,png_cache_frames=2,orbit_degrees=45,orbit_easing="linear",max_orbit_step_degrees=None):
     resource_settings={"render_threads":render_threads,"encode_threads":encode_threads,"png_cache_frames":png_cache_frames}
     if any(type(v) is not int or not 1<=v<=8 for v in resource_settings.values()):raise ValueError("Invalid render resource setting")
     if isinstance(motion,dict) and motion.get("format")=="packed_pose_v1":
@@ -94,7 +99,7 @@ def _prepare_scene_job(job,motion,*,resolution=(96,96),samples=2,lighting="neutr
     if motion.get("secondary_poses") is not None:sliced["secondary_poses"]=motion["secondary_poses"][start:end]
     settings={"frames":frames,"fps":fps,"motion":sliced,"resolution":list(resolution),"samples":samples,
               "camera":job.get("camera","wide"),"lighting":lighting,"persistent_data":persistent_data,"png_compression":png_compression,"reuse_static_frames":reuse_static_frames}
-    settings.update(_orbit_job_settings(job,orbit_degrees,orbit_easing))
+    settings.update(_orbit_job_settings(job,orbit_degrees,orbit_easing,max_orbit_step_degrees))
     if type(denoise) is not bool:raise ValueError("Invalid denoise setting")
     if denoise_edge_threshold is not None and (not denoise or type(denoise_edge_threshold) is not int or not 0<=denoise_edge_threshold<=255):raise ValueError("Invalid denoise edge threshold")
     if max_bounces is not None:
@@ -166,7 +171,7 @@ def plan_scene_jobs(version,jobs,motion,*,max_jobs=32,max_total_frames=None,max_
     for i,job in enumerate(jobs):
         camera=job.get("camera","wide")
         if not isinstance(camera,str):raise ValueError("Invalid job camera")
-        identity=(job["start_frame"],job["end_frame_exclusive"],job["fps"],camera,tuple(_orbit_job_settings(job,settings.get("orbit_degrees",45),settings.get("orbit_easing","linear")).items()))
+        identity=(job["start_frame"],job["end_frame_exclusive"],job["fps"],camera,tuple(_orbit_job_settings(job,settings.get("orbit_degrees",45),settings.get("orbit_easing","linear"),settings.get("max_orbit_step_degrees")).items()))
         key=identities.get(identity)
         if key is None:
             key=stage_cache_key("render",version,_prepare_scene_job(job,motion,**settings))
