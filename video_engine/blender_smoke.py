@@ -63,16 +63,18 @@ def render_blender_cpu_smoke(*,timeout=60):
         version=subprocess.check_output([exe,"--version"],timeout=10,text=True).splitlines()[0]
         return {"status":"pass","device":"CPU","resolution":size,"contrast":contrast,"bytes":output.stat().st_size,"blender":version}
 
-def _inspect_motion_pngs(root,frames,resolution,*,stats=None):
+def _inspect_motion_pngs(root,frames,resolution,*,stats=None,max_unique_png_bytes=None):
     """Reuse the two most recently decoded PNGs by inode and stat identity."""
     from PIL import Image,ImageChops,ImageStat
     from collections import OrderedDict
-    previous=None;previous_key=None;changes=[];sizes=[];unique={};decoded=0;recent=OrderedDict();pair_changes={}
+    if max_unique_png_bytes is not None and (type(max_unique_png_bytes) is not int or max_unique_png_bytes<1):raise ValueError("Invalid PNG byte budget")
+    previous=None;previous_key=None;changes=[];sizes=[];unique={};decoded=0;recent=OrderedDict();pair_changes={};unique_bytes=0
     for index in range(frames):
         path=root/("frame_%03d.png"%index)
         st=path.stat();sizes.append(st.st_size)
         inode=(st.st_dev,st.st_ino) if st.st_ino else path
-        unique[inode]=st.st_size
+        unique_bytes+=st.st_size-unique.get(inode,0);unique[inode]=st.st_size
+        if max_unique_png_bytes is not None and unique_bytes>max_unique_png_bytes:raise ValueError("Unique PNG byte budget exceeded")
         key=(inode,st.st_size,st.st_mtime_ns,st.st_ctime_ns)
         if previous is not None and key==previous_key:
             changes.append(0.)
@@ -100,7 +102,9 @@ def _median_denoise_image(im,edge_threshold=None):
     from PIL import Image,ImageChops,ImageFilter
     filtered=im.filter(ImageFilter.MedianFilter(3))
     if edge_threshold is None:return filtered
-    r,g,b=ImageChops.difference(im.convert("RGB"),filtered.convert("RGB")).split()
+    rgb=im if im.mode=="RGB" else im.convert("RGB")
+    filtered_rgb=filtered if filtered.mode=="RGB" else filtered.convert("RGB")
+    r,g,b=ImageChops.difference(rgb,filtered_rgb).split()
     delta=ImageChops.lighter(ImageChops.lighter(r,g),b)
     mask=delta.point([255 if v<=edge_threshold else 0 for v in range(256)])
     result=Image.composite(filtered,im,mask)
@@ -180,7 +184,7 @@ def plan_render_geometry(*,frames=4,fps=24,motion=None,reuse_static_frames=False
     return {"frames":frames,"planned_rendered_frames":sources.count(None),"validated_motion_geometries":len(validated),"reuse_sources":sources}
 
 
-def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion=None,output_path=None,resolution=(96,96),samples=2,camera="wide",lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False,denoise_edge_threshold=None,crf=None,encode_preset=None,noise_threshold=None,max_bounces=None,max_output_bytes=None,max_motion_input_bytes=None,max_unique_geometries=None):
+def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion=None,output_path=None,resolution=(96,96),samples=2,camera="wide",lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False,denoise_edge_threshold=None,crf=None,encode_preset=None,noise_threshold=None,max_bounces=None,max_output_bytes=None,max_motion_input_bytes=None,max_unique_geometries=None,max_unique_png_bytes=None):
     """Bounded CPU animation test of an original asset, not full-quality output."""
     if type(frames) is not int or not 2<=frames<=24 or type(fps) is not int or not 24<=fps<=60:
         raise ValueError("Invalid frame count or FPS")
@@ -189,6 +193,7 @@ def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion
         raise ValueError("Resolution must be even dimensions in 64..512")
     if type(samples) is not int or not 1<=samples<=32:raise ValueError("Invalid render sample count")
     if max_motion_input_bytes is not None and (type(max_motion_input_bytes) is not int or max_motion_input_bytes<1):raise ValueError("Invalid motion input byte budget")
+    if max_unique_png_bytes is not None and (type(max_unique_png_bytes) is not int or max_unique_png_bytes<1):raise ValueError("Invalid PNG byte budget")
     if max_output_bytes is not None and (not encode or type(max_output_bytes) is not int or max_output_bytes<1):raise ValueError("Invalid output byte budget")
     if max_bounces is not None and (type(max_bounces) is not int or not 1<=max_bounces<=12):raise ValueError("Invalid light bounce limit")
     if noise_threshold is not None and (type(noise_threshold) not in (int,float) or not math.isfinite(noise_threshold) or not 0<noise_threshold<=1):raise ValueError("Invalid adaptive noise threshold")
@@ -327,7 +332,7 @@ if lighting=="dramatic":
         if type(renders) is not int or not 1<=renders<=frames:raise ValueError("Invalid render count")
         denoised_frames=_median_denoise_frames(root,frames,denoise_edge_threshold) if denoise else 0
         stats={}
-        changes,sizes,unique,decoded=_inspect_motion_pngs(root,frames,(width,height),stats=stats)
+        changes,sizes,unique,decoded=_inspect_motion_pngs(root,frames,(width,height),stats=stats,max_unique_png_bytes=max_unique_png_bytes)
         if not changes or ((max(changes) if motion is not None else min(changes))<=min_motion_change and not (reuse_static_frames and renders==1)):raise ValueError("Motion frames did not change")
         report={"status":"pass","device":"CPU","frames":frames,"fps":fps,"resolution":[width,height],"samples":samples,"camera":camera,"lighting":lighting,"persistent_data":persistent_data,"png_compression":png_compression,"reuse_repeated_frames":reuse_repeated_frames,"rendered_frames":renders,"reused_frames":frames-renders,"arms":2 if motion is not None and motion.get("secondary_poses") is not None else 1,
                 "minimum_frame_change":min(changes),"mean_frame_change":sum(changes)/len(changes),"total_bytes":sum(sizes),"unique_png_bytes":sum(unique.values()),"unique_png_files":len(unique),"validated_png_decodes":decoded,"motion_input_bytes":input_bytes,**stats}
