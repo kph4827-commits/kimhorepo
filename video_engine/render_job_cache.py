@@ -86,11 +86,13 @@ def _orbit_job_settings(job,orbit_degrees,orbit_easing="linear",max_orbit_step_d
         settings["max_orbit_step_degrees"]=max_orbit_step_degrees
     return settings
 
-def _prepare_scene_job(job,motion,*,resolution=(96,96),samples=2,lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False,denoise_edge_threshold=None,crf=None,encode_preset=None,noise_threshold=None,max_bounces=None,render_threads=2,encode_threads=2,png_cache_frames=2,orbit_degrees=45,orbit_easing="linear",max_orbit_step_degrees=None,max_raw_rgb_bytes=None,max_png_cache_bytes=None,max_pixel_samples=None):
+def _prepare_scene_job(job,motion,*,resolution=(96,96),samples=2,lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False,denoise_edge_threshold=None,crf=None,encode_preset=None,noise_threshold=None,max_bounces=None,render_threads=2,encode_threads=2,png_cache_frames=2,orbit_degrees=45,orbit_easing="linear",max_orbit_step_degrees=None,max_raw_rgb_bytes=None,max_png_cache_bytes=None,max_pixel_samples=None,max_rendered_pixel_samples=None,surface_style="default"):
     resource_settings={"render_threads":render_threads,"encode_threads":encode_threads,"png_cache_frames":png_cache_frames}
     if any(type(v) is not int or not 1<=v<=8 for v in resource_settings.values()):raise ValueError("Invalid render resource setting")
     start,end,frames,fps=_validate_scene_job(job,motion)
-    guarded=any(v is not None for v in (max_raw_rgb_bytes,max_png_cache_bytes,max_pixel_samples))
+    if surface_style not in ("default","metallic","matte_ceramic"):raise ValueError("Invalid surface style")
+    if max_rendered_pixel_samples is not None and (type(max_rendered_pixel_samples) is not int or max_rendered_pixel_samples<1):raise ValueError("Invalid rendered pixel sample budget")
+    guarded=any(v is not None for v in (max_raw_rgb_bytes,max_png_cache_bytes,max_pixel_samples,max_rendered_pixel_samples))
     if guarded:
         from .blender_smoke import plan_preview_resources
         resources=plan_preview_resources(frames=frames,resolution=resolution,png_cache_frames=png_cache_frames,max_raw_rgb_bytes=max_raw_rgb_bytes,max_png_cache_bytes=max_png_cache_bytes,samples=samples,max_pixel_samples=max_pixel_samples)
@@ -106,6 +108,14 @@ def _prepare_scene_job(job,motion,*,resolution=(96,96),samples=2,lighting="neutr
     settings={"frames":frames,"fps":fps,"motion":sliced,"resolution":list(resolution),"samples":samples,
               "camera":job.get("camera","wide"),"lighting":lighting,"persistent_data":persistent_data,"png_compression":png_compression,"reuse_static_frames":reuse_static_frames}
     settings.update(_orbit_job_settings(job,orbit_degrees,orbit_easing,max_orbit_step_degrees))
+    if surface_style!="default":settings["surface_style"]=surface_style
+    if max_rendered_pixel_samples is not None:
+        from .blender_smoke import plan_render_geometry
+        if settings["camera"]=="orbit" and reuse_static_frames:raise ValueError("Orbit camera requires rendering each frame")
+        plan=plan_render_geometry(frames=frames,fps=fps,motion=sliced,reuse_static_frames=reuse_static_frames,reuse_repeated_frames=reuse_repeated_frames)
+        per_frame=resources["pixel_samples"]//frames
+        if plan["planned_rendered_frames"]*per_frame>max_rendered_pixel_samples:raise ValueError("Rendered pixel sample budget exceeded")
+        settings["max_rendered_pixel_samples"]=max_rendered_pixel_samples
     if guarded:
         if max_raw_rgb_bytes is not None:settings["max_raw_rgb_bytes"]=max_raw_rgb_bytes
         if max_pixel_samples is not None:settings["max_pixel_samples"]=max_pixel_samples
@@ -137,7 +147,7 @@ def _prepare_scene_job(job,motion,*,resolution=(96,96),samples=2,lighting="neutr
 
 def _visual_render_inputs(settings):
     """Preflight-only budgets do not alter image bytes; retain visual/effective settings."""
-    guards={"max_orbit_step_degrees","max_raw_rgb_bytes","max_pixel_samples"}
+    guards={"max_orbit_step_degrees","max_raw_rgb_bytes","max_pixel_samples","max_rendered_pixel_samples"}
     if not guards.intersection(settings):return settings
     return {k:v for k,v in settings.items() if k not in guards}
 
