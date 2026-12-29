@@ -214,7 +214,7 @@ def _publish_verified_mp4(output,output_path):
     return "staged_copy"
 
 
-def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion=None,output_path=None,resolution=(96,96),samples=2,camera="wide",lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False,denoise_edge_threshold=None,crf=None,encode_preset=None,noise_threshold=None,max_bounces=None,max_output_bytes=None,max_motion_input_bytes=None,max_unique_geometries=None,max_unique_png_bytes=None,render_threads=2,encode_threads=2,png_cache_frames=2,max_png_cache_bytes=None,orbit_degrees=45,orbit_frame_offset=0,orbit_total_frames=None):
+def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion=None,output_path=None,resolution=(96,96),samples=2,camera="wide",lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False,denoise_edge_threshold=None,crf=None,encode_preset=None,noise_threshold=None,max_bounces=None,max_output_bytes=None,max_motion_input_bytes=None,max_unique_geometries=None,max_unique_png_bytes=None,render_threads=2,encode_threads=2,png_cache_frames=2,max_png_cache_bytes=None,orbit_degrees=45,orbit_frame_offset=0,orbit_total_frames=None,orbit_easing="linear"):
     """Bounded CPU animation test of an original asset, not full-quality output."""
     if type(frames) is not int or not 2<=frames<=24 or type(fps) is not int or not 24<=fps<=60:
         raise ValueError("Invalid frame count or FPS")
@@ -244,6 +244,7 @@ def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion
     if camera=="duel_tracking" and (not isinstance(motion,dict) or motion.get("secondary_poses") is None):raise ValueError("Duel tracking requires secondary motion")
     if type(orbit_degrees) not in (int,float) or not math.isfinite(orbit_degrees) or not 1<=abs(orbit_degrees)<=180 or (camera!="orbit" and orbit_degrees!=45):raise ValueError("Invalid orbit sweep")
     if type(orbit_frame_offset) is not int or orbit_frame_offset<0 or (orbit_total_frames is not None and (type(orbit_total_frames) is not int or not 2<=orbit_total_frames<=100000)):raise ValueError("Invalid orbit frame window")
+    if orbit_easing not in ("linear","smooth") or (camera!="orbit" and orbit_easing!="linear"):raise ValueError("Invalid orbit easing")
     if camera!="orbit" and (orbit_frame_offset or orbit_total_frames is not None):raise ValueError("Orbit frame window requires orbit camera")
     orbit_total=frames if orbit_total_frames is None else orbit_total_frames
     if orbit_frame_offset+frames>orbit_total:raise ValueError("Invalid orbit frame window")
@@ -372,10 +373,18 @@ if lighting=="dramatic":
         tail=tail.replace('    segment(arm,pose["shoulder"],pose["elbow"])',
             '    focus=(Vector(pose["shoulder"])+Vector(pose["hand"])+Vector(secondary[index]["shoulder"])+Vector(secondary[index]["hand"]))/4\n    cam.rotation_euler=(focus-cam.location).to_track_quat("-Z","Y").to_euler()\n    segment(arm,pose["shoulder"],pose["elbow"])')
     if camera=="orbit":
-        orbit=f"""    angle=math.radians(-70+{orbit_degrees!r}*(index+{orbit_frame_offset})/({orbit_total}-1))
+        angles=[]
+        for i in range(frames):
+            if orbit_easing=="linear":angle=-70+orbit_degrees*(i+orbit_frame_offset)/(orbit_total-1)
+            else:
+                t=(i+orbit_frame_offset)/(orbit_total-1)
+                angle=-70+orbit_degrees*t*t*(3-2*t)
+            angles.append(angle)
+        # Precompute once in the host; generated Blender script and report share the same angles.
+        orbit="""    angle=math.radians(orbit_angles[index])
     cam.location=(7.2*math.cos(angle),7.2*math.sin(angle),3.3)
     cam.rotation_euler=(Vector((0,0,1.15))-cam.location).to_track_quat("-Z","Y").to_euler()"""
-        tail=tail.replace("    scene.frame_set(index+1)","    scene.frame_set(index+1)\n"+orbit)
+        tail=f"orbit_angles={angles!r}\n"+tail.replace("    scene.frame_set(index+1)","    scene.frame_set(index+1)\n"+orbit)
     adaptive="" if noise_threshold is None else f"\nscene.cycles.use_adaptive_sampling=True\nscene.cycles.adaptive_threshold={noise_threshold!r}\n"
     if max_bounces is not None:adaptive+=f"\nscene.cycles.max_bounces={max_bounces}\n"
     script_text=_SCENE.rsplit("bpy.ops.render.render(write_still=True)",1)[0]+f"\nscene.render.resolution_x={width}\nscene.render.resolution_y={height}\nscene.cycles.samples={samples}\nscene.render.use_persistent_data={persistent_data}\nscene.render.image_settings.compression={png_compression}\n"+adaptive+preset+tail
@@ -393,7 +402,7 @@ if lighting=="dramatic":
         if not changes or ((max(changes) if motion is not None else min(changes))<=min_motion_change and not (reuse_static_frames and renders==1)):raise ValueError("Motion frames did not change")
         report={"status":"pass","device":"CPU","frames":frames,"fps":fps,"resolution":[width,height],"samples":samples,"camera":camera,"lighting":lighting,"persistent_data":persistent_data,"png_compression":png_compression,"reuse_repeated_frames":reuse_repeated_frames,"rendered_frames":renders,"reused_frames":frames-renders,"arms":2 if motion is not None and motion.get("secondary_poses") is not None else 1,
                 "minimum_frame_change":min(changes),"mean_frame_change":sum(changes)/len(changes),"total_bytes":sum(sizes),"unique_png_bytes":sum(unique.values()),"unique_png_files":len(unique),"validated_png_decodes":decoded,"motion_input_bytes":input_bytes,**stats}
-        if camera=="orbit":report.update(orbit_degrees=orbit_degrees,orbit_frame_offset=orbit_frame_offset,orbit_total_frames=orbit_total,orbit_first_degrees=-70+orbit_degrees*orbit_frame_offset/(orbit_total-1),orbit_last_degrees=-70+orbit_degrees*(orbit_frame_offset+frames-1)/(orbit_total-1))
+        if camera=="orbit":report.update(orbit_degrees=orbit_degrees,orbit_frame_offset=orbit_frame_offset,orbit_total_frames=orbit_total,orbit_easing=orbit_easing,orbit_first_degrees=angles[0],orbit_last_degrees=angles[-1])
         if motion is not None:report["validated_motion_geometries"]=plan["validated_motion_geometries"]
         report["planned_rendered_frames"]=plan["planned_rendered_frames"]
         report["render_threads"]=render_threads
