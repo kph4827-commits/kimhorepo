@@ -260,11 +260,9 @@ def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion
     if type(frames) is not int or not 2<=frames<=24 or type(fps) is not int or not 24<=fps<=60:
         raise ValueError("Invalid frame count or FPS")
     if type(timeout) is not int or not 1<=timeout<=120:raise ValueError("Invalid timeout")
-    if not isinstance(resolution,(tuple,list)) or len(resolution)!=2 or any(type(v) is not int or not 64<=v<=512 or v%2 for v in resolution):
-        raise ValueError("Resolution must be even dimensions in 64..512")
-    if type(samples) is not int or not 1<=samples<=32:raise ValueError("Invalid render sample count")
+    resources=plan_preview_resources(frames=frames,resolution=resolution,png_cache_frames=png_cache_frames,max_png_cache_bytes=max_png_cache_bytes,max_raw_rgb_bytes=max_raw_rgb_bytes,samples=samples,max_pixel_samples=max_pixel_samples)
+    png_cache_frames=resources["png_cache_frames"]
     if any(type(t) is not int or not 1<=t<=8 for t in (render_threads,encode_threads)):raise ValueError("Invalid thread count")
-    if type(png_cache_frames) is not int or not 1<=png_cache_frames<=8:raise ValueError("Invalid PNG cache size")
     if max_motion_input_bytes is not None and (type(max_motion_input_bytes) is not int or max_motion_input_bytes<1):raise ValueError("Invalid motion input byte budget")
     if max_unique_png_bytes is not None and (type(max_unique_png_bytes) is not int or max_unique_png_bytes<1):raise ValueError("Invalid PNG byte budget")
     if max_output_bytes is not None and (not encode or type(max_output_bytes) is not int or max_output_bytes<1):raise ValueError("Invalid output byte budget")
@@ -293,8 +291,6 @@ def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion
     orbit_plan=plan_orbit_camera(frames=frames,orbit_degrees=orbit_degrees,orbit_frame_offset=orbit_frame_offset,orbit_total_frames=orbit_total,orbit_easing=orbit_easing,max_orbit_step_degrees=max_orbit_step_degrees) if camera=="orbit" else None
     if camera=="orbit" and reuse_static_frames:raise ValueError("Orbit camera requires rendering each frame")
     width,height=resolution
-    resources=plan_preview_resources(frames=frames,resolution=resolution,png_cache_frames=png_cache_frames,max_png_cache_bytes=max_png_cache_bytes,max_raw_rgb_bytes=max_raw_rgb_bytes,samples=samples,max_pixel_samples=max_pixel_samples)
-    png_cache_frames=resources["png_cache_frames"]
     if output_path is not None and not encode:raise ValueError("Output path requires encoding")
     if output_path is not None:
         output_path=Path(output_path)
