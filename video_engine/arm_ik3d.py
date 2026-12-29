@@ -176,9 +176,22 @@ def moving_shoulder_contract(keyframes,pole_direction,*,fps=24,upper=1.,lower=1.
     return _pose_contract(fps,world())
 
 def mirror_arm_motion(contract,*,axis="x",origin=0.):
-    """Reflect a canonical single-arm motion across a world-coordinate plane; no IK."""
+    """Reflect expanded or packed canonical single-arm motion; preserve format, no IK."""
     if axis not in ("x","y","z") or type(origin) not in (int,float) or not isfinite(origin) or abs(origin)>1e6:raise ValueError("Invalid mirror plane")
-    if not isinstance(contract,dict) or set(contract)!={"schema_version","fps","poses"} or contract["schema_version"]!=1 or type(contract["fps"]) is not int or not 24<=contract["fps"]<=60:raise ValueError("Expected canonical single-arm motion")
+    if not isinstance(contract,dict) or contract.get("schema_version")!=1 or type(contract.get("fps")) is not int or not 24<=contract["fps"]<=60:raise ValueError("Expected canonical single-arm motion")
+    if set(contract)=={"schema_version","fps","format","pose_rows"} and contract["format"]=="packed_pose_v1":
+        _check_motion_row_counts(contract,"pose_rows","secondary_rows",100000)
+        dim=("x","y","z").index(axis);out=[]
+        for row in contract["pose_rows"]:
+            if not isinstance(row,list) or len(row)!=10 or type(row[9]) is not bool:raise ValueError("Invalid pose row")
+            for start in (0,3,6):_validate_xyz(row[start:start+3])
+            reflected=row.copy()
+            for j in (dim,dim+3,dim+6):
+                reflected[j]=2*origin-row[j]
+                if abs(reflected[j])>1e6:raise ValueError("Mirrored joint exceeds bounds")
+            out.append(reflected)
+        return {**contract,"pose_rows":out}
+    if set(contract)!={"schema_version","fps","poses"}:raise ValueError("Expected canonical single-arm motion")
     poses=contract["poses"]
     if not isinstance(poses,list) or not 2<=len(poses)<=100000:raise ValueError("Invalid pose count")
     dim=("x","y","z").index(axis);out=[]
