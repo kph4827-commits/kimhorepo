@@ -19,3 +19,13 @@ class SceneSampleBudget(unittest.TestCase):
             self.assertEqual(r["peak_job_frames"],peak)
             self.assertEqual(r["peak_job_raw_rgb_bytes"],peak*64*64*3)
             self.assertEqual(r["peak_job_pixel_samples"],peak*64*64*2)
+
+    def test_peak_limits_are_independent_of_total_limits(self):
+        c=build_frame_scene_contract(["A"],[Scene(Shot("orbit",8/24,"orbit"),("A",))])
+        settings=dict(resolution=(64,64),samples=2,max_frames_per_job=4)
+        self.assertTrue(summarize_scene_render_budget(c,**settings,max_job_pixel_samples=32768,max_job_raw_rgb_bytes=49152)["passed"])
+        r=summarize_scene_render_budget(c,**settings,max_job_pixel_samples=32767,max_job_raw_rgb_bytes=49152)
+        self.assertFalse(r["passed"]);self.assertFalse(r["peak_job_pixel_sample_budget_passed"]);self.assertTrue(r["peak_job_rgb_budget_passed"])
+        self.assertFalse(summarize_scene_render_budget(c,**settings,max_job_raw_rgb_bytes=49151)["passed"])
+        for invalid in (True,0,1.5):
+            with self.assertRaisesRegex(ValueError,"per-job"):summarize_scene_render_budget(c,**settings,max_job_pixel_samples=invalid)

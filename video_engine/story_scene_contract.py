@@ -84,14 +84,16 @@ def summarize_orbit_requirements(contract,orbit_degrees,max_step_degrees,*,easin
     return {"passed":deficit==0,"orbit_scenes":rows,"additional_frames":deficit,"additional_seconds":deficit/contract["fps"]}
 
 
-def summarize_scene_render_budget(contract,*,max_frames_per_job=24,min_frames_per_job=1,resolution=(96,96),max_jobs=100000,max_raw_rgb_bytes=None,samples=2,max_pixel_samples=None):
-    """Read-only estimate of job count and raw RGB workload without job allocation."""
+def summarize_scene_render_budget(contract,*,max_frames_per_job=24,min_frames_per_job=1,resolution=(96,96),max_jobs=100000,max_raw_rgb_bytes=None,samples=2,max_pixel_samples=None,max_job_raw_rgb_bytes=None,max_job_pixel_samples=None):
+    """Read-only total and per-job workload estimates without job allocation."""
     if type(max_frames_per_job) is not int or type(min_frames_per_job) is not int or not 1<=min_frames_per_job<=max_frames_per_job<=240:raise ValueError("Invalid job frame limit")
     if type(max_jobs) is not int or not 1<=max_jobs<=100000:raise ValueError("Invalid job count limit")
     if not isinstance(resolution,(list,tuple)) or len(resolution)!=2 or any(type(x) is not int or not 1<=x<=4096 for x in resolution):raise ValueError("Invalid preview resolution")
     if type(samples) is not int or not 1<=samples<=32:raise ValueError("Invalid render sample count")
     if max_pixel_samples is not None and (type(max_pixel_samples) is not int or max_pixel_samples<1):raise ValueError("Invalid pixel sample budget")
     if max_raw_rgb_bytes is not None and (type(max_raw_rgb_bytes) is not int or max_raw_rgb_bytes<1):raise ValueError("Invalid raw RGB budget")
+    for limit in (max_job_raw_rgb_bytes,max_job_pixel_samples):
+        if limit is not None and (type(limit) is not int or limit<1):raise ValueError("Invalid per-job workload budget")
     if not isinstance(contract,dict) or contract.get("schema_version")!=1 or type(contract.get("fps")) is not int or not 1<=contract["fps"]<=120 or type(contract.get("frame_count")) is not int or not 1<=contract["frame_count"]<=100000:raise ValueError("Expected frame scene contract")
     scenes=contract.get("scenes")
     if not isinstance(scenes,list) or not 1<=len(scenes)<=512:raise ValueError("Invalid scene list")
@@ -109,9 +111,16 @@ def summarize_scene_render_budget(contract,*,max_frames_per_job=24,min_frames_pe
     pixels=cursor*frame_pixels;payload=pixels*3;pixel_samples=pixels*samples
     rgb_ok=max_raw_rgb_bytes is None or payload<=max_raw_rgb_bytes
     sample_ok=max_pixel_samples is None or pixel_samples<=max_pixel_samples
-    return {"jobs":jobs,"frames":cursor,"raw_rgb_bytes":payload,"pixel_samples":pixel_samples,
-            "peak_job_frames":peak_frames,"peak_job_raw_rgb_bytes":peak_frames*frame_pixels*3,"peak_job_pixel_samples":peak_frames*frame_pixels*samples,
-            "job_budget_passed":jobs<=max_jobs,"rgb_budget_passed":rgb_ok,"pixel_sample_budget_passed":sample_ok,"passed":jobs<=max_jobs and rgb_ok and sample_ok}
+    peak_rgb=peak_frames*frame_pixels*3;peak_samples=peak_frames*frame_pixels*samples
+    peak_rgb_ok=max_job_raw_rgb_bytes is None or peak_rgb<=max_job_raw_rgb_bytes
+    peak_sample_ok=max_job_pixel_samples is None or peak_samples<=max_job_pixel_samples
+    result={"jobs":jobs,"frames":cursor,"raw_rgb_bytes":payload,"pixel_samples":pixel_samples,
+            "peak_job_frames":peak_frames,"peak_job_raw_rgb_bytes":peak_rgb,"peak_job_pixel_samples":peak_samples,
+            "job_budget_passed":jobs<=max_jobs,"rgb_budget_passed":rgb_ok,"pixel_sample_budget_passed":sample_ok,
+            "passed":jobs<=max_jobs and rgb_ok and sample_ok and peak_rgb_ok and peak_sample_ok}
+    if max_job_raw_rgb_bytes is not None:result["peak_job_rgb_budget_passed"]=peak_rgb_ok
+    if max_job_pixel_samples is not None:result["peak_job_pixel_sample_budget_passed"]=peak_sample_ok
+    return result
 
 
 def scene_render_jobs(contract,*,max_frames_per_job=24,min_frames_per_job=1,max_jobs=100000,max_dialogue_windows=None,continuous_orbit=False):
