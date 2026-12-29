@@ -218,6 +218,21 @@ def reverse_arm_motion(contract):
     return _transform_single_arm(contract,reverse=True)
 
 
+def pingpong_arm_motion(contract,*,max_frames=100000):
+    """Return a forward/back loop without duplicate endpoint frames or IK solves."""
+    if type(max_frames) is not int or not 2<=max_frames<=100000:raise ValueError("Invalid loop frame budget")
+    if not isinstance(contract,dict):raise ValueError("Expected canonical single-arm motion")
+    key="pose_rows" if contract.get("format")=="packed_pose_v1" else "poses"
+    poses=contract.get(key)
+    if not isinstance(poses,list) or not 2<=len(poses) or 2*len(poses)-2>max_frames:raise ValueError("Loop frame budget exceeded")
+    # Validate/copy forward once. Copy only interior poses for the reverse leg.
+    result=_transform_single_arm(contract);rows=result[key]
+    if key=="pose_rows":back=[p.copy() for p in reversed(rows[1:-1])]
+    else:back=[{k:v.copy() if isinstance(v,list) else v for k,v in p.items()} for p in reversed(rows[1:-1])]
+    rows.extend(back)
+    return result
+
+
 def combine_bimanual_motion(primary,secondary,*,contact_distance=.15,release_distance=None,min_contact_frames=1,min_approach_speed=None,max_contact_events=None):
     """Flag close-hand contacts; optional release hysteresis avoids event chatter."""
     from copy import deepcopy
