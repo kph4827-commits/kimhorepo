@@ -562,3 +562,18 @@ box(""",1)
             if output_path is not None:
                 report["encoded"]["publication"]=_publish_verified_mp4(output,output_path)
         return report
+
+
+def recommend_motion_preview_samples(*,frames,fps,motion,resolution=(96,96),target_samples=8,min_samples=1,max_rendered_pixel_samples,reuse_static_frames=False,reuse_repeated_frames=False):
+    """Select a bounded sample count using actual exact-geometry render work.
+
+    It is a workload planner, not an assurance of perceptual quality. Never
+    silently reduce below min_samples or approximate/reuse distinct geometry.
+    """
+    if any(type(v) is not int for v in (target_samples,min_samples,max_rendered_pixel_samples)) or not 1<=min_samples<=target_samples<=32 or max_rendered_pixel_samples<1:raise ValueError("Invalid sample recommendation budget")
+    if not isinstance(resolution,(tuple,list)) or len(resolution)!=2 or any(type(v) is not int or not 64<=v<=1920 or v%2 for v in resolution) or resolution[0]*resolution[1]>1920*1080:raise ValueError("Invalid resolution")
+    geometry=plan_render_geometry(frames=frames,fps=fps,motion=motion,reuse_static_frames=reuse_static_frames,reuse_repeated_frames=reuse_repeated_frames)
+    pixels=resolution[0]*resolution[1];per_sample=pixels*geometry["planned_rendered_frames"]
+    selected=min(target_samples,max_rendered_pixel_samples//per_sample)
+    if selected<min_samples:raise ValueError("Minimum render samples exceed budget")
+    return {"samples":selected,"target_samples":target_samples,"planned_rendered_frames":geometry["planned_rendered_frames"],"planned_pixel_samples":selected*per_sample,"target_pixel_samples":target_samples*per_sample,"budget_pixel_samples":max_rendered_pixel_samples,"output_pixel_samples":frames*pixels*selected}
