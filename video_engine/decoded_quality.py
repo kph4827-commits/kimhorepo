@@ -275,7 +275,7 @@ def validate_render_delivery(path,*,width,height,frames,fps,max_dark_fraction=0.
     if hold_ranges is not None and not r["holds"]["passed"]:reasons.append("hold_motion")
     return {"passed":not reasons,"reasons":reasons,"inspection":r}
 
-def inspect_clip_seams(path,boundaries,*,max_change=.08,max_pixels=3840*2160,max_frames=None):
+def inspect_clip_seams(path,boundaries,*,max_change=.08,max_pixels=3840*2160,max_frames=None,region_px=None):
     """Measure normalized decoded RGB changes at specified frame boundaries."""
     from math import isfinite
     from itertools import islice
@@ -285,17 +285,25 @@ def inspect_clip_seams(path,boundaries,*,max_change=.08,max_pixels=3840*2160,max
     if not isfinite(max_change) or not 0<=max_change<=1:raise ValueError("Invalid seam limit")
     if max_frames is not None and (type(max_frames) is not int or max_frames<1):raise ValueError("Invalid seam frame limit")
     path,w,h,_=_metadata(path,max_pixels)
-    wanted=set(points);needed=wanted|{p-1 for p in points};measurements=[];previous=None;count=0
+    if region_px is not None:
+        if not isinstance(region_px,(list,tuple)) or len(region_px)!=4 or any(type(x) is not int for x in region_px):raise ValueError("Invalid seam region")
+        l,t,r,b=region_px
+        if not 0<=l<r<=w or not 0<=t<b<=h:raise ValueError("Invalid seam region")
+        region_px=tuple(region_px)
+    wanted=set(points);needed=wanted|{p-1 for p in points};measurements=[];previous=None;count=0;difference=None
     with closing(_decode_rgb(path,w,h)) as decoded:
         for i,image in enumerate(decoded):
             if max_frames is not None and i>=max_frames:raise ValueError("Seam frame limit exceeded")
-            current=np.asarray(image,dtype=np.uint8) if i in needed else None
+            current=np.asarray(image if region_px is None else image.crop(region_px),dtype=np.uint8) if i in needed else None
             if i in wanted:
-                change=float(rgb_difference(current,previous).mean()/255)
+                difference=rgb_difference(current,previous,out=difference)
+                change=float(difference.mean()/255)
                 measurements.append({"frame":i,"change":change,"passed":change<=max_change})
             previous=current;count=i+1
     if len(measurements)!=len(points):raise ValueError("Boundary outside decoded video")
-    return {"frames":count,"passed":all(m["passed"] for m in measurements),"seams":measurements}
+    result={"frames":count,"passed":all(m["passed"] for m in measurements),"seams":measurements}
+    if region_px is not None:result["region_px"]=list(region_px)
+    return result
 
 def region_motion_report(frames,region,*,active_threshold=.003):
     """Local RGB motion measurement for normalized (left, top, right, bottom)."""
