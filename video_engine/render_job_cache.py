@@ -151,20 +151,30 @@ def plan_scene_jobs(version,jobs,motion,*,max_jobs=32,max_total_frames=None,max_
     return {"jobs":len(jobs),"unique_jobs":len(groups),"job_keys":keys,"groups":[{"key":key,"job_indices":indices} for key,indices in groups.items()]}
 
 
-def iter_materialize_scene_jobs(cache_root,version,jobs,motion,*,max_jobs=32,max_total_frames=None,cache_only=False,max_output_bytes=None,max_total_output_bytes=None,max_cache_misses=None,**settings):
+def iter_materialize_scene_jobs(cache_root,version,jobs,motion,*,max_jobs=32,max_total_frames=None,cache_only=False,max_output_bytes=None,max_total_output_bytes=None,max_cache_misses=None,reuse_verified_jobs=False,**settings):
     """Bounded sequential batch; each clip can be resumed independently."""
+    # Opt-in snapshot: caller must keep verified artifacts immutable during iteration.
+    if type(reuse_verified_jobs) is not bool:raise ValueError("Invalid verified job reuse setting")
     _validate_output_budget(max_output_bytes);_validate_output_budget(max_total_output_bytes)
     if max_cache_misses is not None and (type(max_cache_misses) is not int or max_cache_misses<0):raise ValueError("Invalid cache miss budget")
     jobs,motion=_prepare_batch(jobs,motion,max_jobs,max_total_frames)
     renderer=settings.pop("renderer",None)
-    remaining=max_total_output_bytes;misses=0
+    remaining=max_total_output_bytes;misses=0;verified={}
+    from copy import deepcopy
     for job in jobs:
         if remaining is not None and remaining<=0:raise ValueError("Total output byte budget exhausted")
         limit=max_output_bytes
         if remaining is not None:limit=remaining if limit is None else min(limit,remaining)
         exhausted=max_cache_misses is not None and misses>=max_cache_misses
+        prepared=_prepare_scene_job(job,motion,**settings)
+        key=stage_cache_key("render",version,prepared) if reuse_verified_jobs else None
         try:
-            result=_materialize_prepared(cache_root,version,_prepare_scene_job(job,motion,**settings),renderer,cache_only=cache_only or exhausted,max_output_bytes=limit)
+            if key is not None and key in verified:
+                result=deepcopy(verified[key]);result["cache_hit"]=True
+                if limit is not None and result["manifest"]["artifact"]["bytes"]>limit:raise ValueError("Output byte budget exceeded")
+            else:
+                result=_materialize_prepared(cache_root,version,prepared,renderer,cache_only=cache_only or exhausted,max_output_bytes=limit)
+                if key is not None:verified[key]=deepcopy(result)
         except FileNotFoundError as e:
             if exhausted and not cache_only:raise ValueError("Cache miss budget exhausted") from e
             raise
