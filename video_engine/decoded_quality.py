@@ -78,13 +78,14 @@ def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2
         result["av_alignment"]=inspect_av_alignment(path,tolerance_ms=av_tolerance_ms,require_audio=require_audio)
     return result
 
-def compare_mp4(path,reference_frames,*,max_pixels=3840*2160,structural=False,block=8,max_frames=None,max_mean_mae=None,max_frame_mae=None,max_bad_frame_fraction=None,max_consecutive_bad_frames=None,min_psnr_db=None,min_frame_psnr_db=None,region_px=None,pixel_error_threshold=None,max_error_pixel_fraction=None,max_worst_error_pixel_fraction=None,min_worst_block_ssim=None,min_exact_frame_fraction=None,exact_prefilter=False):
+def compare_mp4(path,reference_frames,*,max_pixels=3840*2160,structural=False,block=8,max_frames=None,max_mean_mae=None,max_frame_mae=None,max_bad_frame_fraction=None,max_consecutive_bad_frames=None,min_psnr_db=None,min_frame_psnr_db=None,region_px=None,pixel_error_threshold=None,max_error_pixel_fraction=None,max_worst_error_pixel_fraction=None,min_worst_block_ssim=None,min_exact_frame_fraction=None,exact_prefilter=False,max_compared_rgb_bytes=None):
     """Compare decoded RGB to exact, ordered reference images. One frame at a time.
 
     MSE/MAE and aggregate PSNR measure pixel error, not perceived quality.
     Reference frame count and dimensions must match the decoded stream.
     """
     if max_frames is not None and (type(max_frames) is not int or max_frames<1):raise ValueError("Invalid comparison frame limit")
+    if max_compared_rgb_bytes is not None and (type(max_compared_rgb_bytes) is not int or max_compared_rgb_bytes<1):raise ValueError("Invalid compared RGB budget")
     from math import isfinite
     if type(exact_prefilter) is not bool:raise ValueError("Invalid exact prefilter policy")
     if min_exact_frame_fraction is not None and (type(min_exact_frame_fraction) not in (int,float) or not isfinite(min_exact_frame_fraction) or not 0<=min_exact_frame_fraction<=1):raise ValueError("Invalid exact frame fraction")
@@ -106,6 +107,9 @@ def compare_mp4(path,reference_frames,*,max_pixels=3840*2160,structural=False,bl
         l,t,r,b=region_px
         if not 0<=l<r<=w or not 0<=t<b<=h:raise ValueError("Invalid pixel region")
         region_px=tuple(region_px);pixels=(r-l)*(b-t)*3
+    pair_bytes=2*pixels
+    pair_limit=None if max_compared_rgb_bytes is None else max_compared_rgb_bytes//pair_bytes
+    if pair_limit is not None and pair_limit<1:raise ValueError("Compared RGB budget exceeded")
     count=bad_frames=bad_run=longest_bad_run=error_pixels=exact_frames=0;squared=absolute=similarity=0.;error=pixel_max=pixel_mask=None
     worst_error_count=-1;worst_error_pixel_frame=0
     worst_squared=-1.;worst_squared_frame=0
@@ -116,6 +120,7 @@ def compare_mp4(path,reference_frames,*,max_pixels=3840*2160,structural=False,bl
             if ref is missing or actual is missing:raise ValueError("Reference/decoded frame count mismatch")
             if ref.size!=(w,h):raise ValueError("Reference size mismatch")
             if max_frames is not None and count>=max_frames:raise ValueError("Comparison frame limit exceeded")
+            if pair_limit is not None and count>=pair_limit:raise ValueError("Compared RGB budget exceeded")
             if region_px is not None:ref,actual=ref.crop(region_px),actual.crop(region_px)
             rgb=ref if ref.mode=="RGB" else ref.convert("RGB")
             lhs,rhs=np.asarray(rgb,dtype=np.uint8),np.asarray(actual,dtype=np.uint8)
@@ -157,6 +162,7 @@ def compare_mp4(path,reference_frames,*,max_pixels=3840*2160,structural=False,bl
     result={"width":w,"height":h,"codec":codec,"frames":count,"mse":mse,"mae":absolute/values,
             "psnr_db":10*log10(255**2/mse) if mse else None,"exact":mse==0}
     if region_px is not None:result["region_px"]=list(region_px)
+    if max_compared_rgb_bytes is not None:result["compared_rgb_bytes"]=count*pair_bytes
     result.update(worst_frame_mae=worst_mae,worst_mae_frame=worst_mae_frame)
     if structural:
         result.update(block_luma_ssim=similarity/count,worst_frame_block_ssim=worst_ssim,
