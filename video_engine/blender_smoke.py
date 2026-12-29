@@ -214,7 +214,7 @@ def _publish_verified_mp4(output,output_path):
     return "staged_copy"
 
 
-def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion=None,output_path=None,resolution=(96,96),samples=2,camera="wide",lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False,denoise_edge_threshold=None,crf=None,encode_preset=None,noise_threshold=None,max_bounces=None,max_output_bytes=None,max_motion_input_bytes=None,max_unique_geometries=None,max_unique_png_bytes=None,render_threads=2,encode_threads=2,png_cache_frames=2):
+def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion=None,output_path=None,resolution=(96,96),samples=2,camera="wide",lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False,denoise_edge_threshold=None,crf=None,encode_preset=None,noise_threshold=None,max_bounces=None,max_output_bytes=None,max_motion_input_bytes=None,max_unique_geometries=None,max_unique_png_bytes=None,render_threads=2,encode_threads=2,png_cache_frames=2,max_png_cache_bytes=None):
     """Bounded CPU animation test of an original asset, not full-quality output."""
     if type(frames) is not int or not 2<=frames<=24 or type(fps) is not int or not 24<=fps<=60:
         raise ValueError("Invalid frame count or FPS")
@@ -238,11 +238,15 @@ def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion
     if crf is not None and (not encode or type(crf) is not int or not 0<=crf<=51):raise ValueError("Invalid encoding CRF")
     if type(denoise) is not bool:raise ValueError("Invalid denoise setting")
     if denoise_edge_threshold is not None and (not denoise or type(denoise_edge_threshold) is not int or not 0<=denoise_edge_threshold<=255):raise ValueError("Invalid denoise edge threshold")
-    if camera not in ("wide","medium","close","tracking","low_angle","duel_tracking","high_angle","side_profile") or lighting not in ("neutral","dramatic","studio","moonlight"):
+    if camera not in ("wide","medium","close","tracking","low_angle","duel_tracking","high_angle","side_profile","orbit") or lighting not in ("neutral","dramatic","studio","moonlight"):
         raise ValueError("Invalid camera or lighting preset")
     if camera in ("tracking","duel_tracking") and motion is None:raise ValueError("Tracking requires joint motion")
     if camera=="duel_tracking" and (not isinstance(motion,dict) or motion.get("secondary_poses") is None):raise ValueError("Duel tracking requires secondary motion")
+    if camera=="orbit" and reuse_static_frames:raise ValueError("Orbit camera requires rendering each frame")
     width,height=resolution
+    if max_png_cache_bytes is not None:
+        if type(max_png_cache_bytes) is not int or max_png_cache_bytes<width*height*3:raise ValueError("Invalid decoded PNG cache byte budget")
+        png_cache_frames=min(png_cache_frames,max_png_cache_bytes//(width*height*3))
     if output_path is not None and not encode:raise ValueError("Output path requires encoding")
     if output_path is not None:
         output_path=Path(output_path)
@@ -362,6 +366,11 @@ if lighting=="dramatic":
     if camera=="duel_tracking":
         tail=tail.replace('    segment(arm,pose["shoulder"],pose["elbow"])',
             '    focus=(Vector(pose["shoulder"])+Vector(pose["hand"])+Vector(secondary[index]["shoulder"])+Vector(secondary[index]["hand"]))/4\n    cam.rotation_euler=(focus-cam.location).to_track_quat("-Z","Y").to_euler()\n    segment(arm,pose["shoulder"],pose["elbow"])')
+    if camera=="orbit":
+        orbit=f"""    angle=math.radians(-70+45*index/({frames}-1))
+    cam.location=(7.2*math.cos(angle),7.2*math.sin(angle),3.3)
+    cam.rotation_euler=(Vector((0,0,1.15))-cam.location).to_track_quat("-Z","Y").to_euler()"""
+        tail=tail.replace("    scene.frame_set(index+1)","    scene.frame_set(index+1)\n"+orbit)
     adaptive="" if noise_threshold is None else f"\nscene.cycles.use_adaptive_sampling=True\nscene.cycles.adaptive_threshold={noise_threshold!r}\n"
     if max_bounces is not None:adaptive+=f"\nscene.cycles.max_bounces={max_bounces}\n"
     script_text=_SCENE.rsplit("bpy.ops.render.render(write_still=True)",1)[0]+f"\nscene.render.resolution_x={width}\nscene.render.resolution_y={height}\nscene.cycles.samples={samples}\nscene.render.use_persistent_data={persistent_data}\nscene.render.image_settings.compression={png_compression}\n"+adaptive+preset+tail
