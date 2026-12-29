@@ -191,12 +191,18 @@ class FrameTimeline:
     def _validate_render_bounds(self,max_frames,min_frames,max_jobs,camera_override):
         if not 24<=self.fps<=60 or type(max_frames) is not int or type(min_frames) is not int or not 2<=min_frames<=max_frames<=24 or type(max_jobs) is not int or not 1<=max_jobs<=32:raise ValueError("Invalid render job bounds")
         if camera_override is not None and camera_override not in _CAMERAS:raise ValueError("Invalid camera override")
-    def iter_render_jobs(self,start,end,*,max_frames=24,min_frames=2,max_jobs=32,shot_names=None,camera_override=None,max_total_frames=None,camera_names=None,transition_names=None):
+    def iter_render_jobs(self,start,end,*,max_frames=24,min_frames=2,max_jobs=32,shot_names=None,camera_override=None,max_total_frames=None,camera_names=None,transition_names=None,continuous_orbit=False):
         """Yield bounded render-cache compatible jobs directly from shot spans."""
+        if type(continuous_orbit) is not bool:raise ValueError("Invalid continuous orbit setting")
+        from bisect import bisect_right
         self._validate_render_bounds(max_frames,min_frames,max_jobs,camera_override)
         for shot,first,last,local in self.iter_batches(start,end,max_frames=max_frames,min_frames=min_frames,max_batches=max_jobs,shot_names=shot_names,max_total_frames=max_total_frames,camera_names=camera_names,transition_names=transition_names):
-            yield {"shot_name":shot.name,"camera":shot.camera if camera_override is None else camera_override,"fps":self.fps,"start_frame":first,
+            job={"shot_name":shot.name,"camera":shot.camera if camera_override is None else camera_override,"fps":self.fps,"start_frame":first,
                    "end_frame_exclusive":last,"frames":last-first,"scene_start_frame":local}
+            if continuous_orbit and job["camera"]=="orbit":
+                shot_index=bisect_right(self.ends,first)
+                job.update(orbit_frame_offset=local,orbit_total_frames=self.ends[shot_index]-(first-local))
+            yield job
 
     def summarize_render_jobs(self,start,end,*,include_shots=False,include_transitions=False,max_frames=24,min_frames=2,max_jobs=32,shot_names=None,camera_override=None,max_total_frames=None,camera_names=None,transition_names=None):
         """Count work directly from shot spans; no per-job dictionaries or loops."""
