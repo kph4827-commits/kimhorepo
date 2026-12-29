@@ -244,15 +244,18 @@ def materialize_character_assets(cache_root, character_id, prompt, seed, *,
             "manifest": manifest, "assets": {name: dest/name for name in names}}
 
 
-def bind_scene_character_assets(cache_root,scene_contract,bindings,*,max_total_asset_bytes=_MAX_ASSET_BYTES):
+def bind_scene_character_assets(cache_root,scene_contract,bindings,*,max_total_asset_bytes=_MAX_ASSET_BYTES,required_dimension=None):
     """Resolve a storyboard's cast into a JSON-ready, verified asset plan.
 
     Each used character is checked once regardless of scene count. The
     artifact keys are stable, portable across a shared cache and do not
-    expose machine-specific paths. No renderer or story mutation occurs.
+    expose machine-specific paths. A 3D-only consumer can fail closed instead
+    of accidentally accepting procedural 2D previews. No story mutation occurs.
     """
     if type(max_total_asset_bytes) is not int or not 1<=max_total_asset_bytes<=_MAX_ASSET_BYTES:
         raise ValueError("Invalid character scene byte budget")
+    if required_dimension not in (None,"2d","3d"):
+        raise ValueError("Invalid required character dimension")
     if (not isinstance(scene_contract,dict) or scene_contract.get("schema_version")!=1 or
             scene_contract.get("type")!="kimho_scene_contract" or not isinstance(bindings,dict)):
         raise ValueError("Invalid character scene contract")
@@ -282,8 +285,12 @@ def bind_scene_character_assets(cache_root,scene_contract,bindings,*,max_total_a
         if bundle["character_id"]!=cid:
             raise ValueError("Character asset ID mismatch")
         manifest=bundle["manifest"]
+        if required_dimension is not None and manifest["request"]["dimension"]!=required_dimension:
+            raise ValueError("Character asset dimension mismatch")
         files=manifest["assets"]
         remaining-=sum(data["bytes"] for data in files.values())
         assets[cid]={"cache_key":bundle["cache_key"],"dimension":manifest["request"]["dimension"],"assets":files}
-    return {"schema_version":1,"type":"kimho_scene_character_assets","characters":assets,
+    result={"schema_version":1,"type":"kimho_scene_character_assets","characters":assets,
             "scenes":rows,"verified_characters":len(assets),"asset_bytes":max_total_asset_bytes-remaining}
+    if required_dimension is not None:result["required_dimension"]=required_dimension
+    return result

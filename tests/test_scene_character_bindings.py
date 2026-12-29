@@ -49,3 +49,15 @@ class SceneCharacterBindingTests(unittest.TestCase):
             contract["scenes"].append({"id":"scene_1","character_ids":[]})
             with self.assertRaisesRegex(ValueError,"Invalid scene"):
                 c.bind_scene_character_assets(d,contract,{})
+
+
+    def test_3d_consumer_cannot_silently_use_2d_preview(self):
+        with tempfile.TemporaryDirectory() as d:
+            a=c.materialize_character_assets(d,"character_a","explorer",1,views=["front"])
+            b=c.materialize_character_assets(d,"character_b","mechanic",2,views=["front"])
+            opts={"character_a":a["cache_key"],"character_b":b["cache_key"]}
+            self.assertEqual(c.bind_scene_character_assets(d,self.contract,opts,required_dimension="2d")["required_dimension"],"2d")
+            with self.assertRaisesRegex(ValueError,"dimension mismatch"):
+                c.bind_scene_character_assets(d,self.contract,opts,required_dimension="3d")
+            with self.assertRaisesRegex(ValueError,"required character dimension"):
+                c.bind_scene_character_assets(d,self.contract,opts,required_dimension="fake")
