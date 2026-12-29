@@ -126,17 +126,24 @@ def _prepare_scene_job(job,motion,*,resolution=(96,96),samples=2,lighting="neutr
     # Nonvisual dialogue/transition metadata is deliberately not rendered here.
     return settings
 
+def _visual_render_inputs(settings):
+    """Angular speed guard is validated pre-cache and cannot alter image bytes."""
+    if "max_orbit_step_degrees" not in settings:return settings
+    return {k:v for k,v in settings.items() if k!="max_orbit_step_degrees"}
+
+
 def _materialize_prepared(cache_root,version,settings,renderer,*,cache_only=False,max_output_bytes=None,key=None):
     if renderer is None and not cache_only:
         from .blender_smoke import render_blender_motion_smoke
         renderer=render_blender_motion_smoke
     render=lambda p:renderer(**settings,output_path=p,encode=True)
-    if key is None:return materialize_render_job(cache_root,version,settings,render,cache_only=cache_only,max_output_bytes=max_output_bytes)
+    inputs=_visual_render_inputs(settings)
+    if key is None:return materialize_render_job(cache_root,version,inputs,render,cache_only=cache_only,max_output_bytes=max_output_bytes)
     if type(cache_only) is not bool:raise ValueError("Invalid cache-only policy")
     _validate_output_budget(max_output_bytes)
     root=Path(cache_root)
     if not cache_only:root.mkdir(parents=True,exist_ok=True)
-    return _materialize_keyed(root,key,version,settings,render,cache_only=cache_only,max_output_bytes=max_output_bytes)
+    return _materialize_keyed(root,key,version,inputs,render,cache_only=cache_only,max_output_bytes=max_output_bytes)
 
 def materialize_scene_job(cache_root,version,job,motion,*,renderer=None,cache_only=False,max_output_bytes=None,**settings):
     prepared=_prepare_scene_job(job,motion,**settings)
@@ -174,7 +181,7 @@ def plan_scene_jobs(version,jobs,motion,*,max_jobs=32,max_total_frames=None,max_
         identity=(job["start_frame"],job["end_frame_exclusive"],job["fps"],camera,tuple(_orbit_job_settings(job,settings.get("orbit_degrees",45),settings.get("orbit_easing","linear"),settings.get("max_orbit_step_degrees")).items()))
         key=identities.get(identity)
         if key is None:
-            key=stage_cache_key("render",version,_prepare_scene_job(job,motion,**settings))
+            key=stage_cache_key("render",version,_visual_render_inputs(_prepare_scene_job(job,motion,**settings)))
             identities[identity]=key
         keys.append(key);groups.setdefault(key,[]).append(i)
         if max_unique_jobs is not None and len(groups)>max_unique_jobs:raise ValueError("Unique render job budget exceeded")
@@ -197,7 +204,7 @@ def iter_materialize_scene_jobs(cache_root,version,jobs,motion,*,max_jobs=32,max
         if remaining is not None:limit=remaining if limit is None else min(limit,remaining)
         exhausted=max_cache_misses is not None and misses>=max_cache_misses
         prepared=_prepare_scene_job(job,motion,**settings)
-        key=stage_cache_key("render",version,prepared) if reuse_verified_jobs else None
+        key=stage_cache_key("render",version,_visual_render_inputs(prepared)) if reuse_verified_jobs else None
         try:
             if key is not None and key in verified:
                 result=deepcopy(verified[key]);result["cache_hit"]=True
@@ -224,9 +231,9 @@ def inspect_scene_cache(cache_root,version,job,motion,*,max_output_bytes=None,**
     return _inspect_prepared(cache_root,version,prepared,max_output_bytes=max_output_bytes)
 
 def _inspect_prepared(cache_root,version,prepared,*,max_output_bytes,key=None):
-    if key is None:key=stage_cache_key("render",version,prepared)
+    if key is None:key=stage_cache_key("render",version,_visual_render_inputs(prepared))
     try:
-        result=_materialize_keyed(Path(cache_root),key,version,prepared,None,cache_only=True,max_output_bytes=max_output_bytes)
+        result=_materialize_keyed(Path(cache_root),key,version,_visual_render_inputs(prepared),None,cache_only=True,max_output_bytes=max_output_bytes)
     except FileNotFoundError:
         return {"cache_hit":False,"cache_key":key}
     return {"cache_hit":True,"cache_key":result["manifest"]["cache_key"],"bytes":result["manifest"]["artifact"]["bytes"]}
@@ -251,7 +258,7 @@ def inspect_scene_jobs_cache(cache_root,version,jobs,motion,*,max_jobs=32,max_to
         limit=max_output_bytes
         total_limited=remaining is not None and (limit is None or remaining<limit)
         if total_limited:limit=remaining
-        key=stage_cache_key("render",version,prepared) if reuse_verified_keys else None
+        key=stage_cache_key("render",version,_visual_render_inputs(prepared)) if reuse_verified_keys else None
         try:
             if key is not None and key in verified:
                 r=verified[key]
