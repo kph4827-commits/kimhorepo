@@ -290,7 +290,7 @@ def compare_timed_mp4(path,reference,*,tolerance_ms=1.,max_frame_mae=8.,relative
         result.update(shots.report());result["passed"]=result["passed"] and result["shot_coverage"]["coverage_passed"]
     return result
 
-def validate_render_delivery(path,*,width,height,frames,fps,max_dark_fraction=0.,max_flicker_candidates=0,regions=None,hold_ranges=None,max_hold_change=.003,max_longest_static_pairs=None,max_decoded_rgb_bytes=None):
+def validate_render_delivery(path,*,width,height,frames,fps,max_dark_fraction=0.,max_flicker_candidates=0,regions=None,hold_ranges=None,max_hold_change=.003,max_longest_static_pairs=None,max_decoded_rgb_bytes=None,min_region_active_fraction=None):
     """Check actual decoded delivery against a requested CFR video format."""
     from math import isfinite
     if any(type(v) is not int or v<1 for v in (width,height,frames,fps)) or frames<2 or fps>120:
@@ -298,6 +298,7 @@ def validate_render_delivery(path,*,width,height,frames,fps,max_dark_fraction=0.
     if not isfinite(max_dark_fraction) or not 0<=max_dark_fraction<=1 or type(max_flicker_candidates) is not int or max_flicker_candidates<0:
         raise ValueError("Invalid quality limits")
     if max_longest_static_pairs is not None and (type(max_longest_static_pairs) is not int or max_longest_static_pairs<0):raise ValueError("Invalid static run limit")
+    if min_region_active_fraction is not None and (not isinstance(regions,dict) or not isinstance(min_region_active_fraction,dict) or not set(min_region_active_fraction)<=set(regions) or any(type(v) not in (int,float) or not isfinite(v) or not 0<=v<=1 for v in min_region_active_fraction.values())):raise ValueError("Invalid region active fraction limits")
     options={} if max_decoded_rgb_bytes is None else {"max_decoded_rgb_bytes":max_decoded_rgb_bytes}
     r=inspect_mp4(path,expected_fps=fps,luminance=True,regions=regions,hold_ranges=hold_ranges,max_hold_change=max_hold_change,**options)
     reasons=[]
@@ -310,6 +311,9 @@ def validate_render_delivery(path,*,width,height,frames,fps,max_dark_fraction=0.
     if hold_ranges is not None and not r["holds"]["passed"]:reasons.append("hold_motion")
     # Opt-in global freeze limit; intentional holds count toward the run.
     if max_longest_static_pairs is not None and r["quality"]["longest_static_pairs"]>max_longest_static_pairs:reasons.append("static_run")
+    if min_region_active_fraction is not None:
+        for name,limit in min_region_active_fraction.items():
+            if r["regions"][name]["active_fraction"]<limit:reasons.append("region_motion:"+name)
     return {"passed":not reasons,"reasons":reasons,"inspection":r}
 
 def inspect_clip_seams(path,boundaries,*,max_change=.08,max_pixels=3840*2160,max_frames=None,region_px=None,stop_after_last_boundary=False,exact_prefilter=False,include_summary=False,context_pairs=0,max_context_ratio=None,max_decoded_rgb_bytes=None):
