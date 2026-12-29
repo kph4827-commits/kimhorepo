@@ -9,7 +9,7 @@ import numpy as np
 from PIL import Image
 from .temporal_quality import TemporalAccumulator,LuminanceAccumulator,rgb_difference
 from .structural_quality import block_luma_ssim
-from .frame_timing import inspect_frame_timing,inspect_vfr_timing,inspect_timestamp_alignment
+from .frame_timing import inspect_frame_timing,inspect_vfr_timing,inspect_timestamp_alignment,_video_pts
 from .av_alignment import inspect_av_alignment
 
 def _metadata(path,max_pixels):
@@ -199,15 +199,17 @@ def compare_mp4(path,reference_frames,*,max_pixels=3840*2160,structural=False,bl
         result.update(worst_pixel_fraction_passed=worst_passed,passed=result["passed"] and worst_passed)
     return result
 
-def compare_encoded_mp4(path,reference_path,*,max_pixels=3840*2160,max_frames=None,max_decoded_rgb_bytes=None,**options):
+def compare_encoded_mp4(path,reference_path,*,max_pixels=3840*2160,max_frames=None,max_decoded_rgb_bytes=None,require_timing_match=False,timestamp_tolerance_ms=1.,relative_timestamps=True,**options):
     """Stream two encoded videos by frame index; optional full RGB metric workload cap.
 
     This measures agreement with a chosen reference, not perceptual quality.
-    Timing alignment is separate; both streams must have equal frame count/size.
+    Optional timing gate compares actual decoded PTS; both streams must have equal frame count/size.
     The full-frame budget is distinct from compare_mp4's optional cropped budget.
     """
     if max_frames is not None and (type(max_frames) is not int or max_frames<1):raise ValueError("Invalid comparison frame limit")
     if max_decoded_rgb_bytes is not None and (type(max_decoded_rgb_bytes) is not int or max_decoded_rgb_bytes<1):raise ValueError("Invalid decoded pair RGB budget")
+    from math import isfinite
+    if type(require_timing_match) is not bool or type(relative_timestamps) is not bool or type(timestamp_tolerance_ms) not in (int,float) or not isfinite(timestamp_tolerance_ms) or timestamp_tolerance_ms<0:raise ValueError("Invalid encoded comparison timing policy")
     path,w,h,_=_metadata(path,max_pixels)
     reference,rw,rh,codec=_metadata(reference_path,max_pixels)
     if (w,h)!=(rw,rh):raise ValueError("Reference size mismatch")
@@ -220,6 +222,13 @@ def compare_encoded_mp4(path,reference_path,*,max_pixels=3840*2160,max_frames=No
     with closing(_decode_rgb(reference,w,h)) as frames:
         result=compare_mp4(path,frames,max_pixels=max_pixels,max_frames=cap,**options)
     result["reference_codec"]=codec
+    if require_timing_match:
+        with closing(_video_pts(reference)) as stamps:
+            alignment=inspect_timestamp_alignment(path,stamps,tolerance_ms=timestamp_tolerance_ms,relative=relative_timestamps,max_frames=cap if cap is not None else 100000)
+        timing_ok=alignment["passed"] and alignment["reference_frames"]==alignment["decoded_frames"]==result["frames"]
+        result["timestamp_alignment"]=alignment
+        result["timing_passed"]=timing_ok
+        result["passed"]=result.get("passed",True) and timing_ok
     if max_decoded_rgb_bytes is not None:result["processed_decoded_rgb_bytes"]=result["frames"]*pair_bytes
     return result
 
