@@ -82,6 +82,7 @@ class FrameTimeline:
         if type(max_frames) is not int or not 1<=max_frames<=100000:raise ValueError("Invalid frame limit")
         self.ranges=tuple(timeline.frame_ranges(fps));self.fps=fps
         self.ends=tuple(end for _,_,end in self.ranges)
+        self._shot_names=frozenset(shot.name for shot,_,_ in self.ranges)
         self.frame_count=self.ends[-1]
         if self.frame_count>max_frames:raise ValueError("Timeline frame limit exceeded")
     def at(self,frame):
@@ -99,7 +100,7 @@ class FrameTimeline:
         if shot_names is not None:
             if not isinstance(shot_names,(list,tuple,set,frozenset)) or not 1<=len(shot_names)<=512 or any(not isinstance(name,str) or not name for name in shot_names):raise ValueError("Invalid shot selection")
             shot_names=frozenset(shot_names)
-            if not shot_names.issubset(shot.name for shot,_,_ in self.ranges):raise ValueError("Unknown shot selection")
+            if not shot_names.issubset(self._shot_names):raise ValueError("Unknown shot selection")
         if start==end:return
         index=bisect_right(self.ends,start)
         while index<len(self.ranges):
@@ -147,11 +148,16 @@ class FrameTimeline:
             yield {"shot_name":shot.name,"camera":shot.camera if camera_override is None else camera_override,"fps":self.fps,"start_frame":first,
                    "end_frame_exclusive":last,"frames":last-first,"scene_start_frame":local}
 
-    def summarize_render_jobs(self,start,end,**settings):
+    def summarize_render_jobs(self,start,end,*,include_shots=False,**settings):
         """Count selected render jobs and frames by camera without retaining job dictionaries."""
-        count=frames=0;cameras={}
+        if type(include_shots) is not bool:raise ValueError("Invalid shot summary setting")
+        count=frames=0;cameras={};shots={}
         for job in self.iter_render_jobs(start,end,**settings):
             count+=1;frames+=job["frames"]
             camera=job["camera"]
             cameras[camera]=cameras.get(camera,0)+job["frames"]
-        return {"jobs":count,"frames":frames,"camera_frames":cameras,"fps":self.fps}
+            if include_shots:
+                name=job["shot_name"];shots[name]=shots.get(name,0)+job["frames"]
+        result={"jobs":count,"frames":frames,"camera_frames":cameras,"fps":self.fps}
+        if include_shots:result["shot_frames"]=shots
+        return result
