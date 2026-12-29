@@ -351,6 +351,21 @@ def unpack_scene_render_plan(plan,*,max_jobs=100000):
     return out
 
 
+def _cue_mix_stats(cues):
+    """Sweep interval boundaries; no array proportional to audio duration."""
+    edges={};input_samples=0
+    for cue in cues:
+        a,b=cue["start_sample"],cue["end_sample_exclusive"]
+        edges[a]=edges.get(a,0)+1;edges[b]=edges.get(b,0)-1
+        input_samples+=b-a
+    active=peak=covered=overlap=previous=0
+    for position,change in sorted(edges.items()):
+        if active:covered+=position-previous
+        if active>1:overlap+=position-previous
+        active+=change;peak=max(peak,active);previous=position
+    return {"max_overlap":peak,"covered_samples":covered,"overlap_samples":overlap,"input_samples":input_samples}
+
+
 def plan_scene_audio_cues(jobs,events,*,sample_rate=48000,max_events=1024,max_total_frames=768,max_overlap=None,include_mix_stats=False,scene_gain_milli=None,reject_cross_scene_cues=False):
     """Map bounded global frame intervals to integer sample intervals.
 
@@ -401,28 +416,19 @@ def plan_scene_audio_cues(jobs,events,*,sample_rate=48000,max_events=1024,max_to
     cues.sort(key=lambda c:(c["start_frame"],c["id"]))
     result={"sample_rate":sample_rate,"fps":fps,"frames":frames,"total_samples":sample(frames),"cues":cues}
     if include_mix_stats or max_overlap is not None:
-        # Sweep boundaries rather than allocating an array per audio sample.
-        edges={}
-        for cue in cues:
-            a,b=cue["start_sample"],cue["end_sample_exclusive"]
-            edges[a]=edges.get(a,0)+1;edges[b]=edges.get(b,0)-1
-        active=peak=covered=overlap=previous=0
-        for position,change in sorted(edges.items()):
-            if active:covered+=position-previous
-            if active>1:overlap+=position-previous
-            active+=change;peak=max(peak,active);previous=position
-        if max_overlap is not None and peak>max_overlap:raise ValueError("Audio overlap limit exceeded")
-        if include_mix_stats:result["mix_stats"]={"max_overlap":peak,"covered_samples":covered,"overlap_samples":overlap,"input_samples":sum(c["samples"] for c in cues)}
+        stats=_cue_mix_stats(cues)
+        if max_overlap is not None and stats["max_overlap"]>max_overlap:raise ValueError("Audio overlap limit exceeded")
+        if include_mix_stats:result["mix_stats"]=stats
     return result
 
 
-def scene_audio_windows(jobs,plan,*,max_total_frames=768):
+def scene_audio_windows(jobs,plan,*,max_total_frames=768,include_mix_stats=False):
     """Index cue intersections by contiguous scene for bounded audio review.
 
     Sample windows are exact; source positions retain their absolute offsets.
     Metadata only: splitting a cue for review must not reapply its fades.
     """
-    if not isinstance(plan,dict):raise ValueError("Invalid audio plan")
+    if type(include_mix_stats) is not bool or not isinstance(plan,dict):raise ValueError("Invalid audio plan")
     rate=plan.get("sample_rate");cues=plan.get("cues")
     if not isinstance(cues,list) or len(cues)>1024:raise ValueError("Invalid audio plan")
     review=scene_review_windows(jobs,max_total_frames=max_total_frames,sample_rate=rate)
@@ -449,7 +455,11 @@ def scene_audio_windows(jobs,plan,*,max_total_frames=768):
         for u,v,name,offset in active:
             left,right=max(a,u),min(b,v)
             if left<right:intersections.append({"id":name,"start_sample":left,"end_sample_exclusive":right,"source_start_sample":offset+left-u,"cue_offset_samples":left-u})
-        out.append({**window,"cues":intersections})
+        row={**window,"cues":intersections}
+        if include_mix_stats:
+            stats=_cue_mix_stats(intersections)
+            row["mix_stats"]={**stats,"silent_samples":b-a-stats["covered_samples"]}
+        out.append(row)
     return {"sample_rate":rate,"total_samples":total,"scenes":out}
 
 
