@@ -1,5 +1,5 @@
 """Reusable verified render artifact cache; trusted cache directory required."""
-import json,os,tempfile
+import json,os,tempfile,math
 from pathlib import Path
 from .stage_artifact import stage_cache_key,build_stage_cache_manifest,verify_stage_artifact
 
@@ -86,10 +86,11 @@ def _orbit_job_settings(job,orbit_degrees,orbit_easing="linear",max_orbit_step_d
         settings["max_orbit_step_degrees"]=max_orbit_step_degrees
     return settings
 
-def _prepare_scene_job(job,motion,*,resolution=(96,96),samples=2,lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False,denoise_edge_threshold=None,crf=None,encode_preset=None,noise_threshold=None,max_bounces=None,render_threads=2,encode_threads=2,png_cache_frames=2,orbit_degrees=45,orbit_easing="linear",max_orbit_step_degrees=None,max_raw_rgb_bytes=None,max_png_cache_bytes=None,max_pixel_samples=None,max_rendered_pixel_samples=None,surface_style="default"):
+def _prepare_scene_job(job,motion,*,resolution=(96,96),samples=2,lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False,denoise_edge_threshold=None,crf=None,encode_preset=None,noise_threshold=None,max_bounces=None,render_threads=2,encode_threads=2,png_cache_frames=2,orbit_degrees=45,orbit_easing="linear",max_orbit_step_degrees=None,max_raw_rgb_bytes=None,max_png_cache_bytes=None,max_pixel_samples=None,max_rendered_pixel_samples=None,surface_style="default",edge_bevel=0.):
     resource_settings={"render_threads":render_threads,"encode_threads":encode_threads,"png_cache_frames":png_cache_frames}
     if any(type(v) is not int or not 1<=v<=8 for v in resource_settings.values()):raise ValueError("Invalid render resource setting")
     start,end,frames,fps=_validate_scene_job(job,motion)
+    if type(edge_bevel) not in (int,float) or not math.isfinite(edge_bevel) or not 0<=edge_bevel<=.1:raise ValueError("Invalid edge bevel")
     if surface_style not in ("default","metallic","matte_ceramic"):raise ValueError("Invalid surface style")
     if max_rendered_pixel_samples is not None and (type(max_rendered_pixel_samples) is not int or max_rendered_pixel_samples<1):raise ValueError("Invalid rendered pixel sample budget")
     guarded=any(v is not None for v in (max_raw_rgb_bytes,max_png_cache_bytes,max_pixel_samples,max_rendered_pixel_samples))
@@ -109,6 +110,7 @@ def _prepare_scene_job(job,motion,*,resolution=(96,96),samples=2,lighting="neutr
               "camera":job.get("camera","wide"),"lighting":lighting,"persistent_data":persistent_data,"png_compression":png_compression,"reuse_static_frames":reuse_static_frames}
     settings.update(_orbit_job_settings(job,orbit_degrees,orbit_easing,max_orbit_step_degrees))
     if surface_style!="default":settings["surface_style"]=surface_style
+    if edge_bevel:settings["edge_bevel"]=float(edge_bevel)
     if max_rendered_pixel_samples is not None:
         from .blender_smoke import plan_render_geometry
         if settings["camera"]=="orbit" and reuse_static_frames:raise ValueError("Orbit camera requires rendering each frame")
