@@ -186,7 +186,7 @@ def compare_mp4(path,reference_frames,*,max_pixels=3840*2160,structural=False,bl
         result.update(worst_pixel_fraction_passed=worst_passed,passed=result["passed"] and worst_passed)
     return result
 
-def compare_timed_mp4(path,reference,*,tolerance_ms=1.,max_frame_mae=8.,relative=True,max_pixels=3840*2160,max_frames=100000,shot_windows=None,min_frame_block_ssim=None,block=8,max_unassigned_fraction=None,require_all_shots=False,max_reference_gap_ms=None,high_failure_fraction=.25,max_gap_events=100,max_mean_mae=None,max_mean_timing_error_ms=None,max_failed_frame_fraction=None):
+def compare_timed_mp4(path,reference,*,tolerance_ms=1.,max_frame_mae=8.,relative=True,max_pixels=3840*2160,max_frames=100000,shot_windows=None,min_frame_block_ssim=None,block=8,max_unassigned_fraction=None,require_all_shots=False,max_reference_gap_ms=None,high_failure_fraction=.25,max_gap_events=100,max_mean_mae=None,max_mean_timing_error_ms=None,max_failed_frame_fraction=None,exact_prefilter=False):
     """Stream ordered (PTS, Pillow image) references and decoded frames/PTS.
 
     Flag timing and pixel errors separately and together. No frame matching by
@@ -200,6 +200,7 @@ def compare_timed_mp4(path,reference,*,tolerance_ms=1.,max_frame_mae=8.,relative
     threshold is allocated to overlapping shot windows; one interval may affect
     multiple shots. High frame-failure fraction is configurable.
     """
+    if type(exact_prefilter) is not bool:raise ValueError("Invalid exact prefilter policy")
     from math import isfinite
     from .frame_timing import _video_pts
     from .shot_quality import ShotQualityAccumulator
@@ -241,8 +242,11 @@ def compare_timed_mp4(path,reference,*,tolerance_ms=1.,max_frame_mae=8.,relative
                             "excess_ms":gap-max_reference_gap_ms,"shot_segments":detail})
             dt=abs((pts-first_actual)-(ref_pts-first_ref) if relative else pts-ref_pts)*1000
             rgb=im if im.mode=="RGB" else im.convert("RGB")
-            error=rgb_difference(np.asarray(rgb,dtype=np.uint8),np.asarray(actual,dtype=np.uint8),out=error)
-            mae=float(error.mean(dtype=np.float64))
+            lhs,rhs=np.asarray(rgb,dtype=np.uint8),np.asarray(actual,dtype=np.uint8)
+            if exact_prefilter and np.array_equal(lhs,rhs):mae=0.
+            else:
+                error=rgb_difference(lhs,rhs,out=error)
+                mae=float(error.mean(dtype=np.float64))
             tbad=dt>tolerance_ms;pbad=mae>max_frame_mae
             timing_bad+=tbad;pixel_bad+=pbad;joint_bad+=tbad and pbad
             score=None
