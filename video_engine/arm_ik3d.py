@@ -1,6 +1,6 @@
 """Deterministic 3D two-bone IK with an explicit elbow pole direction."""
 from dataclasses import dataclass
-from math import isfinite,sqrt,hypot,cos,pi
+from math import isfinite,sqrt,hypot,cos,sin,pi
 _EASINGS=("smooth","linear","smoother","ease_in","ease_out","sine")
 @dataclass(frozen=True)
 class ArmPose3D:
@@ -231,6 +231,32 @@ def translate_arm_motion(contract,offset):
     if not isinstance(offset,(tuple,list)):raise ValueError("Invalid translation vector")
     offset=_vec(offset)
     return _transform_single_arm(contract,offset=offset if any(offset) else None)
+
+
+def rotate_arm_motion(contract,*,axis="z",degrees=0.,origin=(0.,0.,0.)):
+    """Rigidly rotate every joint about a world-space pivot, without IK reconstruction."""
+    if axis not in ("x","y","z") or type(degrees) not in (int,float) or not isfinite(degrees) or abs(degrees)>360:raise ValueError("Invalid arm rotation")
+    if not isinstance(origin,(tuple,list)):raise ValueError("Invalid rotation origin")
+    origin=_vec(origin)
+    result=_transform_single_arm(contract)
+    if degrees%360==0:return result
+    # Right-handed coordinate planes. Cardinal rotations use exact coefficients.
+    i,j={"x":(1,2),"y":(2,0),"z":(0,1)}[axis]
+    if degrees%90==0:
+        c,s=((1.,0.),(0.,1.),(-1.,0.),(0.,-1.))[int(degrees//90)%4]
+    else:c,s=cos(degrees*pi/180),sin(degrees*pi/180)
+    def rotate(point,base):
+        a,b=point[base+i]-origin[i],point[base+j]-origin[j]
+        x,y=c*a-s*b+origin[i],s*a+c*b+origin[j]
+        if abs(x)>1e6 or abs(y)>1e6:raise ValueError("Rotated joint exceeds bounds")
+        point[base+i],point[base+j]=x,y
+    if result.get("format")=="packed_pose_v1":
+        for row in result["pose_rows"]:
+            for base in (0,3,6):rotate(row,base)
+    else:
+        for pose in result["poses"]:
+            for joint in ("shoulder","elbow","hand"):rotate(pose[joint],0)
+    return result
 
 
 def reverse_arm_motion(contract):
