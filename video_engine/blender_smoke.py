@@ -214,7 +214,7 @@ def _publish_verified_mp4(output,output_path):
     return "staged_copy"
 
 
-def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion=None,output_path=None,resolution=(96,96),samples=2,camera="wide",lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False,denoise_edge_threshold=None,crf=None,encode_preset=None,noise_threshold=None,max_bounces=None,max_output_bytes=None,max_motion_input_bytes=None,max_unique_geometries=None,max_unique_png_bytes=None,render_threads=2,encode_threads=2,png_cache_frames=2,max_png_cache_bytes=None):
+def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion=None,output_path=None,resolution=(96,96),samples=2,camera="wide",lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False,denoise_edge_threshold=None,crf=None,encode_preset=None,noise_threshold=None,max_bounces=None,max_output_bytes=None,max_motion_input_bytes=None,max_unique_geometries=None,max_unique_png_bytes=None,render_threads=2,encode_threads=2,png_cache_frames=2,max_png_cache_bytes=None,orbit_degrees=45):
     """Bounded CPU animation test of an original asset, not full-quality output."""
     if type(frames) is not int or not 2<=frames<=24 or type(fps) is not int or not 24<=fps<=60:
         raise ValueError("Invalid frame count or FPS")
@@ -242,6 +242,7 @@ def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion
         raise ValueError("Invalid camera or lighting preset")
     if camera in ("tracking","duel_tracking") and motion is None:raise ValueError("Tracking requires joint motion")
     if camera=="duel_tracking" and (not isinstance(motion,dict) or motion.get("secondary_poses") is None):raise ValueError("Duel tracking requires secondary motion")
+    if type(orbit_degrees) not in (int,float) or not math.isfinite(orbit_degrees) or not 1<=abs(orbit_degrees)<=180 or (camera!="orbit" and orbit_degrees!=45):raise ValueError("Invalid orbit sweep")
     if camera=="orbit" and reuse_static_frames:raise ValueError("Orbit camera requires rendering each frame")
     width,height=resolution
     if max_png_cache_bytes is not None:
@@ -367,7 +368,7 @@ if lighting=="dramatic":
         tail=tail.replace('    segment(arm,pose["shoulder"],pose["elbow"])',
             '    focus=(Vector(pose["shoulder"])+Vector(pose["hand"])+Vector(secondary[index]["shoulder"])+Vector(secondary[index]["hand"]))/4\n    cam.rotation_euler=(focus-cam.location).to_track_quat("-Z","Y").to_euler()\n    segment(arm,pose["shoulder"],pose["elbow"])')
     if camera=="orbit":
-        orbit=f"""    angle=math.radians(-70+45*index/({frames}-1))
+        orbit=f"""    angle=math.radians(-70+{orbit_degrees!r}*index/({frames}-1))
     cam.location=(7.2*math.cos(angle),7.2*math.sin(angle),3.3)
     cam.rotation_euler=(Vector((0,0,1.15))-cam.location).to_track_quat("-Z","Y").to_euler()"""
         tail=tail.replace("    scene.frame_set(index+1)","    scene.frame_set(index+1)\n"+orbit)
@@ -388,6 +389,7 @@ if lighting=="dramatic":
         if not changes or ((max(changes) if motion is not None else min(changes))<=min_motion_change and not (reuse_static_frames and renders==1)):raise ValueError("Motion frames did not change")
         report={"status":"pass","device":"CPU","frames":frames,"fps":fps,"resolution":[width,height],"samples":samples,"camera":camera,"lighting":lighting,"persistent_data":persistent_data,"png_compression":png_compression,"reuse_repeated_frames":reuse_repeated_frames,"rendered_frames":renders,"reused_frames":frames-renders,"arms":2 if motion is not None and motion.get("secondary_poses") is not None else 1,
                 "minimum_frame_change":min(changes),"mean_frame_change":sum(changes)/len(changes),"total_bytes":sum(sizes),"unique_png_bytes":sum(unique.values()),"unique_png_files":len(unique),"validated_png_decodes":decoded,"motion_input_bytes":input_bytes,**stats}
+        if camera=="orbit":report["orbit_degrees"]=orbit_degrees
         if motion is not None:report["validated_motion_geometries"]=plan["validated_motion_geometries"]
         report["planned_rendered_frames"]=plan["planned_rendered_frames"]
         report["render_threads"]=render_threads
