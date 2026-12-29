@@ -137,8 +137,8 @@ def summarize_scene_render_budget(contract,*,max_frames_per_job=24,min_frames_pe
     return result
 
 
-def scene_render_jobs(contract,*,max_frames_per_job=24,min_frames_per_job=1,max_jobs=100000,max_dialogue_windows=None,continuous_orbit=False):
-    """Split scene intervals into bounded jobs, with an optional total job budget."""
+def scene_render_jobs(contract,*,max_frames_per_job=24,min_frames_per_job=1,max_jobs=100000,max_dialogue_windows=None,continuous_orbit=False,resolution=(96,96),samples=2,max_job_raw_rgb_bytes=None,max_job_pixel_samples=None):
+    """Split scene intervals, optionally deriving the frame cap from per-job resource budgets."""
     from itertools import pairwise
     if type(continuous_orbit) is not bool:raise ValueError("Invalid continuous orbit setting")
     if max_dialogue_windows is not None and (type(max_dialogue_windows) is not int or max_dialogue_windows<0):raise ValueError("Invalid dialogue window limit")
@@ -146,6 +146,8 @@ def scene_render_jobs(contract,*,max_frames_per_job=24,min_frames_per_job=1,max_
     if type(max_frames_per_job) is not int or not 1<=max_frames_per_job<=240:
         raise ValueError("Invalid job frame limit")
     if type(min_frames_per_job) is not int or not 1<=min_frames_per_job<=max_frames_per_job:raise ValueError("Invalid minimum frame count")
+    if max_job_raw_rgb_bytes is not None or max_job_pixel_samples is not None:
+        max_frames_per_job=recommend_scene_job_frame_limit(resolution=resolution,samples=samples,max_frames_per_job=max_frames_per_job,min_frames_per_job=min_frames_per_job,max_job_raw_rgb_bytes=max_job_raw_rgb_bytes,max_job_pixel_samples=max_job_pixel_samples)
     if not isinstance(contract,dict) or contract.get("schema_version")!=1 or type(contract.get("fps")) is not int or type(contract.get("frame_count")) is not int:
         raise ValueError("Expected frame scene contract")
     fps=contract["fps"];cursor=0;jobs=[];window_count=0
