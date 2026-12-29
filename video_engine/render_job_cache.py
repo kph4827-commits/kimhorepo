@@ -86,10 +86,11 @@ def _orbit_job_settings(job,orbit_degrees,orbit_easing="linear",max_orbit_step_d
         settings["max_orbit_step_degrees"]=max_orbit_step_degrees
     return settings
 
-def _prepare_scene_job(job,motion,*,resolution=(96,96),samples=2,lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False,denoise_edge_threshold=None,crf=None,encode_preset=None,noise_threshold=None,max_bounces=None,render_threads=2,encode_threads=2,png_cache_frames=2,orbit_degrees=45,orbit_easing="linear",max_orbit_step_degrees=None,max_raw_rgb_bytes=None,max_png_cache_bytes=None,max_pixel_samples=None,max_rendered_pixel_samples=None,surface_style="default",edge_bevel=0.,bilateral_sigma=None):
+def _prepare_scene_job(job,motion,*,resolution=(96,96),samples=2,lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False,denoise_edge_threshold=None,crf=None,encode_preset=None,noise_threshold=None,max_bounces=None,render_threads=2,encode_threads=2,png_cache_frames=2,orbit_degrees=45,orbit_easing="linear",max_orbit_step_degrees=None,max_raw_rgb_bytes=None,max_png_cache_bytes=None,max_pixel_samples=None,max_rendered_pixel_samples=None,surface_style="default",edge_bevel=0.,bilateral_sigma=None,bilateral_stripe_rows=64):
     resource_settings={"render_threads":render_threads,"encode_threads":encode_threads,"png_cache_frames":png_cache_frames}
     if any(type(v) is not int or not 1<=v<=8 for v in resource_settings.values()):raise ValueError("Invalid render resource setting")
     start,end,frames,fps=_validate_scene_job(job,motion)
+    if type(bilateral_stripe_rows) is not int or not 1<=bilateral_stripe_rows<=256 or (bilateral_stripe_rows!=64 and bilateral_sigma is None):raise ValueError("Invalid bilateral stripe size")
     if bilateral_sigma is not None and (type(bilateral_sigma) not in (int,float) or not math.isfinite(bilateral_sigma) or not 1<=bilateral_sigma<=80 or denoise):raise ValueError("Invalid bilateral denoise setting")
     if type(edge_bevel) not in (int,float) or not math.isfinite(edge_bevel) or not 0<=edge_bevel<=.1:raise ValueError("Invalid edge bevel")
     if surface_style not in ("default","metallic","matte_ceramic"):raise ValueError("Invalid surface style")
@@ -142,6 +143,7 @@ def _prepare_scene_job(job,motion,*,resolution=(96,96),samples=2,lighting="neutr
         settings["crf"]=crf
     if denoise:settings["denoise"]=True
     if bilateral_sigma is not None:settings["bilateral_sigma"]=float(bilateral_sigma)
+    if bilateral_stripe_rows!=64:settings["bilateral_stripe_rows"]=bilateral_stripe_rows
     if denoise_edge_threshold is not None:settings["denoise_edge_threshold"]=denoise_edge_threshold
     if reuse_repeated_frames:settings["reuse_repeated_frames"]=True
     if min_motion_change!=.001:settings["min_motion_change"]=min_motion_change
@@ -153,7 +155,7 @@ def _prepare_scene_job(job,motion,*,resolution=(96,96),samples=2,lighting="neutr
 
 def _visual_render_inputs(settings):
     """Preflight-only budgets do not alter image bytes; retain visual/effective settings."""
-    guards={"max_orbit_step_degrees","max_raw_rgb_bytes","max_pixel_samples","max_rendered_pixel_samples","max_rendered_frames"}
+    guards={"max_orbit_step_degrees","max_raw_rgb_bytes","max_pixel_samples","max_rendered_pixel_samples","max_rendered_frames","bilateral_stripe_rows"}
     if not guards.intersection(settings):return settings
     return {k:v for k,v in settings.items() if k not in guards}
 
