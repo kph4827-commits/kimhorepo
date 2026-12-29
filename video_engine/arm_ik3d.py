@@ -699,3 +699,29 @@ def motion_dual_hand_speed_peaks(contract,*,min_speed=1.0,min_gap_frames=2,max_e
     a=motion_hand_speed_peaks(dict(base,**{primary:contract[primary]}),**settings)
     b=motion_hand_speed_peaks(dict(base,**{primary:contract[secondary]}),**settings)
     return {"fps":a["fps"],"frames":a["frames"],"primary_peaks":a["peaks"],"secondary_peaks":b["peaks"]}
+
+
+def plan_motion_effect_cues(contract,*,reference_speed=20.,duration_frames=3,fade_in_frames=1,fade_out_frames=1,source_id="motion_effect",min_speed=1.,min_gap_frames=2,max_events=64):
+    """Convert single/dual-arm speed maxima to bounded relative-gain cue intents.
+
+    Omit candidates without room for a full cue; no stretching or generating
+    audio. Gain is integer thousandths, saturated at unity. Not contact detection.
+    """
+    if type(reference_speed) not in (int,float) or not isfinite(reference_speed) or reference_speed<=0 or type(duration_frames) is not int or not 1<=duration_frames<=24 or any(type(v) is not int or v<0 for v in (fade_in_frames,fade_out_frames)) or fade_in_frames+fade_out_frames>duration_frames or not isinstance(source_id,str) or not 1<=len(source_id)<=128 or type(max_events) is not int or not 1<=max_events<=64:raise ValueError("Invalid motion cue settings")
+    if not isinstance(contract,dict):raise ValueError("Invalid motion contract")
+    settings=dict(min_speed=min_speed,min_gap_frames=min_gap_frames,max_events=max_events)
+    if any(k in contract for k in ("secondary_rows","secondary_poses")):
+        r=motion_dual_hand_speed_peaks(contract,**settings);groups=(("primary",r["primary_peaks"]),("secondary",r["secondary_peaks"]))
+    else:
+        r=motion_hand_speed_peaks(contract,**settings);groups=(("primary",r["peaks"]),)
+    events=[]
+    for arm,peaks in groups:
+        for peak in peaks:
+            a=peak["frame"];b=a+duration_frames
+            if b>r["frames"]:continue
+            # Test saturation before division, also for very small reference speed.
+            gain=1000 if peak["speed"]>=reference_speed else int(1000*(peak["speed"]/reference_speed)+.5)
+            if not gain:continue
+            events.append({"id":f"{arm}-{a}","source_id":source_id,"start_frame":a,"end_frame_exclusive":b,"gain_milli":gain,"fade_in_frames":fade_in_frames,"fade_out_frames":fade_out_frames})
+    events.sort(key=lambda e:(e["start_frame"],e["id"]))
+    return {"fps":r["fps"],"frames":r["frames"],"events":events[:max_events]}
