@@ -231,6 +231,14 @@ def _unique_render_work(prepared):
     return n,n*(resources["pixel_samples"]//prepared["frames"])
 
 
+def _scene_job_identity(job,settings):
+    """Cheap identity within one batch with common motion and render settings."""
+    camera=job.get("camera","wide")
+    if not isinstance(camera,str):raise ValueError("Invalid job camera")
+    orbit=_orbit_job_settings(job,settings.get("orbit_degrees",45),settings.get("orbit_easing","linear"),settings.get("max_orbit_step_degrees"))
+    return (job["start_frame"],job["end_frame_exclusive"],job["fps"],camera,tuple(orbit.items()))
+
+
 def plan_scene_jobs(version,jobs,motion,*,max_jobs=32,max_total_frames=None,max_unique_jobs=None,max_total_pixel_samples=None,include_render_work=False,max_unique_rendered_pixel_samples=None,**settings):
     """Read-only deterministic grouping before rendering; no cache directory or artifact scan."""
     if max_unique_jobs is not None and (type(max_unique_jobs) is not int or max_unique_jobs<1):raise ValueError("Invalid unique job budget")
@@ -240,9 +248,7 @@ def plan_scene_jobs(version,jobs,motion,*,max_jobs=32,max_total_frames=None,max_
     measure=include_render_work or max_unique_rendered_pixel_samples is not None
     identities={};groups={};keys=[];unique_frames=unique_samples=0
     for i,job in enumerate(jobs):
-        camera=job.get("camera","wide")
-        if not isinstance(camera,str):raise ValueError("Invalid job camera")
-        identity=(job["start_frame"],job["end_frame_exclusive"],job["fps"],camera,tuple(_orbit_job_settings(job,settings.get("orbit_degrees",45),settings.get("orbit_easing","linear"),settings.get("max_orbit_step_degrees")).items()))
+        identity=_scene_job_identity(job,settings)
         key=identities.get(identity)
         if key is None:
             prepared=_prepare_scene_job(job,motion,**settings)
@@ -271,14 +277,18 @@ def iter_materialize_scene_jobs(cache_root,version,jobs,motion,*,max_jobs=32,max
         if type(max_unique_rendered_pixel_samples) is not int or max_unique_rendered_pixel_samples<1:raise ValueError("Invalid unique rendered pixel sample budget")
         # Bound cold-cache work before any output. Keep preflight keys and
         # prepared inputs so the materialization loop does not hash twice.
-        preflight=[];seen=set();total=0
+        preflight=[];seen=set();total=0;identities={}
         for job in jobs:
-            prepared=_prepare_scene_job(job,motion,**settings)
-            key=stage_cache_key("render",version,_visual_render_inputs(prepared))
-            if key not in seen:
-                _,work=_unique_render_work(prepared);total+=work;seen.add(key)
-                if total>max_unique_rendered_pixel_samples:raise ValueError("Unique rendered pixel sample budget exceeded")
-            preflight.append((prepared,key))
+            identity=_scene_job_identity(job,settings)
+            pair=identities.get(identity)
+            if pair is None:
+                prepared=_prepare_scene_job(job,motion,**settings)
+                key=stage_cache_key("render",version,_visual_render_inputs(prepared))
+                pair=identities[identity]=(prepared,key)
+                if key not in seen:
+                    _,work=_unique_render_work(prepared);total+=work;seen.add(key)
+                    if total>max_unique_rendered_pixel_samples:raise ValueError("Unique rendered pixel sample budget exceeded")
+            preflight.append(pair)
     remaining=max_total_output_bytes;misses=0;verified={}
     from copy import deepcopy
     for index,job in enumerate(jobs):

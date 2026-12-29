@@ -8,7 +8,7 @@ class BatchStreamingTests(unittest.TestCase):
         events=[]
         prepare=m._prepare_scene_job
         def p(*a,**kw):events.append("prepare");return prepare(*a,**kw)
-        def materialize(*a,**kw):events.append("render");return {}
+        def materialize(*a,**kw):events.append("render");return {"cache_hit":False}
         with patch.object(m,"_prepare_scene_job",side_effect=p),patch.object(m,"_materialize_prepared",side_effect=materialize):
             m.materialize_scene_jobs(".", "1",[job]*3,motion)
         self.assertEqual(events,["prepare","render"]*3)
