@@ -305,31 +305,35 @@ def inspect_clip_seams(path,boundaries,*,max_change=.08,max_pixels=3840*2160,max
     if region_px is not None:result["region_px"]=list(region_px)
     return result
 
-def region_motion_report(frames,region,*,active_threshold=.003):
+def region_motion_report(frames,region,*,active_threshold=.003,min_active_fraction=None):
     """Local RGB motion measurement for normalized (left, top, right, bottom)."""
     from math import isfinite,floor,ceil
     if len(region)!=4 or any(not isfinite(v) or not 0<=v<=1 for v in region) or not region[0]<region[2] or not region[1]<region[3]:
         raise ValueError("Invalid normalized region")
     if not isfinite(active_threshold) or not 0<=active_threshold<=1:raise ValueError("Invalid motion threshold")
-    previous=None;shape=None;count=active=0;total=peak=0.
+    if min_active_fraction is not None and (type(min_active_fraction) not in (int,float) or not isfinite(min_active_fraction) or not 0<=min_active_fraction<=1):raise ValueError("Invalid minimum active fraction")
+    previous=None;shape=None;bounds=None;difference=None;count=active=0;total=peak=0.
     for image in frames:
         w,h=image.size
         if shape is not None and (w,h)!=shape:raise ValueError("Inconsistent frame dimensions")
-        shape=(w,h);l,t,r,b=region
+        if bounds is None:
+            shape=(w,h);l,t,r,b=region;bounds=(floor(l*w),floor(t*h),ceil(r*w),ceil(b*h))
         rgb=image if image.mode=="RGB" else image.convert("RGB")
-        crop=rgb.crop((floor(l*w),floor(t*h),ceil(r*w),ceil(b*h)))
-        current=np.asarray(crop,dtype=np.uint8)
+        current=np.asarray(rgb.crop(bounds),dtype=np.uint8)
         if previous is not None:
-            change=float(rgb_difference(current,previous).mean()/255)
+            difference=rgb_difference(current,previous,out=difference)
+            change=float(difference.mean()/255)
             total+=change;peak=max(peak,change);active+=change>active_threshold
         previous=current;count+=1
     if count<2:raise ValueError("At least two frames required")
-    return {"frames":count,"mean_change":total/(count-1),"peak_change":peak,"active_pairs":active,"active_fraction":active/(count-1)}
+    result={"frames":count,"mean_change":total/(count-1),"peak_change":peak,"active_pairs":active,"active_fraction":active/(count-1)}
+    if min_active_fraction is not None:result["active_fraction_passed"]=result["active_fraction"]>=min_active_fraction
+    return result
 
-def inspect_region_motion(path,region,*,active_threshold=.003,max_pixels=3840*2160):
+def inspect_region_motion(path,region,*,active_threshold=.003,max_pixels=3840*2160,min_active_fraction=None):
     path,w,h,_=_metadata(path,max_pixels)
     with closing(_decode_rgb(path,w,h)) as decoded:
-        return region_motion_report(decoded,region,active_threshold=active_threshold)
+        return region_motion_report(decoded,region,active_threshold=active_threshold,min_active_fraction=min_active_fraction)
 
 class RegionDifferenceAccumulator:
     """Consume shared RGB difference arrays without repeating subtraction."""
