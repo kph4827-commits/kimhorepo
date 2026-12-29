@@ -93,7 +93,9 @@ def _prepare_scene_job(job,motion,*,resolution=(96,96),samples=2,lighting="neutr
     if type(edge_bevel) not in (int,float) or not math.isfinite(edge_bevel) or not 0<=edge_bevel<=.1:raise ValueError("Invalid edge bevel")
     if surface_style not in ("default","metallic","matte_ceramic"):raise ValueError("Invalid surface style")
     if max_rendered_pixel_samples is not None and (type(max_rendered_pixel_samples) is not int or max_rendered_pixel_samples<1):raise ValueError("Invalid rendered pixel sample budget")
-    guarded=any(v is not None for v in (max_raw_rgb_bytes,max_png_cache_bytes,max_pixel_samples,max_rendered_pixel_samples))
+    high_res=isinstance(resolution,(tuple,list)) and len(resolution)==2 and all(type(v) is int for v in resolution) and max(resolution)>512
+    guarded=high_res or any(v is not None for v in (max_raw_rgb_bytes,max_png_cache_bytes,max_pixel_samples,max_rendered_pixel_samples))
+    if max_rendered_frames is not None and (type(max_rendered_frames) is not int or not 1<=max_rendered_frames<=frames):raise ValueError("Invalid rendered frame limit")
     if guarded:
         from .blender_smoke import plan_preview_resources
         resources=plan_preview_resources(frames=frames,resolution=resolution,png_cache_frames=png_cache_frames,max_raw_rgb_bytes=max_raw_rgb_bytes,max_png_cache_bytes=max_png_cache_bytes,samples=samples,max_pixel_samples=max_pixel_samples)
@@ -111,13 +113,15 @@ def _prepare_scene_job(job,motion,*,resolution=(96,96),samples=2,lighting="neutr
     settings.update(_orbit_job_settings(job,orbit_degrees,orbit_easing,max_orbit_step_degrees))
     if surface_style!="default":settings["surface_style"]=surface_style
     if edge_bevel:settings["edge_bevel"]=float(edge_bevel)
-    if max_rendered_pixel_samples is not None:
+    if max_rendered_pixel_samples is not None or max_rendered_frames is not None:
         from .blender_smoke import plan_render_geometry
         if settings["camera"]=="orbit" and reuse_static_frames:raise ValueError("Orbit camera requires rendering each frame")
         plan=plan_render_geometry(frames=frames,fps=fps,motion=sliced,reuse_static_frames=reuse_static_frames,reuse_repeated_frames=reuse_repeated_frames)
-        per_frame=resources["pixel_samples"]//frames
-        if plan["planned_rendered_frames"]*per_frame>max_rendered_pixel_samples:raise ValueError("Rendered pixel sample budget exceeded")
-        settings["max_rendered_pixel_samples"]=max_rendered_pixel_samples
+        if max_rendered_frames is not None and plan["planned_rendered_frames"]>max_rendered_frames:raise ValueError("Rendered frame limit exceeded")
+        if max_rendered_pixel_samples is not None:
+            per_frame=resources["pixel_samples"]//frames
+            if plan["planned_rendered_frames"]*per_frame>max_rendered_pixel_samples:raise ValueError("Rendered pixel sample budget exceeded")
+            settings["max_rendered_pixel_samples"]=max_rendered_pixel_samples
     if guarded:
         if max_raw_rgb_bytes is not None:settings["max_raw_rgb_bytes"]=max_raw_rgb_bytes
         if max_pixel_samples is not None:settings["max_pixel_samples"]=max_pixel_samples
@@ -139,9 +143,7 @@ def _prepare_scene_job(job,motion,*,resolution=(96,96),samples=2,lighting="neutr
     if denoise_edge_threshold is not None:settings["denoise_edge_threshold"]=denoise_edge_threshold
     if reuse_repeated_frames:settings["reuse_repeated_frames"]=True
     if min_motion_change!=.001:settings["min_motion_change"]=min_motion_change
-    if max_rendered_frames is not None:
-        if type(max_rendered_frames) is not int or not 1<=max_rendered_frames<=frames:raise ValueError("Invalid rendered frame limit")
-        settings["max_rendered_frames"]=max_rendered_frames
+    if max_rendered_frames is not None:settings["max_rendered_frames"]=max_rendered_frames
     # Keep legacy cache identities for default resource settings.
     settings.update({k:v for k,v in resource_settings.items() if v!=2})
     # Nonvisual dialogue/transition metadata is deliberately not rendered here.
@@ -149,7 +151,7 @@ def _prepare_scene_job(job,motion,*,resolution=(96,96),samples=2,lighting="neutr
 
 def _visual_render_inputs(settings):
     """Preflight-only budgets do not alter image bytes; retain visual/effective settings."""
-    guards={"max_orbit_step_degrees","max_raw_rgb_bytes","max_pixel_samples","max_rendered_pixel_samples"}
+    guards={"max_orbit_step_degrees","max_raw_rgb_bytes","max_pixel_samples","max_rendered_pixel_samples","max_rendered_frames"}
     if not guards.intersection(settings):return settings
     return {k:v for k,v in settings.items() if k not in guards}
 
@@ -171,7 +173,7 @@ def materialize_scene_job(cache_root,version,job,motion,*,renderer=None,cache_on
     prepared=_prepare_scene_job(job,motion,**settings)
     return _materialize_prepared(cache_root,version,prepared,renderer,cache_only=cache_only,max_output_bytes=max_output_bytes)
 
-def _prepare_batch(jobs,motion,max_jobs,max_total_frames,*,max_total_pixel_samples=None,resolution=(96,96),samples=2):
+def _prepare_batch(jobs,motion,max_jobs,max_total_frames,*,max_total_pixel_samples=None,resolution=(96,96),samples=2,max_raw_rgb_bytes=None,max_pixel_samples=None):
     from itertools import islice
     if type(max_jobs) is not int or not 1<=max_jobs<=32:raise ValueError("Invalid render job limit")
     if max_total_frames is not None and (type(max_total_frames) is not int or max_total_frames<1):raise ValueError("Invalid total frame budget")
@@ -179,7 +181,7 @@ def _prepare_batch(jobs,motion,max_jobs,max_total_frames,*,max_total_pixel_sampl
         if type(max_total_pixel_samples) is not int or max_total_pixel_samples<1:raise ValueError("Invalid total pixel sample budget")
         from .blender_smoke import plan_preview_resources
         # Same validation and units as renderer; count every requested output frame.
-        per_frame=plan_preview_resources(frames=2,resolution=resolution,samples=samples)["pixel_samples"]//2
+        per_frame=plan_preview_resources(frames=2,resolution=resolution,samples=samples,max_raw_rgb_bytes=max_raw_rgb_bytes,max_pixel_samples=max_pixel_samples)["pixel_samples"]//2
         sample_frame_limit=max_total_pixel_samples//per_frame
     else:sample_frame_limit=None
     if isinstance(jobs,dict) and jobs.get("format") in ("packed_scene_jobs_v1","packed_scene_jobs_v2"):
@@ -206,7 +208,7 @@ def _prepare_batch(jobs,motion,max_jobs,max_total_frames,*,max_total_pixel_sampl
 def plan_scene_jobs(version,jobs,motion,*,max_jobs=32,max_total_frames=None,max_unique_jobs=None,max_total_pixel_samples=None,**settings):
     """Read-only deterministic grouping before rendering; no cache directory or artifact scan."""
     if max_unique_jobs is not None and (type(max_unique_jobs) is not int or max_unique_jobs<1):raise ValueError("Invalid unique job budget")
-    jobs,motion=_prepare_batch(jobs,motion,max_jobs,max_total_frames,max_total_pixel_samples=max_total_pixel_samples,resolution=settings.get("resolution",(96,96)),samples=settings.get("samples",2))
+    jobs,motion=_prepare_batch(jobs,motion,max_jobs,max_total_frames,max_total_pixel_samples=max_total_pixel_samples,resolution=settings.get("resolution",(96,96)),samples=settings.get("samples",2),max_raw_rgb_bytes=settings.get("max_raw_rgb_bytes"),max_pixel_samples=settings.get("max_pixel_samples"))
     identities={};groups={};keys=[]
     for i,job in enumerate(jobs):
         camera=job.get("camera","wide")
@@ -227,7 +229,7 @@ def iter_materialize_scene_jobs(cache_root,version,jobs,motion,*,max_jobs=32,max
     if type(reuse_verified_jobs) is not bool:raise ValueError("Invalid verified job reuse setting")
     _validate_output_budget(max_output_bytes);_validate_output_budget(max_total_output_bytes)
     if max_cache_misses is not None and (type(max_cache_misses) is not int or max_cache_misses<0):raise ValueError("Invalid cache miss budget")
-    jobs,motion=_prepare_batch(jobs,motion,max_jobs,max_total_frames,max_total_pixel_samples=max_total_pixel_samples,resolution=settings.get("resolution",(96,96)),samples=settings.get("samples",2))
+    jobs,motion=_prepare_batch(jobs,motion,max_jobs,max_total_frames,max_total_pixel_samples=max_total_pixel_samples,resolution=settings.get("resolution",(96,96)),samples=settings.get("samples",2),max_raw_rgb_bytes=settings.get("max_raw_rgb_bytes"),max_pixel_samples=settings.get("max_pixel_samples"))
     renderer=settings.pop("renderer",None)
     remaining=max_total_output_bytes;misses=0;verified={}
     from copy import deepcopy
@@ -283,7 +285,7 @@ def inspect_scene_jobs_cache(cache_root,version,jobs,motion,*,max_jobs=32,max_to
     if max_missing_jobs is not None and (type(max_missing_jobs) is not int or max_missing_jobs<0):raise ValueError("Invalid missing job budget")
     if type(include_keys) is not bool:raise ValueError("Invalid cache key detail setting")
     if max_unique_missing_jobs is not None and (type(max_unique_missing_jobs) is not int or max_unique_missing_jobs<0):raise ValueError("Invalid unique missing job budget")
-    jobs,motion=_prepare_batch(jobs,motion,max_jobs,max_total_frames,max_total_pixel_samples=max_total_pixel_samples,resolution=settings.get("resolution",(96,96)),samples=settings.get("samples",2))
+    jobs,motion=_prepare_batch(jobs,motion,max_jobs,max_total_frames,max_total_pixel_samples=max_total_pixel_samples,resolution=settings.get("resolution",(96,96)),samples=settings.get("samples",2),max_raw_rgb_bytes=settings.get("max_raw_rgb_bytes"),max_pixel_samples=settings.get("max_pixel_samples"))
     hits=total_bytes=0;missing=[];keys=[];missing_keys=set();verified={}
     for index,job in enumerate(jobs):
         prepared=_prepare_scene_job(job,motion,**settings)
