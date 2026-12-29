@@ -628,3 +628,28 @@ def _audio_activity_edges(pcm,windows,*,threshold,tolerance,margin):
         reports.append({"start_sample":a,"end_sample_exclusive":b,"observed_start":first,"observed_end_exclusive":last,"onset_error_samples":onset,"offset_error_samples":offset,"passed":ok})
     return {"passed":all(r["passed"] for r in reports),"union_windows":reports,"threshold":threshold,"tolerance_samples":tolerance,"scanned_sample_frames":scanned}
 
+
+
+def compare_audio_waveform(path,reference_path,*,sample_rate,total_samples,channels=1,max_rms_error=None,min_similarity=None,max_samples=1536000,timeout=30):
+    """Bounded aligned PCM waveform comparison, not a perceptual audio score.
+
+    Decode the selected local audio streams once each; report sample RMSE,
+    MAE and energy-normalized dot product. Both-silent similarity is one.
+    """
+    from math import isfinite,sqrt
+    if type(sample_rate) is not int or not 8000<=sample_rate<=48000 or type(channels) is not int or channels not in (1,2) or type(max_samples) is not int or not 1<=max_samples<=1536000 or type(total_samples) is not int or not 1<=total_samples<=max_samples or type(timeout) is not int or not 1<=timeout<=120:raise ValueError("Invalid waveform budget")
+    if max_rms_error is not None and (type(max_rms_error) not in (int,float) or not isfinite(max_rms_error) or not 0<=max_rms_error<=65535):raise ValueError("Invalid waveform RMS limit")
+    if min_similarity is not None and (type(min_similarity) not in (int,float) or not isfinite(min_similarity) or not -1<=min_similarity<=1):raise ValueError("Invalid waveform similarity limit")
+    def decode(p):
+        p=Path(p).resolve(strict=True)
+        raw=subprocess.check_output(["ffmpeg","-nostdin","-v","error","-i",str(p),"-map","0:a:0","-af",f"aresample={sample_rate},atrim=end_sample={total_samples}","-ac",str(channels),"-ar",str(sample_rate),"-f","s16le","-"],timeout=timeout)
+        if len(raw)!=2*channels*total_samples:raise ValueError("Decoded waveform sample count mismatch")
+        return np.frombuffer(raw,dtype="<i2")
+    a,b=decode(path),decode(reference_path);count=len(a);xx=yy=xy=err=absolute=0.;peak=0
+    for start in range(0,count,4096*channels):
+        x=a[start:start+4096*channels].astype(np.float64);y=b[start:start+4096*channels].astype(np.float64)
+        d=x-y;xx+=float(np.dot(x,x));yy+=float(np.dot(y,y));xy+=float(np.dot(x,y));err+=float(np.dot(d,d))
+        delta=np.abs(d);absolute+=float(delta.sum());peak=max(peak,int(delta.max()))
+    similarity=max(-1.,min(1.,xy/sqrt(xx*yy))) if xx and yy else 1. if not xx and not yy else 0.
+    rmse=sqrt(err/count)
+    return {"passed":(max_rms_error is None or rmse<=max_rms_error) and (min_similarity is None or similarity>=min_similarity),"sample_frames":total_samples,"channels":channels,"rms_error":rmse,"mean_absolute_error":absolute/count,"peak_error":peak,"similarity":similarity,"decoded_pcm_bytes":4*channels*total_samples}
