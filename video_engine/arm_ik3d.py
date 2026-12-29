@@ -79,10 +79,10 @@ def _solve_targets(shoulder,targets,pole,upper,lower):
 def _eased_segment(a,b,steps,start,stop,easing="smooth"):
     """Sample a segment over [start, stop); stationary segments reuse one vector."""
     from itertools import repeat
-    delta=_sub(b,a)
     if a==b:
-        yield from repeat(_add(a,_scale(delta,0.0)),stop-start)
+        yield from repeat(tuple(float(x) for x in a),stop-start)
         return
+    delta=_sub(b,a)
     for i in range(start,stop):
         t=i/steps
         if easing=="linear":u=t
@@ -127,7 +127,7 @@ def arm_motion_contract(shoulder,keyframes,pole_direction,*,fps=24,steps_per_seg
     poses=_sample_arm_poses(shoulder,keyframes,pole_direction,steps_per_segment=steps_per_segment,upper=upper,lower=lower,easing=easing)
     return _pose_contract(fps,poses)
 
-def timed_arm_motion_contract(shoulder,keyframes,pole_direction,*,fps=24,upper=1.,lower=1.,easing="smooth"):
+def timed_arm_motion_contract(shoulder,keyframes,pole_direction,*,fps=24,upper=1.,lower=1.,easing="smooth",segment_easings=None,max_frames=100000):
     """Frame-indexed targets, including both endpoints with variable segment lengths."""
     from itertools import islice
     if type(fps) is not int or not 24<=fps<=60:raise ValueError("Invalid motion FPS")
@@ -140,16 +140,23 @@ def timed_arm_motion_contract(shoulder,keyframes,pole_direction,*,fps=24,upper=1
             raise ValueError("Keyframe indices must strictly increase")
         parsed.append((index,_vec(target)))
     if parsed[0][0]!=0:raise ValueError("First keyframe must start at zero")
+    if type(max_frames) is not int or not 2<=max_frames<=100000 or parsed[-1][0]>=max_frames:raise ValueError("Motion frame budget exceeded")
+    easings=_segment_easings(len(parsed)-1,easing,segment_easings)
     shoulder,pole_direction=_vec(shoulder),_vec(pole_direction)
     _validate_lengths(upper,lower)
-    return _pose_contract(fps,_solve_targets(shoulder,_timed_targets(parsed,easing),pole_direction,upper,lower))
+    return _pose_contract(fps,_solve_targets(shoulder,_timed_targets(parsed,easings),pole_direction,upper,lower))
 
-def _timed_targets(parsed,easing):
-    for (a,va),(b,vb) in zip(parsed,parsed[1:]):
+def _segment_easings(count,easing,segment_easings):
+    if segment_easings is None:return (easing,)*count
+    if not isinstance(segment_easings,(list,tuple)) or len(segment_easings)!=count or any(e not in ("smooth","linear","smoother","ease_in","ease_out") for e in segment_easings):raise ValueError("Invalid segment easings")
+    return tuple(segment_easings)
+
+def _timed_targets(parsed,easings):
+    for (a,va),(b,vb),easing in zip(parsed,parsed[1:],easings):
         yield from _eased_segment(va,vb,b-a,0,b-a,easing)
     yield parsed[-1][1]
 
-def moving_shoulder_contract(keyframes,pole_direction,*,fps=24,upper=1.,lower=1.,easing="smooth"):
+def moving_shoulder_contract(keyframes,pole_direction,*,fps=24,upper=1.,lower=1.,easing="smooth",segment_easings=None,max_frames=100000):
     """Keyframes (frame, world shoulder, shoulder-relative hand target)."""
     from itertools import islice
     keys=list(islice(keyframes,129))
@@ -158,9 +165,11 @@ def moving_shoulder_contract(keyframes,pole_direction,*,fps=24,upper=1.,lower=1.
     if type(fps) is not int or not 24<=fps<=60:raise ValueError("Invalid motion FPS")
     if easing not in ("smooth","linear","smoother","ease_in","ease_out"):raise ValueError("Invalid motion easing")
     if parsed[0][0]!=0 or any(type(i) is not int or not 0<=i<100000 or (j and i<=parsed[j-1][0]) for j,(i,_,_) in enumerate(parsed)):raise ValueError("Invalid keyframe indices")
+    if type(max_frames) is not int or not 2<=max_frames<=100000 or parsed[-1][0]>=max_frames:raise ValueError("Motion frame budget exceeded")
+    easings=_segment_easings(len(parsed)-1,easing,segment_easings)
     pole_direction=_vec(pole_direction);_validate_lengths(upper,lower)
-    local=_solve_targets((0.,0.,0.),_timed_targets([(i,t) for i,_,t in parsed],easing),pole_direction,upper,lower)
-    origins=_timed_targets([(i,s) for i,s,_ in parsed],easing)
+    local=_solve_targets((0.,0.,0.),_timed_targets([(i,t) for i,_,t in parsed],easings),pole_direction,upper,lower)
+    origins=_timed_targets([(i,s) for i,s,_ in parsed],easings)
     def world():
         for p,origin in zip(local,origins):
             yield ArmPose3D(_add(p.shoulder,origin),_add(p.elbow,origin),_add(p.hand,origin),p.clamped)
