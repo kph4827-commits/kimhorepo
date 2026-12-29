@@ -86,13 +86,14 @@ def _orbit_job_settings(job,orbit_degrees,orbit_easing="linear",max_orbit_step_d
         settings["max_orbit_step_degrees"]=max_orbit_step_degrees
     return settings
 
-def _prepare_scene_job(job,motion,*,resolution=(96,96),samples=2,lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False,denoise_edge_threshold=None,crf=None,encode_preset=None,noise_threshold=None,max_bounces=None,render_threads=2,encode_threads=2,png_cache_frames=2,orbit_degrees=45,orbit_easing="linear",max_orbit_step_degrees=None,max_raw_rgb_bytes=None,max_png_cache_bytes=None,max_pixel_samples=None,max_rendered_pixel_samples=None,surface_style="default",edge_bevel=0.,bilateral_sigma=None,bilateral_stripe_rows=64,camera_scale=1.0,postprocess_png_compression=None,camera_shift=(0.,0.)):
+def _prepare_scene_job(job,motion,*,resolution=(96,96),samples=2,lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False,denoise_edge_threshold=None,crf=None,encode_preset=None,noise_threshold=None,max_bounces=None,render_threads=2,encode_threads=2,png_cache_frames=2,orbit_degrees=45,orbit_easing="linear",max_orbit_step_degrees=None,max_raw_rgb_bytes=None,max_png_cache_bytes=None,max_pixel_samples=None,max_rendered_pixel_samples=None,surface_style="default",edge_bevel=0.,bilateral_sigma=None,bilateral_stripe_rows=64,camera_scale=1.0,postprocess_png_compression=None,camera_shift=(0.,0.),exposure_ev=0.):
     resource_settings={"render_threads":render_threads,"encode_threads":encode_threads,"png_cache_frames":png_cache_frames}
     if any(type(v) is not int or not 1<=v<=8 for v in resource_settings.values()):raise ValueError("Invalid render resource setting")
     start,end,frames,fps=_validate_scene_job(job,motion)
     if type(bilateral_stripe_rows) is not int or not 1<=bilateral_stripe_rows<=256 or (bilateral_stripe_rows!=64 and bilateral_sigma is None):raise ValueError("Invalid bilateral stripe size")
     if bilateral_sigma is not None and (type(bilateral_sigma) not in (int,float) or not math.isfinite(bilateral_sigma) or not 1<=bilateral_sigma<=80 or denoise):raise ValueError("Invalid bilateral denoise setting")
     if postprocess_png_compression is not None and (type(postprocess_png_compression) is not int or not 0<=postprocess_png_compression<=9 or (not denoise and bilateral_sigma is None)):raise ValueError("Invalid postprocess PNG compression")
+    if type(exposure_ev) not in (int,float) or not math.isfinite(exposure_ev) or abs(exposure_ev)>2:raise ValueError("Invalid exposure EV")
     if not isinstance(camera_shift,(tuple,list)) or len(camera_shift)!=2 or any(type(v) not in (int,float) or not math.isfinite(v) or abs(v)>.15 for v in camera_shift):raise ValueError("Invalid camera shift")
     if type(camera_scale) not in (int,float) or not math.isfinite(camera_scale) or not .75<=camera_scale<=1.5:raise ValueError("Invalid camera scale")
     if type(edge_bevel) not in (int,float) or not math.isfinite(edge_bevel) or not 0<=edge_bevel<=.1:raise ValueError("Invalid edge bevel")
@@ -117,6 +118,7 @@ def _prepare_scene_job(job,motion,*,resolution=(96,96),samples=2,lighting="neutr
               "camera":job.get("camera","wide"),"lighting":lighting,"persistent_data":persistent_data,"png_compression":png_compression,"reuse_static_frames":reuse_static_frames}
     settings.update(_orbit_job_settings(job,orbit_degrees,orbit_easing,max_orbit_step_degrees))
     if postprocess_png_compression is not None:settings["postprocess_png_compression"]=postprocess_png_compression
+    if exposure_ev:settings["exposure_ev"]=float(exposure_ev)
     if any(camera_shift):settings["camera_shift"]=[float(v) for v in camera_shift]
     if camera_scale!=1:settings["camera_scale"]=float(camera_scale)
     if surface_style!="default":settings["surface_style"]=surface_style
@@ -453,45 +455,50 @@ def mux_verified_scene_audio(video_path,audio_path,output_path,*,frames,fps,max_
         return {"status":"pass","path":str(output),"frames":frames,"fps":fps,"resolution":list(fmt),"audio_samples":n,"sample_rate":rate,"mode":"video_stream_copy","av_alignment":av,"timing":timing,"input_bytes":total,"output_bytes":output.stat().st_size,"publication":publication}
 
 
-def mix_pcm_scene_cues(plan,sources,output_path,*,block_samples=4096,max_input_bytes=64*1024*1024,max_samples=1536000,max_cues=64,max_cached_pcm_bytes=256*1024):
-    """Mix supplied local mono PCM16 WAV cues with exact sample timing.
+def mix_pcm_scene_cues(plan,sources,output_path,*,block_samples=4096,max_input_bytes=64*1024*1024,max_samples=1536000,max_cues=64,max_cached_pcm_bytes=256*1024,channels=1):
+    """Mix supplied local PCM16 cues using bounded blocks and reusable source slices.
 
-    Reused source IDs share a WAV handle and optionally bounded raw PCM cache.
-    Integer gain (thousandths) and linear edge fades are applied before mixing,
-    with symmetric nearest-integer rounding; clip once after summing.
-    No music or effects are generated. Trusted local files only.
+    Mono default stays compatible. Stereo accepts mono duplicated at center or
+    stereo at native balance; pan attenuates the opposite channel. Explicit
+    source_start_sample enables slicing, otherwise source length must match.
+    Trusted local audio only; no generated music/effects.
     """
     import wave,struct
-    from collections import Counter
     from contextlib import ExitStack
     from .blender_smoke import _publish_verified_mp4
-    if type(block_samples) is not int or not 1<=block_samples<=16384 or type(max_samples) is not int or not 1<=max_samples<=1536000 or type(max_cues) is not int or not 1<=max_cues<=64 or type(max_input_bytes) is not int or not 1<=max_input_bytes<=64*1024*1024 or type(max_cached_pcm_bytes) is not int or not 0<=max_cached_pcm_bytes<=4*1024*1024:raise ValueError("Invalid mix budget")
+    if type(block_samples) is not int or not 1<=block_samples<=16384 or type(max_samples) is not int or not 1<=max_samples<=1536000 or type(max_cues) is not int or not 1<=max_cues<=64 or type(max_input_bytes) is not int or not 1<=max_input_bytes<=64*1024*1024 or type(max_cached_pcm_bytes) is not int or not 0<=max_cached_pcm_bytes<=4*1024*1024 or type(channels) is not int or channels not in (1,2):raise ValueError("Invalid mix budget")
     if not isinstance(plan,dict) or not isinstance(sources,dict):raise ValueError("Invalid cue plan or sources")
     rate,total,cues=(plan.get(k) for k in ("sample_rate","total_samples","cues"))
     if type(rate) is not int or not 8000<=rate<=48000 or type(total) is not int or not 1<=total<=max_samples or not isinstance(cues,list) or len(cues)>max_cues:raise ValueError("Invalid mix timeline")
     output=Path(output_path)
     if output.suffix.lower()!=".wav":raise ValueError("Expected WAV output")
     if output.exists() or output.is_symlink():raise FileExistsError(output)
-    rows=[];seen=set();lengths={};counts=Counter()
+    rows=[];seen=set();requirements={}
     for c in cues:
         if not isinstance(c,dict):raise ValueError("Invalid cue")
         name,a,b=(c.get(k) for k in ("id","start_sample","end_sample_exclusive"))
         source=c.get("source_id",name);gain=c.get("gain_milli",1000);fi=c.get("fade_in_samples",0);fo=c.get("fade_out_samples",0)
+        offset=c.get("source_start_sample",0);pan=c.get("pan_milli",0)
         if not isinstance(name,str) or not name or name in seen or not isinstance(source,str) or source not in sources or type(a) is not int or type(b) is not int or not 0<=a<b<=total or type(c.get("samples")) is not int or c["samples"]!=b-a:raise ValueError("Invalid cue bounds")
         if type(gain) is not int or not 0<=gain<=2000 or any(type(v) is not int or v<0 for v in (fi,fo)) or fi+fo>b-a:raise ValueError("Invalid cue gain or fade")
-        if source in lengths and lengths[source]!=b-a:raise ValueError("Shared source duration mismatch")
-        lengths[source]=b-a;counts[source]+=1;seen.add(name);rows.append((a,b,name,source,gain,fi,fo))
-    if set(lengths)!=set(sources):raise ValueError("Unexpected cue source")
+        if type(offset) is not int or not 0<=offset or offset+b-a>1536000 or type(pan) is not int or not -1000<=pan<=1000 or (channels==1 and pan):raise ValueError("Invalid cue source slice or pan")
+        req=requirements.setdefault(source,{"first":offset,"last":offset+b-a,"reads":0,"count":0,"exact":None})
+        req["first"]=min(req["first"],offset);req["last"]=max(req["last"],offset+b-a);req["reads"]+=b-a;req["count"]+=1
+        if "source_start_sample" not in c:
+            if req["exact"] is not None and req["exact"]!=b-a:raise ValueError("Shared source duration mismatch")
+            req["exact"]=b-a
+        seen.add(name);rows.append((a,b,name,source,gain,fi,fo,offset,pan))
+    if set(requirements)!=set(sources):raise ValueError("Unexpected cue source")
     input_bytes=0;paths={}
-    for source in lengths:
+    for source in requirements:
         p=Path(sources[source])
         if p.suffix.lower()!=".wav" or p.is_symlink() or not p.is_file():raise ValueError("Invalid cue source")
         input_bytes+=p.stat().st_size
         if input_bytes>max_input_bytes:raise ValueError("Mix input byte budget exceeded")
         paths[source]=p
     rows.sort();clipped=peak=processed=read_samples=cached_bytes=0;active=[];cursor=0
-    def scaled(v,rel,n,gain,fi,fo):
-        numerator,denominator=gain,1000
+    def scaled(v,rel,n,gain,fi,fo,pan_factor=1000):
+        numerator,denominator=gain*pan_factor,1000000
         if fi and rel<fi:numerator*=rel;denominator*=fi
         elif fo and rel>=n-fo:numerator*=n-1-rel;denominator*=fo
         magnitude=(abs(v)*numerator+denominator//2)//denominator
@@ -499,33 +506,44 @@ def mix_pcm_scene_cues(plan,sources,output_path,*,block_samples=4096,max_input_b
     with tempfile.TemporaryDirectory(dir=output.parent) as d, ExitStack() as stack:
         staged=Path(d)/"mix.wav";opened={};cache={}
         for source,p in paths.items():
-            w=stack.enter_context(wave.open(str(p),"rb"));n=lengths[source]
-            if (w.getnchannels(),w.getsampwidth(),w.getframerate(),w.getcomptype(),w.getnframes())!=(1,2,rate,"NONE",n):raise ValueError("Cue WAV format or length mismatch")
-            opened[source]=w
-            if counts[source]>1 and 2*n<=max_cached_pcm_bytes-cached_bytes:
-                raw=w.readframes(n)
-                if len(raw)!=2*n:raise ValueError("Truncated audio cue")
-                cache[source]=raw;cached_bytes+=len(raw);read_samples+=n
+            w=stack.enter_context(wave.open(str(p),"rb"));req=requirements[source];src_ch=w.getnchannels();n=w.getnframes()
+            if src_ch not in ((1,) if channels==1 else (1,2)) or (w.getsampwidth(),w.getframerate(),w.getcomptype())!=(2,rate,"NONE") or n<req["last"] or (req["exact"] is not None and n!=req["exact"]):raise ValueError("Cue WAV format or length mismatch")
+            opened[source]=(w,src_ch)
+            span=req["last"]-req["first"];size=2*src_ch*span
+            if req["count"]>1 and span<=req["reads"] and size<=max_cached_pcm_bytes-cached_bytes:
+                w.setpos(req["first"]);raw=w.readframes(span)
+                if len(raw)!=size:raise ValueError("Truncated audio cue")
+                cache[source]=(req["first"],raw);cached_bytes+=size;read_samples+=span
         with wave.open(str(staged),"wb") as out:
-            out.setnchannels(1);out.setsampwidth(2);out.setframerate(rate)
+            out.setnchannels(channels);out.setsampwidth(2);out.setframerate(rate)
             for start in range(0,total,block_samples):
-                end=min(total,start+block_samples);acc=[0]*(end-start)
+                end=min(total,start+block_samples);acc=[0]*((end-start)*channels)
                 active=[item for item in active if item[1]>start]
                 while cursor<len(rows) and rows[cursor][0]<end:
                     active.append(rows[cursor]);cursor+=1
-                for a,b,name,source,gain,fi,fo in active:
-                    left,right=max(a,start),min(b,end);n=right-left;offset=left-a
-                    if source in cache:raw=cache[source][2*offset:2*(offset+n)]
+                for a,b,name,source,gain,fi,fo,source_offset,pan in active:
+                    left,right=max(a,start),min(b,end);n=right-left;relative=left-a;offset=source_offset+relative
+                    w,src_ch=opened[source];stride=2*src_ch
+                    if source in cache:
+                        first,raw_cache=cache[source];i=(offset-first)*stride;raw=raw_cache[i:i+n*stride]
                     else:
-                        w=opened[source]
                         if w.tell()!=offset:w.setpos(offset)
                         raw=w.readframes(n);read_samples+=n
-                    if len(raw)!=2*n:raise ValueError("Truncated audio cue")
-                    if gain==1000 and not fi and not fo:
-                        for i,v in enumerate(struct.unpack("<"+"h"*n,raw),left-start):acc[i]+=v
+                    if len(raw)!=stride*n:raise ValueError("Truncated audio cue")
+                    values=struct.unpack("<"+"h"*(n*src_ch),raw)
+                    if channels==1:
+                        if gain==1000 and not fi and not fo:
+                            for i,v in enumerate(values,left-start):acc[i]+=v
+                        else:
+                            for i,v in enumerate(values):acc[left-start+i]+=scaled(v,relative+i,b-a,gain,fi,fo)
                     else:
-                        for i,v in enumerate(struct.unpack("<"+"h"*n,raw)):
-                            acc[left-start+i]+=scaled(v,offset+i,b-a,gain,fi,fo)
+                        lf=1000-max(0,pan);rf=1000+min(0,pan)
+                        for i in range(n):
+                            j=2*(left-start+i);lv=values[i*src_ch];rv=values[i*src_ch+src_ch-1]
+                            if gain==1000 and not fi and not fo and not pan:acc[j]+=lv;acc[j+1]+=rv
+                            else:
+                                acc[j]+=scaled(lv,relative+i,b-a,gain,fi,fo,lf)
+                                acc[j+1]+=scaled(rv,relative+i,b-a,gain,fi,fo,rf)
                     processed+=n
                 for i,v in enumerate(acc):
                     peak=max(peak,abs(v))
@@ -533,6 +551,6 @@ def mix_pcm_scene_cues(plan,sources,output_path,*,block_samples=4096,max_input_b
                     elif v< -32768:acc[i]=-32768;clipped+=1
                 out.writeframesraw(struct.pack("<"+"h"*len(acc),*acc))
         with wave.open(str(staged),"rb") as check:
-            if check.getnframes()!=total:raise ValueError("Mixed WAV length mismatch")
+            if check.getnframes()!=total or check.getnchannels()!=channels:raise ValueError("Mixed WAV length mismatch")
         publication=_publish_verified_mp4(staged,output)
-    return {"status":"pass","path":str(output),"samples":total,"sample_rate":rate,"cues":len(rows),"unique_sources":len(paths),"processed_source_samples":processed,"read_source_samples":read_samples,"cached_pcm_bytes":cached_bytes,"clipped_samples":clipped,"peak_before_clip":peak,"block_samples":block_samples,"input_bytes":input_bytes,"output_bytes":output.stat().st_size,"publication":publication}
+    return {"status":"pass","path":str(output),"samples":total,"sample_rate":rate,"channels":channels,"cues":len(rows),"unique_sources":len(paths),"processed_source_samples":processed,"read_source_samples":read_samples,"cached_pcm_bytes":cached_bytes,"clipped_samples":clipped,"peak_before_clip":peak,"block_samples":block_samples,"input_bytes":input_bytes,"output_bytes":output.stat().st_size,"publication":publication}
