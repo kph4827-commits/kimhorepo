@@ -21,6 +21,9 @@ def materialize_render_job(cache_root,version,inputs,renderer,*,cache_only=False
     root=Path(cache_root)
     if not cache_only:root.mkdir(parents=True,exist_ok=True)
     key=stage_cache_key("render",version,inputs)
+    return _materialize_keyed(root,key,version,inputs,renderer,cache_only=cache_only,max_output_bytes=max_output_bytes)
+
+def _materialize_keyed(root,key,version,inputs,renderer,*,cache_only,max_output_bytes):
     dest=root/key
     def read():
         if dest.is_symlink() or not dest.is_dir():raise ValueError("Invalid cache directory")
@@ -154,21 +157,25 @@ def materialize_scene_jobs(cache_root,version,jobs,motion,*,max_jobs=32,max_tota
 
 def inspect_scene_cache(cache_root,version,job,motion,*,max_output_bytes=None,**settings):
     """Read-only verified hit/miss check using the same render identity; invalid data raises."""
+    _validate_output_budget(max_output_bytes)
     prepared=_prepare_scene_job(job,motion,**settings)
+    key=stage_cache_key("render",version,prepared)
     try:
-        result=_materialize_prepared(cache_root,version,prepared,None,cache_only=True,max_output_bytes=max_output_bytes)
+        result=_materialize_keyed(Path(cache_root),key,version,prepared,None,cache_only=True,max_output_bytes=max_output_bytes)
     except FileNotFoundError:
-        return {"cache_hit":False,"cache_key":stage_cache_key("render",version,prepared)}
+        return {"cache_hit":False,"cache_key":key}
     return {"cache_hit":True,"cache_key":result["manifest"]["cache_key"],"bytes":result["manifest"]["artifact"]["bytes"]}
 
 
-def inspect_scene_jobs_cache(cache_root,version,jobs,motion,*,max_jobs=32,max_total_frames=None,max_output_bytes=None,**settings):
+def inspect_scene_jobs_cache(cache_root,version,jobs,motion,*,max_jobs=32,max_total_frames=None,max_output_bytes=None,max_cached_bytes=None,**settings):
     """Bounded read-only cache coverage summary; count bytes per requested job."""
-    _validate_output_budget(max_output_bytes)
+    _validate_output_budget(max_output_bytes);_validate_output_budget(max_cached_bytes)
     jobs,motion=_prepare_batch(jobs,motion,max_jobs,max_total_frames)
     hits=total_bytes=0;missing=[]
     for index,job in enumerate(jobs):
         r=inspect_scene_cache(cache_root,version,job,motion,max_output_bytes=max_output_bytes,**settings)
-        if r["cache_hit"]:hits+=1;total_bytes+=r["bytes"]
+        if r["cache_hit"]:
+            hits+=1;total_bytes+=r["bytes"]
+            if max_cached_bytes is not None and total_bytes>max_cached_bytes:raise ValueError("Total cached byte budget exceeded")
         else:missing.append(index)
     return {"jobs":len(jobs),"hits":hits,"misses":len(missing),"missing_job_indices":missing,"cached_bytes":total_bytes}
