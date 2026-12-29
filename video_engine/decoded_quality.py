@@ -295,7 +295,7 @@ def validate_render_delivery(path,*,width,height,frames,fps,max_dark_fraction=0.
     if hold_ranges is not None and not r["holds"]["passed"]:reasons.append("hold_motion")
     return {"passed":not reasons,"reasons":reasons,"inspection":r}
 
-def inspect_clip_seams(path,boundaries,*,max_change=.08,max_pixels=3840*2160,max_frames=None,region_px=None,stop_after_last_boundary=False):
+def inspect_clip_seams(path,boundaries,*,max_change=.08,max_pixels=3840*2160,max_frames=None,region_px=None,stop_after_last_boundary=False,exact_prefilter=False,include_summary=False):
     """Measure decoded RGB changes; optional prefix mode does not validate the tail."""
     from math import isfinite
     from itertools import islice
@@ -303,6 +303,7 @@ def inspect_clip_seams(path,boundaries,*,max_change=.08,max_pixels=3840*2160,max
     if len(points)>1000 or any(type(p) is not int or p<1 for p in points) or points!=sorted(set(points)):
         raise ValueError("Invalid ordered clip boundaries")
     if type(stop_after_last_boundary) is not bool or (stop_after_last_boundary and not points):raise ValueError("Invalid seam prefix policy")
+    if type(exact_prefilter) is not bool or type(include_summary) is not bool:raise ValueError("Invalid seam options")
     if not isfinite(max_change) or not 0<=max_change<=1:raise ValueError("Invalid seam limit")
     if max_frames is not None and (type(max_frames) is not int or max_frames<1):raise ValueError("Invalid seam frame limit")
     path,w,h,_=_metadata(path,max_pixels)
@@ -317,13 +318,18 @@ def inspect_clip_seams(path,boundaries,*,max_change=.08,max_pixels=3840*2160,max
             if max_frames is not None and i>=max_frames:raise ValueError("Seam frame limit exceeded")
             current=np.asarray(image if region_px is None else image.crop(region_px),dtype=np.uint8) if i in needed else None
             if i in wanted:
-                difference=rgb_difference(current,previous,out=difference)
-                change=float(difference.mean()/255)
+                if exact_prefilter and np.array_equal(current,previous):change=0.
+                else:
+                    difference=rgb_difference(current,previous,out=difference)
+                    change=float(difference.mean()/255)
                 measurements.append({"frame":i,"change":change,"passed":change<=max_change})
             previous=current;count=i+1
             if stop_after_last_boundary and i==points[-1]:break
     if len(measurements)!=len(points):raise ValueError("Boundary outside decoded video")
     result={"frames":count,"passed":all(m["passed"] for m in measurements),"seams":measurements}
+    if include_summary:
+        worst=max(measurements,key=lambda row:row["change"],default=None)
+        result["summary"]={"limit":max_change,"failed_seams":sum(not m["passed"] for m in measurements),"worst_frame":None if worst is None else worst["frame"],"worst_change":None if worst is None else worst["change"]}
     if stop_after_last_boundary:
         result.pop("frames");result.update(frames_examined=count,complete_scan=False)
     if region_px is not None:result["region_px"]=list(region_px)
