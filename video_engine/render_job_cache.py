@@ -86,13 +86,14 @@ def _orbit_job_settings(job,orbit_degrees,orbit_easing="linear",max_orbit_step_d
         settings["max_orbit_step_degrees"]=max_orbit_step_degrees
     return settings
 
-def _prepare_scene_job(job,motion,*,resolution=(96,96),samples=2,lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False,denoise_edge_threshold=None,crf=None,encode_preset=None,noise_threshold=None,max_bounces=None,render_threads=2,encode_threads=2,png_cache_frames=2,orbit_degrees=45,orbit_easing="linear",max_orbit_step_degrees=None,max_raw_rgb_bytes=None,max_png_cache_bytes=None,max_pixel_samples=None,max_rendered_pixel_samples=None,surface_style="default",edge_bevel=0.,bilateral_sigma=None,bilateral_stripe_rows=64,camera_scale=1.0,postprocess_png_compression=None,camera_shift=(0.,0.),exposure_ev=0.,light_energy_scale=1.):
+def _prepare_scene_job(job,motion,*,resolution=(96,96),samples=2,lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False,denoise_edge_threshold=None,crf=None,encode_preset=None,noise_threshold=None,max_bounces=None,render_threads=2,encode_threads=2,png_cache_frames=2,orbit_degrees=45,orbit_easing="linear",max_orbit_step_degrees=None,max_raw_rgb_bytes=None,max_png_cache_bytes=None,max_pixel_samples=None,max_rendered_pixel_samples=None,surface_style="default",edge_bevel=0.,bilateral_sigma=None,bilateral_stripe_rows=64,camera_scale=1.0,postprocess_png_compression=None,camera_shift=(0.,0.),exposure_ev=0.,light_energy_scale=1.,light_size_scale=1.):
     resource_settings={"render_threads":render_threads,"encode_threads":encode_threads,"png_cache_frames":png_cache_frames}
     if any(type(v) is not int or not 1<=v<=8 for v in resource_settings.values()):raise ValueError("Invalid render resource setting")
     start,end,frames,fps=_validate_scene_job(job,motion)
     if type(bilateral_stripe_rows) is not int or not 1<=bilateral_stripe_rows<=256 or (bilateral_stripe_rows!=64 and bilateral_sigma is None):raise ValueError("Invalid bilateral stripe size")
     if bilateral_sigma is not None and (type(bilateral_sigma) not in (int,float) or not math.isfinite(bilateral_sigma) or not 1<=bilateral_sigma<=80 or denoise):raise ValueError("Invalid bilateral denoise setting")
     if postprocess_png_compression is not None and (type(postprocess_png_compression) is not int or not 0<=postprocess_png_compression<=9 or (not denoise and bilateral_sigma is None)):raise ValueError("Invalid postprocess PNG compression")
+    if type(light_size_scale) not in (int,float) or not math.isfinite(light_size_scale) or not .5<=light_size_scale<=2:raise ValueError("Invalid light size scale")
     if type(light_energy_scale) not in (int,float) or not math.isfinite(light_energy_scale) or not .5<=light_energy_scale<=1.5:raise ValueError("Invalid light energy scale")
     if type(exposure_ev) not in (int,float) or not math.isfinite(exposure_ev) or abs(exposure_ev)>2:raise ValueError("Invalid exposure EV")
     if not isinstance(camera_shift,(tuple,list)) or len(camera_shift)!=2 or any(type(v) not in (int,float) or not math.isfinite(v) or abs(v)>.15 for v in camera_shift):raise ValueError("Invalid camera shift")
@@ -119,6 +120,7 @@ def _prepare_scene_job(job,motion,*,resolution=(96,96),samples=2,lighting="neutr
               "camera":job.get("camera","wide"),"lighting":lighting,"persistent_data":persistent_data,"png_compression":png_compression,"reuse_static_frames":reuse_static_frames}
     settings.update(_orbit_job_settings(job,orbit_degrees,orbit_easing,max_orbit_step_degrees))
     if postprocess_png_compression is not None:settings["postprocess_png_compression"]=postprocess_png_compression
+    if light_size_scale!=1:settings["light_size_scale"]=float(light_size_scale)
     if light_energy_scale!=1:settings["light_energy_scale"]=float(light_energy_scale)
     if exposure_ev:settings["exposure_ev"]=float(exposure_ev)
     if any(camera_shift):settings["camera_shift"]=[float(v) for v in camera_shift]
@@ -563,3 +565,47 @@ def mix_pcm_scene_cues(plan,sources,output_path,*,block_samples=4096,max_input_b
         _check_output_budget(staged,max_output_bytes)
         publication=_publish_verified_mp4(staged,output)
     return {"status":"pass","path":str(output),"samples":total,"sample_rate":rate,"channels":channels,"cues":len(rows),"unique_sources":len(paths),"processed_source_samples":processed,"read_source_samples":read_samples,"cached_pcm_bytes":cached_bytes,"silent_blocks":silent_blocks,"skipped_silent_sample_frames":skipped_frames,"mixed_blocks":mixed_blocks,"clipped_samples":clipped,"peak_before_clip":peak,"block_samples":block_samples,"input_bytes":input_bytes,"output_bytes":output.stat().st_size,"publication":publication}
+
+def materialize_scene_audio_mix(cache_root,version,plan,sources,*,cache_only=False,**settings):
+    """Cache a verified local PCM mix by exact plan, settings and source content.
+
+    Trusted cache root; corrupt entries fail closed. Atomic directory publishing
+    and before/after source fingerprints protect resumable artifact reuse.
+    """
+    from copy import deepcopy
+    from .stage_artifact import fingerprint_stage_artifact
+    if type(cache_only) is not bool or not isinstance(plan,dict) or not isinstance(plan.get("cues"),list) or len(plan["cues"])>64 or not isinstance(sources,dict) or len(sources)>64 or any(not isinstance(k,str) or not k for k in sources):raise ValueError("Invalid mix cache inputs")
+    limit=settings.get("max_input_bytes",64*1024*1024)
+    if type(limit) is not int or not 1<=limit<=64*1024*1024:raise ValueError("Invalid mix input byte budget")
+    output_limit=settings.get("max_output_bytes")
+    _validate_output_budget(output_limit)
+    frozen=deepcopy(plan);options=deepcopy(settings)
+    def fingerprints():
+        result={};remaining=limit
+        for name,p in sorted(sources.items()):
+            if remaining<1:raise ValueError("Mix input byte budget exceeded")
+            fp=fingerprint_stage_artifact(p,max_bytes=remaining);remaining-=fp["bytes"];result[name]=fp
+        return result
+    inputs={"plan":frozen,"settings":options,"sources":fingerprints()}
+    key=stage_cache_key("audio_mix",version,inputs);root=Path(cache_root);dest=root/key
+    def read():
+        artifact=dest/"mix.wav";mp=dest/"manifest.json"
+        if dest.is_symlink() or mp.is_symlink() or not mp.is_file() or mp.stat().st_size>65536:raise ValueError("Invalid cached audio mix")
+        manifest=json.loads(mp.read_text(encoding="utf-8"))
+        if not isinstance(manifest,dict) or manifest.get("schema_version")!=1 or manifest.get("cache_key")!=key or not verify_stage_artifact(artifact,manifest.get("artifact"),max_bytes=output_limit if output_limit is not None else 512*1024*1024):raise ValueError("Invalid cached audio mix")
+        return {"path":artifact,"manifest":manifest,"cache_hit":True}
+    if dest.exists() or dest.is_symlink():return read()
+    if cache_only:raise FileNotFoundError("Verified audio mix cache entry not found: "+key)
+    root.mkdir(parents=True,exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=root) as d:
+        staged=Path(d)/"entry";staged.mkdir();artifact=staged/"mix.wav"
+        report=mix_pcm_scene_cues(frozen,sources,artifact,**options)
+        if report.get("status")!="pass" or fingerprints()!=inputs["sources"]:raise ValueError("Audio source changed during mixing")
+        manifest=build_stage_cache_manifest(artifact,"audio_mix",version,inputs)
+        (staged/"manifest.json").write_text(json.dumps(manifest),encoding="utf-8")
+        try:os.rename(staged,dest)
+        except OSError:
+            if dest.exists() or dest.is_symlink():return read()
+            raise
+    report["path"]=str(dest/"mix.wav")
+    return {"path":dest/"mix.wav","manifest":manifest,"cache_hit":False,"mix_report":report}
