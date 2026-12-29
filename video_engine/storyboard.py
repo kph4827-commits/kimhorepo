@@ -123,46 +123,54 @@ class FrameTimeline:
             for frame in range(sample,last,step):
                 yield shot,frame,local+frame-first
 
-    def iter_batches(self,start,end,*,max_frames=24,min_frames=1,max_batches=None,shot_names=None,max_total_frames=None):
-        """Yield bounded shot-local ranges; optional minimum avoids undersized tails."""
+    def _batch_plan(self,start,end,*,max_frames=24,min_frames=1,max_batches=None,shot_names=None,max_total_frames=None):
+        """Return validated shot spans with batch counts, without expanding jobs."""
         if type(max_frames) is not int or type(min_frames) is not int or not 1<=min_frames<=max_frames<=100000:raise ValueError("Invalid batch size")
         if max_batches is not None and (type(max_batches) is not int or max_batches<1):raise ValueError("Invalid batch count limit")
         if max_total_frames is not None and (type(max_total_frames) is not int or max_total_frames<1):raise ValueError("Invalid total frame budget")
         spans=self.iter_shot_spans(start,end,shot_names=shot_names)
-        if min_frames>1 or max_batches is not None or max_total_frames is not None:
-            spans=tuple(spans);total=total_frames=0
-            for _,first,last,_ in spans:
+        def plan():
+            total=total_frames=0
+            for shot,first,last,local in spans:
                 n=last-first;chunks=(n+max_frames-1)//max_frames
                 if n<chunks*min_frames:raise ValueError("Shot span cannot satisfy batch bounds")
                 total+=chunks;total_frames+=n
                 if max_total_frames is not None and total_frames>max_total_frames:raise ValueError("Total frame budget exceeded")
                 if max_batches is not None and total>max_batches:raise ValueError("Batch count limit exceeded")
-        for shot,first,last,local in spans:
-            n=last-first;chunks=(n+max_frames-1)//max_frames
+                yield shot,first,last,local,chunks
+        return tuple(plan()) if min_frames>1 or max_batches is not None or max_total_frames is not None else plan()
+
+    def iter_batches(self,start,end,*,max_frames=24,min_frames=1,max_batches=None,shot_names=None,max_total_frames=None):
+        """Yield bounded shot-local ranges; optional minimum avoids undersized tails."""
+        for shot,first,last,local,chunks in self._batch_plan(start,end,max_frames=max_frames,min_frames=min_frames,max_batches=max_batches,shot_names=shot_names,max_total_frames=max_total_frames):
             batch=first
             for remaining in range(chunks-1,-1,-1):
                 stop=batch+min(max_frames,last-batch-remaining*min_frames)
                 yield shot,batch,stop,local+batch-first
                 batch=stop
 
-    def iter_render_jobs(self,start,end,*,max_frames=24,min_frames=2,max_jobs=32,shot_names=None,camera_override=None,max_total_frames=None):
-        """Yield bounded render-cache compatible jobs directly from shot spans."""
+    def _validate_render_bounds(self,max_frames,min_frames,max_jobs,camera_override):
         if not 24<=self.fps<=60 or type(max_frames) is not int or type(min_frames) is not int or not 2<=min_frames<=max_frames<=24 or type(max_jobs) is not int or not 1<=max_jobs<=32:raise ValueError("Invalid render job bounds")
         if camera_override is not None and camera_override not in _CAMERAS:raise ValueError("Invalid camera override")
+    def iter_render_jobs(self,start,end,*,max_frames=24,min_frames=2,max_jobs=32,shot_names=None,camera_override=None,max_total_frames=None):
+        """Yield bounded render-cache compatible jobs directly from shot spans."""
+        self._validate_render_bounds(max_frames,min_frames,max_jobs,camera_override)
         for shot,first,last,local in self.iter_batches(start,end,max_frames=max_frames,min_frames=min_frames,max_batches=max_jobs,shot_names=shot_names,max_total_frames=max_total_frames):
             yield {"shot_name":shot.name,"camera":shot.camera if camera_override is None else camera_override,"fps":self.fps,"start_frame":first,
                    "end_frame_exclusive":last,"frames":last-first,"scene_start_frame":local}
 
-    def summarize_render_jobs(self,start,end,*,include_shots=False,**settings):
-        """Count selected render jobs and frames by camera without retaining job dictionaries."""
-        if type(include_shots) is not bool:raise ValueError("Invalid shot summary setting")
-        count=frames=0;cameras={};shots={}
-        for job in self.iter_render_jobs(start,end,**settings):
-            count+=1;frames+=job["frames"]
-            camera=job["camera"]
-            cameras[camera]=cameras.get(camera,0)+job["frames"]
-            if include_shots:
-                name=job["shot_name"];shots[name]=shots.get(name,0)+job["frames"]
+    def summarize_render_jobs(self,start,end,*,include_shots=False,include_transitions=False,max_frames=24,min_frames=2,max_jobs=32,shot_names=None,camera_override=None,max_total_frames=None):
+        """Count work directly from shot spans; no per-job dictionaries or loops."""
+        if type(include_shots) is not bool or type(include_transitions) is not bool:raise ValueError("Invalid shot summary setting")
+        self._validate_render_bounds(max_frames,min_frames,max_jobs,camera_override)
+        count=frames=0;cameras={};shots={};transitions={}
+        for shot,first,last,_,chunks in self._batch_plan(start,end,max_frames=max_frames,min_frames=min_frames,max_batches=max_jobs,shot_names=shot_names,max_total_frames=max_total_frames):
+            n=last-first;count+=chunks;frames+=n
+            camera=shot.camera if camera_override is None else camera_override
+            cameras[camera]=cameras.get(camera,0)+n
+            if include_shots:shots[shot.name]=shots.get(shot.name,0)+n
+            if include_transitions:transitions[shot.transition]=transitions.get(shot.transition,0)+n
         result={"jobs":count,"frames":frames,"camera_frames":cameras,"fps":self.fps}
         if include_shots:result["shot_frames"]=shots
+        if include_transitions:result["transition_frames"]=transitions
         return result
