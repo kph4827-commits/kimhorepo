@@ -349,3 +349,26 @@ def unpack_scene_render_plan(plan,*,max_jobs=100000):
         expanded.update(deepcopy(shared),fps=plan["fps"])
         out.append(expanded)
     return out
+
+
+def plan_scene_audio_cues(jobs,events,*,sample_rate=48000,max_events=1024,max_total_frames=768):
+    """Map bounded global frame intervals to integer sample intervals.
+
+    Half-up rounding at each boundary avoids accumulated rounding drift.
+    Overlaps are permitted; this is metadata, not generated audio.
+    """
+    from itertools import islice
+    if type(sample_rate) is not int or not 8000<=sample_rate<=48000 or type(max_events) is not int or not 1<=max_events<=1024:raise ValueError("Invalid audio cue budget")
+    timeline=summarize_scene_job_timeline(jobs,max_total_frames=max_total_frames)
+    fps=timeline["fps"];frames=timeline["frames"]
+    def sample(f):return (f*sample_rate+fps//2)//fps
+    rows=list(islice(events,max_events+1));seen=set();cues=[]
+    if len(rows)>max_events:raise ValueError("Audio cue count exceeded")
+    for row in rows:
+        if not isinstance(row,dict) or set(row)!={"id","start_frame","end_frame_exclusive"}:raise ValueError("Invalid audio cue")
+        name,a,b=row["id"],row["start_frame"],row["end_frame_exclusive"]
+        if not isinstance(name,str) or not 1<=len(name)<=128 or name in seen or type(a) is not int or type(b) is not int or not 0<=a<b<=frames:raise ValueError("Invalid audio cue bounds")
+        seen.add(name);first,last=sample(a),sample(b)
+        cues.append({"id":name,"start_frame":a,"end_frame_exclusive":b,"start_sample":first,"end_sample_exclusive":last,"samples":last-first})
+    cues.sort(key=lambda c:(c["start_frame"],c["id"]))
+    return {"sample_rate":sample_rate,"fps":fps,"frames":frames,"total_samples":sample(frames),"cues":cues}
