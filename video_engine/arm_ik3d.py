@@ -242,6 +242,43 @@ def pingpong_arm_motion(contract,*,max_frames=100000,cycles=1):
     return result
 
 
+def join_arm_motion(clips,*,require_continuity=True,max_frames=100000):
+    """Join up to 64 canonical single-arm clips; shared boundary poses appear once.
+
+    Preserve the packed/expanded format and FPS without IK solves or expansion.
+    Discontinuous seams reject by default; disabling continuity preserves both
+    sides of a hard cut. A positive frame budget bounds all copied rows.
+    """
+    from itertools import islice
+    if type(require_continuity) is not bool:raise ValueError("Invalid continuity setting")
+    if type(max_frames) is not int or not 2<=max_frames<=100000:raise ValueError("Invalid join frame budget")
+    clips=list(islice(clips,65))
+    if not 1<=len(clips)<=64:raise ValueError("Invalid motion clip count")
+    fps=key=None
+    total=0
+    for clip in clips:
+        if not isinstance(clip,dict) or clip.get("schema_version")!=1 or type(clip.get("fps")) is not int or not 24<=clip["fps"]<=60:raise ValueError("Expected canonical single-arm motion")
+        packed=clip.get("format")=="packed_pose_v1"
+        rowkey="pose_rows" if packed else "poses"
+        if set(clip)!=({"schema_version","fps","format","pose_rows"} if packed else {"schema_version","fps","poses"}):raise ValueError("Expected canonical single-arm motion")
+        if key is None:fps,key=clip["fps"],rowkey
+        if rowkey!=key or clip["fps"]!=fps:raise ValueError("Motion clip formats and FPS must match")
+        _check_motion_row_counts(clip,rowkey,"secondary_rows" if packed else "secondary_poses",100000)
+        total+=len(clip[rowkey])
+        if total>max_frames+len(clips)-1:raise ValueError("Join frame budget exceeded")
+    result={"schema_version":1,"fps":fps}
+    if key=="pose_rows":result["format"]="packed_pose_v1"
+    out=result[key]=[]
+    for clip in clips:
+        rows=_transform_single_arm(clip)[key]
+        same=bool(out) and out[-1]==rows[0]
+        if out and not same and require_continuity:raise ValueError("Discontinuous motion boundary")
+        start=int(same)
+        if len(out)+len(rows)-start>max_frames:raise ValueError("Join frame budget exceeded")
+        out.extend(rows[start:])
+    return result
+
+
 def combine_bimanual_motion(primary,secondary,*,contact_distance=.15,release_distance=None,min_contact_frames=1,min_approach_speed=None,max_contact_events=None):
     """Flag close-hand contacts; optional release hysteresis avoids event chatter."""
     from copy import deepcopy
