@@ -66,6 +66,24 @@ def recommend_orbit_frames(orbit_degrees,max_step_degrees,*,easing="linear"):
     return max(2,ceil(ratio)+1)
 
 
+def summarize_orbit_requirements(contract,orbit_degrees,max_step_degrees,*,easing="linear"):
+    """Report deficient orbit scenes before expanding render jobs; never retime."""
+    minimum=recommend_orbit_frames(orbit_degrees,max_step_degrees,easing=easing)
+    if not isinstance(contract,dict) or contract.get("schema_version")!=1 or type(contract.get("fps")) is not int or not 1<=contract["fps"]<=120 or type(contract.get("frame_count")) is not int or not 1<=contract["frame_count"]<=100000:raise ValueError("Expected frame scene contract")
+    scenes=contract.get("scenes")
+    if not isinstance(scenes,list) or not 1<=len(scenes)<=512:raise ValueError("Invalid scene list")
+    cursor=0;rows=[];deficit=0
+    for scene in scenes:
+        first,last=scene.get("start_frame"),scene.get("end_frame_exclusive")
+        if type(first) is not int or type(last) is not int or first!=cursor or not first<last<=contract["frame_count"]:raise ValueError("Noncontiguous scene frame ranges")
+        if scene.get("camera")=="orbit":
+            frames=last-first;extra=max(0,minimum-frames);deficit+=extra
+            rows.append({"scene_id":scene["id"],"frames":frames,"recommended_frames":minimum,"additional_frames":extra})
+        cursor=last
+    if cursor!=contract["frame_count"]:raise ValueError("Incomplete timeline")
+    return {"passed":deficit==0,"orbit_scenes":rows,"additional_frames":deficit,"additional_seconds":deficit/contract["fps"]}
+
+
 def scene_render_jobs(contract,*,max_frames_per_job=24,min_frames_per_job=1,max_jobs=100000,max_dialogue_windows=None,continuous_orbit=False):
     """Split scene intervals into bounded jobs, with an optional total job budget."""
     from itertools import pairwise
