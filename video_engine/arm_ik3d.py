@@ -208,6 +208,30 @@ def mirror_arm_motion(contract,*,axis="x",origin=0.):
     return {"schema_version":1,"fps":contract["fps"],"poses":out}
 
 
+def reverse_arm_motion(contract):
+    """Reverse a canonical single-arm clip without solving IK or changing its format."""
+    if not isinstance(contract,dict) or contract.get("schema_version")!=1 or type(contract.get("fps")) is not int or not 24<=contract["fps"]<=60:raise ValueError("Expected canonical single-arm motion")
+    if set(contract)=={"schema_version","fps","format","pose_rows"} and contract["format"]=="packed_pose_v1":
+        _check_motion_row_counts(contract,"pose_rows","secondary_rows",100000)
+        out=[]
+        for row in reversed(contract["pose_rows"]):
+            if not isinstance(row,list) or len(row)!=10 or type(row[9]) is not bool:raise ValueError("Invalid pose row")
+            for i in (0,3,6):_validate_xyz(row[i:i+3])
+            out.append(row.copy())
+        return {**contract,"pose_rows":out}
+    if set(contract)!={"schema_version","fps","poses"}:raise ValueError("Expected canonical single-arm motion")
+    _check_motion_row_counts(contract,"poses","secondary_poses",100000)
+    out=[]
+    for pose in reversed(contract["poses"]):
+        if not isinstance(pose,dict) or set(pose)!={"shoulder","elbow","hand","clamped"} or type(pose["clamped"]) is not bool:raise ValueError("Invalid pose fields")
+        row={"clamped":pose["clamped"]}
+        for name in ("shoulder","elbow","hand"):
+            if not isinstance(pose[name],(list,tuple)):raise ValueError("Invalid motion joint")
+            _validate_xyz(pose[name]);row[name]=list(pose[name])
+        out.append(row)
+    return {**contract,"poses":out}
+
+
 def combine_bimanual_motion(primary,secondary,*,contact_distance=.15,release_distance=None,min_contact_frames=1,min_approach_speed=None,max_contact_events=None):
     """Flag close-hand contacts; optional release hysteresis avoids event chatter."""
     from copy import deepcopy
