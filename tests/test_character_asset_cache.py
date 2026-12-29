@@ -85,3 +85,20 @@ class CharacterCacheTests(unittest.TestCase):
             a=materialize_character_assets(d,"hero","original character",7,**opts)
             b=materialize_character_assets(d,"hero","original character",7,**opts)
             self.assertEqual(calls,[1]);self.assertTrue(b["cache_hit"]);self.assertIn("character.glb",a["assets"])
+
+    def test_3d_rejects_external_and_missing_binary_resources(self):
+        def generate(req,root,ref):
+            Image.new("RGB",(16,16),"blue").save(root/"front.png")
+            mesh={"asset":{"version":"2.0"},"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+                  "buffers":[{"byteLength":12}]}
+            if req["seed"]==1:mesh["buffers"][0]["uri"]="external.bin"
+            if req["seed"]==2:mesh["images"]=[{"uri":"external.png"}]
+            raw=json.dumps(mesh).encode();raw+=b" "*(-len(raw)%4)
+            binary=b"\0"*12 if req["seed"]!=3 else b""
+            payload=struct.pack("<I4s",len(raw),b"JSON")+raw+struct.pack("<I4s",len(binary),b"BIN\0")+binary
+            (root/"character.glb").write_bytes(struct.pack("<4sII",b"glTF",2,12+len(payload))+payload)
+        with tempfile.TemporaryDirectory() as d:
+            for seed in (1,2,3):
+                with self.assertRaisesRegex(ValueError,"GLB"):
+                    materialize_character_assets(d,"hero","original character",seed,dimension="3d",model_id="fixture",views=["front"],generator=generate)
+            self.assertEqual(list(Path(d).iterdir()),[])

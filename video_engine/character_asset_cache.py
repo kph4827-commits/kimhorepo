@@ -89,6 +89,14 @@ def _check_format(path):
             if (not isinstance(data, dict) or not isinstance(data.get("asset"), dict) or
                     data["asset"].get("version") != "2.0" or not isinstance(data.get("meshes"), list) or not data["meshes"]):
                 raise ValueError("GLB character mesh metadata missing")
+            buffers=data.get("buffers",[])
+            images=data.get("images",[])
+            if (not isinstance(buffers,list) or len(buffers)!=1 or
+                    not isinstance(buffers[0],dict) or "uri" in buffers[0] or
+                    type(buffers[0].get("byteLength")) is not int or buffers[0]["byteLength"]<1 or
+                    not isinstance(images,list) or any(not isinstance(image,dict) or "uri" in image for image in images)):
+                raise ValueError("GLB must contain self-contained character resources")
+            binary_length=None
             while f.tell() < length:
                 chunk = f.read(8)
                 if len(chunk) != 8:
@@ -96,7 +104,12 @@ def _check_format(path):
                 size, kind = struct.unpack("<I4s", chunk)
                 if size % 4 or size > length-f.tell():
                     raise ValueError("Invalid GLB chunk length")
+                if kind==b"BIN\0":
+                    if binary_length is not None:raise ValueError("Duplicate GLB binary chunk")
+                    binary_length=size
                 f.seek(size, os.SEEK_CUR)
+            if binary_length is None or not buffers[0]["byteLength"]<=binary_length<=buffers[0]["byteLength"]+3:
+                raise ValueError("GLB binary buffer length mismatch")
 
 
 def procedural_character_preview(request, output_dir, reference_path):
