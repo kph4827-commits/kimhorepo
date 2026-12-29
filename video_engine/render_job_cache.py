@@ -86,13 +86,14 @@ def _orbit_job_settings(job,orbit_degrees,orbit_easing="linear",max_orbit_step_d
         settings["max_orbit_step_degrees"]=max_orbit_step_degrees
     return settings
 
-def _prepare_scene_job(job,motion,*,resolution=(96,96),samples=2,lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False,denoise_edge_threshold=None,crf=None,encode_preset=None,noise_threshold=None,max_bounces=None,render_threads=2,encode_threads=2,png_cache_frames=2,orbit_degrees=45,orbit_easing="linear",max_orbit_step_degrees=None,max_raw_rgb_bytes=None,max_png_cache_bytes=None,max_pixel_samples=None,max_rendered_pixel_samples=None,surface_style="default",edge_bevel=0.,bilateral_sigma=None,bilateral_stripe_rows=64,camera_scale=1.0,postprocess_png_compression=None,camera_shift=(0.,0.),exposure_ev=0.):
+def _prepare_scene_job(job,motion,*,resolution=(96,96),samples=2,lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False,denoise_edge_threshold=None,crf=None,encode_preset=None,noise_threshold=None,max_bounces=None,render_threads=2,encode_threads=2,png_cache_frames=2,orbit_degrees=45,orbit_easing="linear",max_orbit_step_degrees=None,max_raw_rgb_bytes=None,max_png_cache_bytes=None,max_pixel_samples=None,max_rendered_pixel_samples=None,surface_style="default",edge_bevel=0.,bilateral_sigma=None,bilateral_stripe_rows=64,camera_scale=1.0,postprocess_png_compression=None,camera_shift=(0.,0.),exposure_ev=0.,light_energy_scale=1.):
     resource_settings={"render_threads":render_threads,"encode_threads":encode_threads,"png_cache_frames":png_cache_frames}
     if any(type(v) is not int or not 1<=v<=8 for v in resource_settings.values()):raise ValueError("Invalid render resource setting")
     start,end,frames,fps=_validate_scene_job(job,motion)
     if type(bilateral_stripe_rows) is not int or not 1<=bilateral_stripe_rows<=256 or (bilateral_stripe_rows!=64 and bilateral_sigma is None):raise ValueError("Invalid bilateral stripe size")
     if bilateral_sigma is not None and (type(bilateral_sigma) not in (int,float) or not math.isfinite(bilateral_sigma) or not 1<=bilateral_sigma<=80 or denoise):raise ValueError("Invalid bilateral denoise setting")
     if postprocess_png_compression is not None and (type(postprocess_png_compression) is not int or not 0<=postprocess_png_compression<=9 or (not denoise and bilateral_sigma is None)):raise ValueError("Invalid postprocess PNG compression")
+    if type(light_energy_scale) not in (int,float) or not math.isfinite(light_energy_scale) or not .5<=light_energy_scale<=1.5:raise ValueError("Invalid light energy scale")
     if type(exposure_ev) not in (int,float) or not math.isfinite(exposure_ev) or abs(exposure_ev)>2:raise ValueError("Invalid exposure EV")
     if not isinstance(camera_shift,(tuple,list)) or len(camera_shift)!=2 or any(type(v) not in (int,float) or not math.isfinite(v) or abs(v)>.15 for v in camera_shift):raise ValueError("Invalid camera shift")
     if type(camera_scale) not in (int,float) or not math.isfinite(camera_scale) or not .75<=camera_scale<=1.5:raise ValueError("Invalid camera scale")
@@ -118,6 +119,7 @@ def _prepare_scene_job(job,motion,*,resolution=(96,96),samples=2,lighting="neutr
               "camera":job.get("camera","wide"),"lighting":lighting,"persistent_data":persistent_data,"png_compression":png_compression,"reuse_static_frames":reuse_static_frames}
     settings.update(_orbit_job_settings(job,orbit_degrees,orbit_easing,max_orbit_step_degrees))
     if postprocess_png_compression is not None:settings["postprocess_png_compression"]=postprocess_png_compression
+    if light_energy_scale!=1:settings["light_energy_scale"]=float(light_energy_scale)
     if exposure_ev:settings["exposure_ev"]=float(exposure_ev)
     if any(camera_shift):settings["camera_shift"]=[float(v) for v in camera_shift]
     if camera_scale!=1:settings["camera_scale"]=float(camera_scale)
@@ -455,7 +457,7 @@ def mux_verified_scene_audio(video_path,audio_path,output_path,*,frames,fps,max_
         return {"status":"pass","path":str(output),"frames":frames,"fps":fps,"resolution":list(fmt),"audio_samples":n,"sample_rate":rate,"mode":"video_stream_copy","av_alignment":av,"timing":timing,"input_bytes":total,"output_bytes":output.stat().st_size,"publication":publication}
 
 
-def mix_pcm_scene_cues(plan,sources,output_path,*,block_samples=4096,max_input_bytes=64*1024*1024,max_samples=1536000,max_cues=64,max_cached_pcm_bytes=256*1024,channels=1):
+def mix_pcm_scene_cues(plan,sources,output_path,*,block_samples=4096,max_input_bytes=64*1024*1024,max_samples=1536000,max_cues=64,max_cached_pcm_bytes=256*1024,channels=1,skip_silent_blocks=True,max_output_bytes=None):
     """Mix supplied local PCM16 cues using bounded blocks and reusable source slices.
 
     Mono default stays compatible. Stereo accepts mono duplicated at center or
@@ -467,9 +469,11 @@ def mix_pcm_scene_cues(plan,sources,output_path,*,block_samples=4096,max_input_b
     from contextlib import ExitStack
     from .blender_smoke import _publish_verified_mp4
     if type(block_samples) is not int or not 1<=block_samples<=16384 or type(max_samples) is not int or not 1<=max_samples<=1536000 or type(max_cues) is not int or not 1<=max_cues<=64 or type(max_input_bytes) is not int or not 1<=max_input_bytes<=64*1024*1024 or type(max_cached_pcm_bytes) is not int or not 0<=max_cached_pcm_bytes<=4*1024*1024 or type(channels) is not int or channels not in (1,2):raise ValueError("Invalid mix budget")
+    if type(skip_silent_blocks) is not bool or (max_output_bytes is not None and (type(max_output_bytes) is not int or max_output_bytes<44)):raise ValueError("Invalid silent block or output byte budget")
     if not isinstance(plan,dict) or not isinstance(sources,dict):raise ValueError("Invalid cue plan or sources")
     rate,total,cues=(plan.get(k) for k in ("sample_rate","total_samples","cues"))
     if type(rate) is not int or not 8000<=rate<=48000 or type(total) is not int or not 1<=total<=max_samples or not isinstance(cues,list) or len(cues)>max_cues:raise ValueError("Invalid mix timeline")
+    if max_output_bytes is not None and 44+2*channels*total>max_output_bytes:raise ValueError("Mix output byte budget exceeded")
     output=Path(output_path)
     if output.suffix.lower()!=".wav":raise ValueError("Expected WAV output")
     if output.exists() or output.is_symlink():raise FileExistsError(output)
@@ -496,7 +500,7 @@ def mix_pcm_scene_cues(plan,sources,output_path,*,block_samples=4096,max_input_b
         input_bytes+=p.stat().st_size
         if input_bytes>max_input_bytes:raise ValueError("Mix input byte budget exceeded")
         paths[source]=p
-    rows.sort();clipped=peak=processed=read_samples=cached_bytes=0;active=[];cursor=0
+    rows.sort();clipped=peak=processed=read_samples=cached_bytes=0;active=[];cursor=0;silent_blocks=skipped_frames=mixed_blocks=0
     def scaled(v,rel,n,gain,fi,fo,pan_factor=1000):
         numerator,denominator=gain*pan_factor,1000000
         if fi and rel<fi:numerator*=rel;denominator*=fi
@@ -517,10 +521,14 @@ def mix_pcm_scene_cues(plan,sources,output_path,*,block_samples=4096,max_input_b
         with wave.open(str(staged),"wb") as out:
             out.setnchannels(channels);out.setsampwidth(2);out.setframerate(rate)
             for start in range(0,total,block_samples):
-                end=min(total,start+block_samples);acc=[0]*((end-start)*channels)
+                end=min(total,start+block_samples)
                 active=[item for item in active if item[1]>start]
                 while cursor<len(rows) and rows[cursor][0]<end:
                     active.append(rows[cursor]);cursor+=1
+                if not active and skip_silent_blocks:
+                    out.writeframesraw(bytes((end-start)*channels*2));silent_blocks+=1;skipped_frames+=end-start
+                    continue
+                mixed_blocks+=1;acc=[0]*((end-start)*channels)
                 for a,b,name,source,gain,fi,fo,source_offset,pan in active:
                     left,right=max(a,start),min(b,end);n=right-left;relative=left-a;offset=source_offset+relative
                     w,src_ch=opened[source];stride=2*src_ch
@@ -552,5 +560,6 @@ def mix_pcm_scene_cues(plan,sources,output_path,*,block_samples=4096,max_input_b
                 out.writeframesraw(struct.pack("<"+"h"*len(acc),*acc))
         with wave.open(str(staged),"rb") as check:
             if check.getnframes()!=total or check.getnchannels()!=channels:raise ValueError("Mixed WAV length mismatch")
+        _check_output_budget(staged,max_output_bytes)
         publication=_publish_verified_mp4(staged,output)
-    return {"status":"pass","path":str(output),"samples":total,"sample_rate":rate,"channels":channels,"cues":len(rows),"unique_sources":len(paths),"processed_source_samples":processed,"read_source_samples":read_samples,"cached_pcm_bytes":cached_bytes,"clipped_samples":clipped,"peak_before_clip":peak,"block_samples":block_samples,"input_bytes":input_bytes,"output_bytes":output.stat().st_size,"publication":publication}
+    return {"status":"pass","path":str(output),"samples":total,"sample_rate":rate,"channels":channels,"cues":len(rows),"unique_sources":len(paths),"processed_source_samples":processed,"read_source_samples":read_samples,"cached_pcm_bytes":cached_bytes,"silent_blocks":silent_blocks,"skipped_silent_sample_frames":skipped_frames,"mixed_blocks":mixed_blocks,"clipped_samples":clipped,"peak_before_clip":peak,"block_samples":block_samples,"input_bytes":input_bytes,"output_bytes":output.stat().st_size,"publication":publication}
