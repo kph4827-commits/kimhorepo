@@ -17,4 +17,4 @@ class PixelMaskReuse(unittest.TestCase):
         with patch("video_engine.decoded_quality._metadata",return_value=(Path("x"),4,4,"h264")),patch("video_engine.decoded_quality._decode_rgb",side_effect=lambda *a:(x for x in actual)),patch("video_engine.decoded_quality.np.greater",side_effect=greater):
             r=compare_mp4("x",refs,pixel_error_threshold=20,max_error_pixel_fraction=.2)
         self.assertEqual((r["error_pixels"],r["worst_error_pixel_fraction"],r["worst_error_pixel_frame"]),(5,.25,1))
-        self.assertEqual((len(buffers),len({id(x) for x in buffers})),(3,1))
+        self.assertEqual((len(buffers),len({id(x) for x in buffers})),(2,1))

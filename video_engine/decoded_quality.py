@@ -71,7 +71,7 @@ def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2
         result["av_alignment"]=inspect_av_alignment(path,tolerance_ms=av_tolerance_ms,require_audio=require_audio)
     return result
 
-def compare_mp4(path,reference_frames,*,max_pixels=3840*2160,structural=False,block=8,max_frames=None,max_mean_mae=None,max_frame_mae=None,max_bad_frame_fraction=None,max_consecutive_bad_frames=None,min_psnr_db=None,min_frame_psnr_db=None,region_px=None,pixel_error_threshold=None,max_error_pixel_fraction=None,max_worst_error_pixel_fraction=None,min_worst_block_ssim=None):
+def compare_mp4(path,reference_frames,*,max_pixels=3840*2160,structural=False,block=8,max_frames=None,max_mean_mae=None,max_frame_mae=None,max_bad_frame_fraction=None,max_consecutive_bad_frames=None,min_psnr_db=None,min_frame_psnr_db=None,region_px=None,pixel_error_threshold=None,max_error_pixel_fraction=None,max_worst_error_pixel_fraction=None,min_worst_block_ssim=None,min_exact_frame_fraction=None):
     """Compare decoded RGB to exact, ordered reference images. One frame at a time.
 
     MSE/MAE and aggregate PSNR measure pixel error, not perceived quality.
@@ -79,6 +79,7 @@ def compare_mp4(path,reference_frames,*,max_pixels=3840*2160,structural=False,bl
     """
     if max_frames is not None and (type(max_frames) is not int or max_frames<1):raise ValueError("Invalid comparison frame limit")
     from math import isfinite
+    if min_exact_frame_fraction is not None and (type(min_exact_frame_fraction) not in (int,float) or not isfinite(min_exact_frame_fraction) or not 0<=min_exact_frame_fraction<=1):raise ValueError("Invalid exact frame fraction")
     if structural and (type(block) is not int or block<1):raise ValueError("Invalid block size")
     if min_worst_block_ssim is not None and (not structural or type(min_worst_block_ssim) not in (int,float) or not isfinite(min_worst_block_ssim) or not -1<=min_worst_block_ssim<=1):raise ValueError("Invalid structural quality limit")
     for limit in (min_psnr_db,min_frame_psnr_db):
@@ -97,7 +98,7 @@ def compare_mp4(path,reference_frames,*,max_pixels=3840*2160,structural=False,bl
         l,t,r,b=region_px
         if not 0<=l<r<=w or not 0<=t<b<=h:raise ValueError("Invalid pixel region")
         region_px=tuple(region_px);pixels=(r-l)*(b-t)*3
-    count=bad_frames=bad_run=longest_bad_run=error_pixels=0;squared=absolute=similarity=0.;error=pixel_max=pixel_mask=None
+    count=bad_frames=bad_run=longest_bad_run=error_pixels=exact_frames=0;squared=absolute=similarity=0.;error=pixel_max=pixel_mask=None
     worst_error_count=-1;worst_error_pixel_frame=0
     worst_squared=-1.;worst_squared_frame=0
     worst_mae=-1.;worst_mae_frame=0;worst_ssim=1.;worst_ssim_frame=0
@@ -110,16 +111,21 @@ def compare_mp4(path,reference_frames,*,max_pixels=3840*2160,structural=False,bl
             if region_px is not None:ref,actual=ref.crop(region_px),actual.crop(region_px)
             rgb=ref if ref.mode=="RGB" else ref.convert("RGB")
             error=rgb_difference(np.asarray(rgb,dtype=np.uint8),np.asarray(actual,dtype=np.uint8),out=error)
-            if pixel_error_threshold is not None:
-                if pixel_max is None:
-                    pixel_max=np.empty(error.shape[:2],dtype=np.int16);pixel_mask=np.empty(error.shape[:2],dtype=bool)
-                np.max(error,axis=2,out=pixel_max)
-                np.greater(pixel_max,pixel_error_threshold,out=pixel_mask)
-                frame_errors=int(np.count_nonzero(pixel_mask));error_pixels+=frame_errors
-                if frame_errors>worst_error_count:worst_error_count,worst_error_pixel_frame=frame_errors,count
-            frame_squared=float(np.einsum("ijk,ijk->",error,error,dtype=np.int64));squared+=frame_squared
-            if min_frame_psnr_db is not None and frame_squared>worst_squared:worst_squared,worst_squared_frame=frame_squared,count
             frame_abs=float(error.sum(dtype=np.float64))
+            exact_frames+=frame_abs==0
+            if pixel_error_threshold is not None:
+                frame_errors=0
+                if frame_abs and pixel_error_threshold<255:
+                    if pixel_max is None:
+                        pixel_max=np.empty(error.shape[:2],dtype=np.int16);pixel_mask=np.empty(error.shape[:2],dtype=bool)
+                    np.max(error,axis=2,out=pixel_max)
+                    np.greater(pixel_max,pixel_error_threshold,out=pixel_mask)
+                    frame_errors=int(np.count_nonzero(pixel_mask))
+                error_pixels+=frame_errors
+                if frame_errors>worst_error_count:worst_error_count,worst_error_pixel_frame=frame_errors,count
+            frame_squared=float(np.einsum("ijk,ijk->",error,error,dtype=np.int64)) if frame_abs else 0.
+            squared+=frame_squared
+            if min_frame_psnr_db is not None and frame_squared>worst_squared:worst_squared,worst_squared_frame=frame_squared,count
             absolute+=frame_abs
             frame_mae=frame_abs/pixels
             if max_bad_frame_fraction is not None:
@@ -144,6 +150,9 @@ def compare_mp4(path,reference_frames,*,max_pixels=3840*2160,structural=False,bl
         result.update(block_luma_ssim=similarity/count,worst_frame_block_ssim=worst_ssim,
                       worst_ssim_frame=worst_ssim_frame)
     if min_worst_block_ssim is not None:result.update(structural_passed=worst_ssim>=min_worst_block_ssim,passed=worst_ssim>=min_worst_block_ssim)
+    if min_exact_frame_fraction is not None:
+        fraction=exact_frames/count;gate=fraction>=min_exact_frame_fraction
+        result.update(exact_frames=exact_frames,exact_frame_fraction=fraction,exact_fraction_passed=gate,passed=result.get("passed",True) and gate)
     if max_mean_mae is not None:result.update(mean_mae_passed=result["mae"]<=max_mean_mae,passed=result.get("passed",True) and result["mae"]<=max_mean_mae)
     if max_frame_mae is not None:
         strict_pass=worst_mae<=max_frame_mae
