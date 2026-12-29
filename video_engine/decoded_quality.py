@@ -39,10 +39,15 @@ def _decode_rgb(path,w,h):
             if proc.poll() is None:proc.kill()
             raise
 
-def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2160,expected_fps=None,tolerance_ms=1.,av_tolerance_ms=None,require_audio=True,vfr_gap_limits=None,reference_timestamps=None,relative_timestamps=True,luminance=False,regions=None,hold_ranges=None,max_hold_change=.003,max_frames=None):
+def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2160,expected_fps=None,tolerance_ms=1.,av_tolerance_ms=None,require_audio=True,vfr_gap_limits=None,reference_timestamps=None,relative_timestamps=True,luminance=False,regions=None,hold_ranges=None,max_hold_change=.003,max_frames=None,max_decoded_rgb_bytes=None):
+    """Inspect a full video; optional budget limits RGB payload processed by metrics."""
     if max_frames is not None and (type(max_frames) is not int or max_frames<2):raise ValueError("Invalid inspection frame limit")
+    if max_decoded_rgb_bytes is not None and (type(max_decoded_rgb_bytes) is not int or max_decoded_rgb_bytes<1):raise ValueError("Invalid decoded RGB budget")
     if expected_fps is not None and vfr_gap_limits is not None:raise ValueError("Choose CFR or VFR timing policy")
     path,w,h,codec=_metadata(path,max_pixels)
+    frame_bytes=w*h*3
+    rgb_frame_limit=None if max_decoded_rgb_bytes is None else max_decoded_rgb_bytes//frame_bytes
+    if rgb_frame_limit is not None and rgb_frame_limit<2:raise ValueError("Decoded RGB budget exceeded")
     acc=TemporalAccumulator(static_threshold=static_threshold,cut_threshold=cut_threshold,reuse_difference_buffer=True)
     if type(luminance) is not bool:raise ValueError("Invalid luminance option")
     luma=LuminanceAccumulator() if luminance else None
@@ -51,11 +56,13 @@ def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2
     with closing(_decode_rgb(path,w,h)) as frames:
         for frame in frames:
             if max_frames is not None and acc.count>=max_frames:raise ValueError("Inspection frame limit exceeded")
+            if rgb_frame_limit is not None and acc.count>=rgb_frame_limit:raise ValueError("Decoded RGB budget exceeded")
             difference=acc.add(frame)
             if luma is not None:luma.add_rgb(acc.previous)
             if regional is not None:regional.add(difference,frame.size)
             if holds is not None:holds.add(difference,change=acc.last_change)
     result={"width":w,"height":h,"codec":codec,"quality":acc.report()}
+    if max_decoded_rgb_bytes is not None:result["processed_rgb_bytes"]=acc.count*frame_bytes
     if luma is not None:result["luminance"]=luma.report()
     if regional is not None:result["regions"]=regional.report()
     if holds is not None:result["holds"]=holds.report()
