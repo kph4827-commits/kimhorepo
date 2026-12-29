@@ -189,8 +189,7 @@ def _transform_single_arm(contract,*,mirror_axis=None,origin=0.,reverse=False):
     source=reversed(contract[key]) if reverse else iter(contract[key]);out=[]
     for pose in source:
         if packed:
-            if not isinstance(pose,list) or len(pose)!=10 or type(pose[9]) is not bool:raise ValueError("Invalid pose row")
-            for i in (0,3,6):_validate_xyz(pose[i:i+3])
+            _decode_packed_pose(pose,materialize=False)
             row=pose.copy()
             if mirror_axis is not None:
                 for j in (mirror_axis,mirror_axis+3,mirror_axis+6):row[j]=reflect(row[j])
