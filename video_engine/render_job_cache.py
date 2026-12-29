@@ -221,25 +221,44 @@ def _prepare_batch(jobs,motion,max_jobs,max_total_frames,*,max_total_pixel_sampl
     return jobs,motion
 
 
-def plan_scene_jobs(version,jobs,motion,*,max_jobs=32,max_total_frames=None,max_unique_jobs=None,max_total_pixel_samples=None,**settings):
+def _unique_render_work(prepared):
+    """Exact cold-cache render work for one visual key, not output-frame cost."""
+    from .blender_smoke import plan_render_geometry,plan_preview_resources
+    if prepared["camera"]=="orbit" and prepared.get("reuse_static_frames"):raise ValueError("Orbit camera requires rendering each frame")
+    resources=plan_preview_resources(frames=prepared["frames"],resolution=prepared["resolution"],samples=prepared["samples"],max_raw_rgb_bytes=prepared.get("max_raw_rgb_bytes"),max_pixel_samples=prepared.get("max_pixel_samples"))
+    geom=plan_render_geometry(frames=prepared["frames"],fps=prepared["fps"],motion=prepared["motion"],reuse_static_frames=prepared.get("reuse_static_frames",False),reuse_repeated_frames=prepared.get("reuse_repeated_frames",False))
+    n=geom["planned_rendered_frames"]
+    return n,n*(resources["pixel_samples"]//prepared["frames"])
+
+
+def plan_scene_jobs(version,jobs,motion,*,max_jobs=32,max_total_frames=None,max_unique_jobs=None,max_total_pixel_samples=None,include_render_work=False,max_unique_rendered_pixel_samples=None,**settings):
     """Read-only deterministic grouping before rendering; no cache directory or artifact scan."""
     if max_unique_jobs is not None and (type(max_unique_jobs) is not int or max_unique_jobs<1):raise ValueError("Invalid unique job budget")
     jobs,motion=_prepare_batch(jobs,motion,max_jobs,max_total_frames,max_total_pixel_samples=max_total_pixel_samples,resolution=settings.get("resolution",(96,96)),samples=settings.get("samples",2),max_raw_rgb_bytes=settings.get("max_raw_rgb_bytes"),max_pixel_samples=settings.get("max_pixel_samples"))
-    identities={};groups={};keys=[]
+    if type(include_render_work) is not bool:raise ValueError("Invalid render work reporting flag")
+    if max_unique_rendered_pixel_samples is not None and (type(max_unique_rendered_pixel_samples) is not int or max_unique_rendered_pixel_samples<1):raise ValueError("Invalid unique rendered pixel sample budget")
+    measure=include_render_work or max_unique_rendered_pixel_samples is not None
+    identities={};groups={};keys=[];unique_frames=unique_samples=0
     for i,job in enumerate(jobs):
         camera=job.get("camera","wide")
         if not isinstance(camera,str):raise ValueError("Invalid job camera")
         identity=(job["start_frame"],job["end_frame_exclusive"],job["fps"],camera,tuple(_orbit_job_settings(job,settings.get("orbit_degrees",45),settings.get("orbit_easing","linear"),settings.get("max_orbit_step_degrees")).items()))
         key=identities.get(identity)
         if key is None:
-            key=stage_cache_key("render",version,_visual_render_inputs(_prepare_scene_job(job,motion,**settings)))
+            prepared=_prepare_scene_job(job,motion,**settings)
+            key=stage_cache_key("render",version,_visual_render_inputs(prepared))
             identities[identity]=key
+            if measure and key not in groups:
+                n,work=_unique_render_work(prepared);unique_frames+=n;unique_samples+=work
+                if max_unique_rendered_pixel_samples is not None and unique_samples>max_unique_rendered_pixel_samples:raise ValueError("Unique rendered pixel sample budget exceeded")
         keys.append(key);groups.setdefault(key,[]).append(i)
         if max_unique_jobs is not None and len(groups)>max_unique_jobs:raise ValueError("Unique render job budget exceeded")
-    return {"jobs":len(jobs),"unique_jobs":len(groups),"job_keys":keys,"groups":[{"key":key,"job_indices":indices} for key,indices in groups.items()]}
+    result={"jobs":len(jobs),"unique_jobs":len(groups),"job_keys":keys,"groups":[{"key":key,"job_indices":indices} for key,indices in groups.items()]}
+    if measure:result.update(unique_rendered_frames=unique_frames,unique_rendered_pixel_samples=unique_samples)
+    return result
 
 
-def iter_materialize_scene_jobs(cache_root,version,jobs,motion,*,max_jobs=32,max_total_frames=None,cache_only=False,max_output_bytes=None,max_total_output_bytes=None,max_cache_misses=None,reuse_verified_jobs=False,max_total_pixel_samples=None,**settings):
+def iter_materialize_scene_jobs(cache_root,version,jobs,motion,*,max_jobs=32,max_total_frames=None,cache_only=False,max_output_bytes=None,max_total_output_bytes=None,max_cache_misses=None,reuse_verified_jobs=False,max_total_pixel_samples=None,max_unique_rendered_pixel_samples=None,**settings):
     """Bounded sequential batch; each clip can be resumed independently."""
     # Opt-in snapshot: caller must keep verified artifacts immutable during iteration.
     if type(reuse_verified_jobs) is not bool:raise ValueError("Invalid verified job reuse setting")
@@ -247,22 +266,37 @@ def iter_materialize_scene_jobs(cache_root,version,jobs,motion,*,max_jobs=32,max
     if max_cache_misses is not None and (type(max_cache_misses) is not int or max_cache_misses<0):raise ValueError("Invalid cache miss budget")
     jobs,motion=_prepare_batch(jobs,motion,max_jobs,max_total_frames,max_total_pixel_samples=max_total_pixel_samples,resolution=settings.get("resolution",(96,96)),samples=settings.get("samples",2),max_raw_rgb_bytes=settings.get("max_raw_rgb_bytes"),max_pixel_samples=settings.get("max_pixel_samples"))
     renderer=settings.pop("renderer",None)
+    preflight=None
+    if max_unique_rendered_pixel_samples is not None:
+        if type(max_unique_rendered_pixel_samples) is not int or max_unique_rendered_pixel_samples<1:raise ValueError("Invalid unique rendered pixel sample budget")
+        # Bound cold-cache work before any output. Keep preflight keys and
+        # prepared inputs so the materialization loop does not hash twice.
+        preflight=[];seen=set();total=0
+        for job in jobs:
+            prepared=_prepare_scene_job(job,motion,**settings)
+            key=stage_cache_key("render",version,_visual_render_inputs(prepared))
+            if key not in seen:
+                _,work=_unique_render_work(prepared);total+=work;seen.add(key)
+                if total>max_unique_rendered_pixel_samples:raise ValueError("Unique rendered pixel sample budget exceeded")
+            preflight.append((prepared,key))
     remaining=max_total_output_bytes;misses=0;verified={}
     from copy import deepcopy
-    for job in jobs:
+    for index,job in enumerate(jobs):
         if remaining is not None and remaining<=0:raise ValueError("Total output byte budget exhausted")
         limit=max_output_bytes
         if remaining is not None:limit=remaining if limit is None else min(limit,remaining)
         exhausted=max_cache_misses is not None and misses>=max_cache_misses
-        prepared=_prepare_scene_job(job,motion,**settings)
-        key=stage_cache_key("render",version,_visual_render_inputs(prepared)) if reuse_verified_jobs else None
+        if preflight is not None:prepared,key=preflight[index]
+        else:
+            prepared=_prepare_scene_job(job,motion,**settings)
+            key=stage_cache_key("render",version,_visual_render_inputs(prepared)) if reuse_verified_jobs else None
         try:
-            if key is not None and key in verified:
+            if reuse_verified_jobs and key in verified:
                 result=deepcopy(verified[key]);result["cache_hit"]=True
                 if limit is not None and result["manifest"]["artifact"]["bytes"]>limit:raise ValueError("Output byte budget exceeded")
             else:
                 result=_materialize_prepared(cache_root,version,prepared,renderer,cache_only=cache_only or exhausted,max_output_bytes=limit,key=key)
-                if key is not None:verified[key]=deepcopy(result)
+                if reuse_verified_jobs:verified[key]=deepcopy(result)
         except FileNotFoundError as e:
             if exhausted and not cache_only:raise ValueError("Cache miss budget exhausted") from e
             raise
