@@ -315,6 +315,36 @@ def pack_motion_contract(contract,*,max_frames=100000):
         result["secondary_rows"]=rows(contract["secondary_poses"])
     return result
 
+def _decode_packed_pose(row,*,materialize=True):
+    if not isinstance(row,list) or len(row)!=10 or type(row[9]) is not bool:raise ValueError("Invalid pose row")
+    shoulder,elbow,hand=row[:3],row[3:6],row[6:9]
+    for joint in (shoulder,elbow,hand):_validate_xyz(joint)
+    if materialize:return {"shoulder":shoulder,"elbow":elbow,"hand":hand,"clamped":row[9]}
+
+
+def unpack_render_motion_windows(contract,windows,*,max_frames=100000):
+    """Validate all packed rows but expand only requested render windows.
+
+    Returns render-only geometry with None in unrequested slots; not a full
+    animation contract. Absolute frame indices remain intact.
+    """
+    if not isinstance(contract,dict) or contract.get("schema_version")!=1 or contract.get("format")!="packed_pose_v1" or "poses" in contract or "secondary_poses" in contract:raise ValueError("Expected packed motion contract")
+    _check_motion_row_counts(contract,"pose_rows","secondary_rows",max_frames)
+    n=len(contract["pose_rows"])
+    from itertools import islice
+    windows=list(islice(windows,33))
+    if not 1<=len(windows)<=32:raise ValueError("Invalid render motion windows")
+    wanted=set()
+    for pair in windows:
+        if not isinstance(pair,(list,tuple)) or len(pair)!=2 or any(type(v) is not int for v in pair) or not 0<=pair[0]<pair[1]<=n or pair[1]-pair[0]>24:raise ValueError("Invalid render motion window")
+        wanted.update(range(*pair))
+    result={"schema_version":1,"fps":contract.get("fps")}
+    for source,target in (("pose_rows","poses"),("secondary_rows","secondary_poses")):
+        if source in contract:
+            result[target]=[_decode_packed_pose(row,materialize=i in wanted) for i,row in enumerate(contract[source])]
+    return result
+
+
 def unpack_motion_contract(contract,*,max_frames=100000):
     """Expand packed data without rounding; reject malformed rows."""
     from copy import deepcopy
@@ -325,10 +355,7 @@ def unpack_motion_contract(contract,*,max_frames=100000):
     def poses(rows):
         out=[]
         for row in rows:
-            if not isinstance(row,list) or len(row)!=10 or type(row[9]) is not bool:raise ValueError("Invalid pose row")
-            shoulder,elbow,hand=row[:3],row[3:6],row[6:9]
-            for joint in (shoulder,elbow,hand):_validate_xyz(joint)
-            out.append({"shoulder":shoulder,"elbow":elbow,"hand":hand,"clamped":row[9]})
+            out.append(_decode_packed_pose(row))
         return out
     result["poses"]=poses(contract.get("pose_rows"))
     if "secondary_rows" in contract:
