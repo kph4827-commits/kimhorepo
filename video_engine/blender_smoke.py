@@ -137,8 +137,9 @@ def _median_denoise_frames(root,frames,edge_threshold=None):
         processed+=1
     return processed
 
-def _write_motion_input(path,motion,*,reuse_sources=None,geometry_only=False):
-    """Serialize only fields consumed by the Blender script, without a JSON string copy."""
+def _write_motion_input(path,motion,*,reuse_sources=None,geometry_only=False,max_bytes=None):
+    """Serialize consumed fields, optionally stopping before exceeding the file budget."""
+    if max_bytes is not None and (type(max_bytes) is not int or max_bytes<1):raise ValueError("Invalid motion input byte budget")
     payload={"poses":motion["poses"]}
     if motion.get("secondary_poses") is not None:payload["secondary_poses"]=motion["secondary_poses"]
     if reuse_sources is not None:
@@ -152,7 +153,15 @@ def _write_motion_input(path,motion,*,reuse_sources=None,geometry_only=False):
             payload[name]=[None if reuse_sources is not None and reuse_sources[i] is not None else
                            {j:p[j] for j in ("shoulder","elbow","hand")} if geometry_only and p is not None else p
                            for i,p in enumerate(poses)]
-    with path.open("w",encoding="utf-8") as f:json.dump(payload,f,separators=(",",":"))
+    with path.open("w",encoding="utf-8") as f:
+        if max_bytes is None:json.dump(payload,f,separators=(",",":"))
+        else:
+            # JSONEncoder's default ensure_ascii=True makes character count equal
+            # to UTF-8 byte count; avoid allocating a second encoded string.
+            written=0
+            for chunk in json.JSONEncoder(separators=(",",":")).iterencode(payload):
+                if written+len(chunk)>max_bytes:raise ValueError("Motion input byte budget exceeded")
+                f.write(chunk);written+=len(chunk)
     return path.stat().st_size
 
 def plan_render_geometry(*,frames=4,fps=24,motion=None,reuse_static_frames=False,reuse_repeated_frames=False,max_unique_geometries=None):
@@ -422,8 +431,7 @@ if lighting=="dramatic":
     script_text=_SCENE.rsplit("bpy.ops.render.render(write_still=True)",1)[0]+f"\nscene.render.resolution_x={width}\nscene.render.resolution_y={height}\nscene.cycles.samples={samples}\nscene.render.use_persistent_data={persistent_data}\nscene.render.image_settings.compression={png_compression}\n"+adaptive+preset+tail
     with tempfile.TemporaryDirectory() as d:
         root=Path(d);script=root/"motion.py";script.write_text(script_text,encoding="utf-8")
-        input_bytes=_write_motion_input(root/"poses.json",motion,reuse_sources=plan["reuse_sources"] if reuse_static_frames else None,geometry_only=True) if motion is not None else 0
-        if max_motion_input_bytes is not None and input_bytes>max_motion_input_bytes:raise ValueError("Motion input byte budget exceeded")
+        input_bytes=_write_motion_input(root/"poses.json",motion,reuse_sources=plan["reuse_sources"] if reuse_static_frames else None,geometry_only=True,max_bytes=max_motion_input_bytes) if motion is not None else 0
         subprocess.run([exe,"-b","-t",str(render_threads),"--factory-startup","--python-exit-code","1","--python",str(script),"--",str(root)],
                        capture_output=True,timeout=timeout,check=True)
         renders=json.loads((root/"render_stats.json").read_text())["renders"] if motion is not None else frames
