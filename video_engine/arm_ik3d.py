@@ -175,61 +175,47 @@ def moving_shoulder_contract(keyframes,pole_direction,*,fps=24,upper=1.,lower=1.
             yield ArmPose3D(_add(p.shoulder,origin),_add(p.elbow,origin),_add(p.hand,origin),p.clamped)
     return _pose_contract(fps,world())
 
-def mirror_arm_motion(contract,*,axis="x",origin=0.):
-    """Reflect expanded or packed canonical single-arm motion; preserve format, no IK."""
-    if axis not in ("x","y","z") or type(origin) not in (int,float) or not isfinite(origin) or abs(origin)>1e6:raise ValueError("Invalid mirror plane")
+def _transform_single_arm(contract,*,mirror_axis=None,origin=0.,reverse=False):
+    """Validate and copy each canonical pose once for either transform."""
     if not isinstance(contract,dict) or contract.get("schema_version")!=1 or type(contract.get("fps")) is not int or not 24<=contract["fps"]<=60:raise ValueError("Expected canonical single-arm motion")
-    if set(contract)=={"schema_version","fps","format","pose_rows"} and contract["format"]=="packed_pose_v1":
-        _check_motion_row_counts(contract,"pose_rows","secondary_rows",100000)
-        dim=("x","y","z").index(axis);out=[]
-        for row in contract["pose_rows"]:
-            if not isinstance(row,list) or len(row)!=10 or type(row[9]) is not bool:raise ValueError("Invalid pose row")
-            for start in (0,3,6):_validate_xyz(row[start:start+3])
-            reflected=row.copy()
-            for j in (dim,dim+3,dim+6):
-                reflected[j]=2*origin-row[j]
-                if abs(reflected[j])>1e6:raise ValueError("Mirrored joint exceeds bounds")
-            out.append(reflected)
-        return {**contract,"pose_rows":out}
-    if set(contract)!={"schema_version","fps","poses"}:raise ValueError("Expected canonical single-arm motion")
-    poses=contract["poses"]
-    if not isinstance(poses,list) or not 2<=len(poses)<=100000:raise ValueError("Invalid pose count")
-    dim=("x","y","z").index(axis);out=[]
-    for p in poses:
-        if not isinstance(p,dict) or set(p)!={"shoulder","elbow","hand","clamped"} or type(p["clamped"]) is not bool:raise ValueError("Invalid pose fields")
-        row={"clamped":p["clamped"]}
-        for joint in ("shoulder","elbow","hand"):
-            if not isinstance(p[joint],(list,tuple)):raise ValueError("Invalid mirror joint")
-            point=list(p[joint]);_validate_xyz(point)
-            point[dim]=2*origin-point[dim]
-            if abs(point[dim])>1e6:raise ValueError("Mirrored joint exceeds bounds")
-            row[joint]=point
+    packed=set(contract)=={"schema_version","fps","format","pose_rows"} and contract["format"]=="packed_pose_v1"
+    if not packed and set(contract)!={"schema_version","fps","poses"}:raise ValueError("Expected canonical single-arm motion")
+    key="pose_rows" if packed else "poses"
+    _check_motion_row_counts(contract,key,"secondary_rows" if packed else "secondary_poses",100000)
+    def reflect(value):
+        result=2*origin-value
+        if abs(result)>1e6:raise ValueError("Mirrored joint exceeds bounds")
+        return result
+    source=reversed(contract[key]) if reverse else iter(contract[key]);out=[]
+    for pose in source:
+        if packed:
+            if not isinstance(pose,list) or len(pose)!=10 or type(pose[9]) is not bool:raise ValueError("Invalid pose row")
+            for i in (0,3,6):_validate_xyz(pose[i:i+3])
+            row=pose.copy()
+            if mirror_axis is not None:
+                for j in (mirror_axis,mirror_axis+3,mirror_axis+6):row[j]=reflect(row[j])
+        else:
+            if not isinstance(pose,dict) or set(pose)!={"shoulder","elbow","hand","clamped"} or type(pose["clamped"]) is not bool:raise ValueError("Invalid pose fields")
+            row={"clamped":pose["clamped"]}
+            for name in ("shoulder","elbow","hand"):
+                if not isinstance(pose[name],(list,tuple)):raise ValueError("Invalid motion joint")
+                _validate_xyz(pose[name]);point=list(pose[name])
+                if mirror_axis is not None:point[mirror_axis]=reflect(point[mirror_axis])
+                row[name]=point
         out.append(row)
-    return {"schema_version":1,"fps":contract["fps"],"poses":out}
+    return {**contract,key:out}
+
+
+def mirror_arm_motion(contract,*,axis="x",origin=0.,reverse=False):
+    """Reflect and optionally reverse a canonical single-arm clip in one pass."""
+    if axis not in ("x","y","z") or type(origin) not in (int,float) or not isfinite(origin) or abs(origin)>1e6:raise ValueError("Invalid mirror plane")
+    if type(reverse) is not bool:raise ValueError("Invalid reverse setting")
+    return _transform_single_arm(contract,mirror_axis=("x","y","z").index(axis),origin=origin,reverse=reverse)
 
 
 def reverse_arm_motion(contract):
     """Reverse a canonical single-arm clip without solving IK or changing its format."""
-    if not isinstance(contract,dict) or contract.get("schema_version")!=1 or type(contract.get("fps")) is not int or not 24<=contract["fps"]<=60:raise ValueError("Expected canonical single-arm motion")
-    if set(contract)=={"schema_version","fps","format","pose_rows"} and contract["format"]=="packed_pose_v1":
-        _check_motion_row_counts(contract,"pose_rows","secondary_rows",100000)
-        out=[]
-        for row in reversed(contract["pose_rows"]):
-            if not isinstance(row,list) or len(row)!=10 or type(row[9]) is not bool:raise ValueError("Invalid pose row")
-            for i in (0,3,6):_validate_xyz(row[i:i+3])
-            out.append(row.copy())
-        return {**contract,"pose_rows":out}
-    if set(contract)!={"schema_version","fps","poses"}:raise ValueError("Expected canonical single-arm motion")
-    _check_motion_row_counts(contract,"poses","secondary_poses",100000)
-    out=[]
-    for pose in reversed(contract["poses"]):
-        if not isinstance(pose,dict) or set(pose)!={"shoulder","elbow","hand","clamped"} or type(pose["clamped"]) is not bool:raise ValueError("Invalid pose fields")
-        row={"clamped":pose["clamped"]}
-        for name in ("shoulder","elbow","hand"):
-            if not isinstance(pose[name],(list,tuple)):raise ValueError("Invalid motion joint")
-            _validate_xyz(pose[name]);row[name]=list(pose[name])
-        out.append(row)
-    return {**contract,"poses":out}
+    return _transform_single_arm(contract,reverse=True)
 
 
 def combine_bimanual_motion(primary,secondary,*,contact_distance=.15,release_distance=None,min_contact_frames=1,min_approach_speed=None,max_contact_events=None):
