@@ -247,7 +247,10 @@ def plan_orbit_camera(*,frames=4,orbit_degrees=45,orbit_frame_offset=0,orbit_tot
 def plan_preview_resources(*,frames=4,resolution=(96,96),png_cache_frames=2,max_png_cache_bytes=None,max_raw_rgb_bytes=None,samples=2,max_pixel_samples=None):
     """Estimate raw RGB workload and bound the decoded-frame LRU, not peak RAM."""
     if type(frames) is not int or not 2<=frames<=24:raise ValueError("Invalid frame count")
-    if not isinstance(resolution,(tuple,list)) or len(resolution)!=2 or any(type(v) is not int or not 64<=v<=512 or v%2 for v in resolution):raise ValueError("Resolution must be even dimensions in 64..512")
+    if not isinstance(resolution,(tuple,list)) or len(resolution)!=2 or any(type(v) is not int or not 64<=v<=1920 or v%2 for v in resolution) or resolution[0]*resolution[1]>1920*1080:raise ValueError("Resolution must be even dimensions in 64..1920, at most 2073600 pixels")
+    # Preserve the bounded default preview; HD must opt in with both workload budgets.
+    if max(resolution)>512 and (max_raw_rgb_bytes is None or max_pixel_samples is None):
+        raise ValueError("High-resolution preview requires raw RGB and pixel sample budgets")
     if type(png_cache_frames) is not int or not 1<=png_cache_frames<=8:raise ValueError("Invalid PNG cache size")
     if type(samples) is not int or not 1<=samples<=32:raise ValueError("Invalid render sample count")
     per=resolution[0]*resolution[1]*3;total=per*frames
