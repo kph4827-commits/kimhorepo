@@ -133,6 +133,24 @@ def _prepare_batch(jobs,motion,max_jobs,max_total_frames):
     return jobs,motion
 
 
+def plan_scene_jobs(version,jobs,motion,*,max_jobs=32,max_total_frames=None,max_unique_jobs=None,**settings):
+    """Read-only deterministic grouping before rendering; no cache directory or artifact scan."""
+    if max_unique_jobs is not None and (type(max_unique_jobs) is not int or max_unique_jobs<1):raise ValueError("Invalid unique job budget")
+    jobs,motion=_prepare_batch(jobs,motion,max_jobs,max_total_frames)
+    identities={};groups={};keys=[]
+    for i,job in enumerate(jobs):
+        camera=job.get("camera","wide")
+        if not isinstance(camera,str):raise ValueError("Invalid job camera")
+        identity=(job["start_frame"],job["end_frame_exclusive"],job["fps"],camera)
+        key=identities.get(identity)
+        if key is None:
+            key=stage_cache_key("render",version,_prepare_scene_job(job,motion,**settings))
+            identities[identity]=key
+        keys.append(key);groups.setdefault(key,[]).append(i)
+        if max_unique_jobs is not None and len(groups)>max_unique_jobs:raise ValueError("Unique render job budget exceeded")
+    return {"jobs":len(jobs),"unique_jobs":len(groups),"job_keys":keys,"groups":[{"key":key,"job_indices":indices} for key,indices in groups.items()]}
+
+
 def iter_materialize_scene_jobs(cache_root,version,jobs,motion,*,max_jobs=32,max_total_frames=None,cache_only=False,max_output_bytes=None,max_total_output_bytes=None,max_cache_misses=None,**settings):
     """Bounded sequential batch; each clip can be resumed independently."""
     _validate_output_budget(max_output_bytes);_validate_output_budget(max_total_output_bytes)
