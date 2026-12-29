@@ -408,7 +408,7 @@ def insert_motion_holds(contract,holds,*,max_frames=100000):
     return result
 
 
-def motion_speed_report(contract,*,max_speed=None,max_idle_pairs=None,max_acceleration=None,max_path_length=None,max_clamped_fraction=None,max_bone_variation=None,max_elbow_speed=None,max_shoulder_speed=None,include_peak_frames=False,max_idle_fraction=None,min_path_length=None):
+def motion_speed_report(contract,*,max_speed=None,max_idle_pairs=None,max_acceleration=None,max_path_length=None,max_clamped_fraction=None,max_bone_variation=None,max_elbow_speed=None,max_shoulder_speed=None,include_peak_frames=False,max_idle_fraction=None,min_path_length=None,max_jerk=None):
     """Stream hand speeds in world coordinate units/sec, without per-frame arrays."""
     from math import dist
     if type(include_peak_frames) is not bool:raise ValueError("Invalid peak frame setting")
@@ -424,6 +424,7 @@ def motion_speed_report(contract,*,max_speed=None,max_idle_pairs=None,max_accele
     if max_path_length is not None and (type(max_path_length) not in (int,float) or not isfinite(max_path_length) or max_path_length<0):raise ValueError("Invalid path length limit")
     if min_path_length is not None and max_path_length is not None and min_path_length>max_path_length:raise ValueError("Invalid path length range")
     if max_acceleration is not None and (type(max_acceleration) not in (int,float) or not isfinite(max_acceleration) or max_acceleration<0):raise ValueError("Invalid acceleration limit")
+    if max_jerk is not None and (type(max_jerk) not in (int,float) or not isfinite(max_jerk) or max_jerk<0):raise ValueError("Invalid jerk limit")
     if not isinstance(contract,dict) or contract.get("schema_version")!=1 or type(contract.get("fps")) is not int or not 24<=contract["fps"]<=60:raise ValueError("Invalid motion contract")
     packed=contract.get("format")=="packed_pose_v1"
     if packed and ("poses" in contract or "secondary_poses" in contract):raise ValueError("Mixed motion formats")
@@ -433,7 +434,8 @@ def motion_speed_report(contract,*,max_speed=None,max_idle_pairs=None,max_accele
     def summarize(poses):
         previous=previous_velocity=None;peak=total=peak_acceleration=0.;over=idle=longest_idle=acceleration_over=clamped=idle_count=0
         joint_stats={j:[None,0.,0,None] for j in joint_limits}
-        peak_frame=peak_acceleration_frame=None
+        peak_frame=peak_acceleration_frame=peak_jerk_frame=None
+        prior_acceleration=None;peak_jerk=0.;jerk_over=0
         prior_geometry=None;minimum=[float("inf")]*2;maximum=[0.]*2
         need_shoulder=max_bone_variation is not None or "shoulder" in joint_limits
         need_elbow=max_bone_variation is not None or "elbow" in joint_limits
@@ -474,12 +476,20 @@ def motion_speed_report(contract,*,max_speed=None,max_idle_pairs=None,max_accele
                 if type(flag) is not bool:raise ValueError("Invalid clamped flag")
                 clamped+=flag
             if previous is not None:
-                if max_acceleration is not None:
+                if max_acceleration is not None or max_jerk is not None:
                     velocity=tuple((a-b)*fps for a,b in zip(hand,previous))
-                    if previous_velocity is not None and velocity!=previous_velocity:
-                        acceleration=dist(velocity,previous_velocity)*fps
-                        if acceleration>peak_acceleration:peak_acceleration=acceleration;peak_acceleration_frame=index
-                        acceleration_over+=acceleration>max_acceleration
+                    if previous_velocity is not None:
+                        if max_acceleration is not None and velocity!=previous_velocity:
+                            acceleration=dist(velocity,previous_velocity)*fps
+                            if acceleration>peak_acceleration:peak_acceleration=acceleration;peak_acceleration_frame=index
+                            acceleration_over+=acceleration>max_acceleration
+                        if max_jerk is not None:
+                            vector=tuple((a-b)*fps for a,b in zip(velocity,previous_velocity))
+                            if prior_acceleration is not None and vector!=prior_acceleration:
+                                jerk=dist(vector,prior_acceleration)*fps
+                                if jerk>peak_jerk:peak_jerk=jerk;peak_jerk_frame=index
+                                jerk_over+=jerk>max_jerk
+                            prior_acceleration=vector
                     previous_velocity=velocity
                 if previous==hand:
                     idle+=1;idle_count+=1;longest_idle=max(longest_idle,idle)
@@ -501,6 +511,9 @@ def motion_speed_report(contract,*,max_speed=None,max_idle_pairs=None,max_accele
             result.update(peak_acceleration=peak_acceleration,acceleration_samples=len(poses)-2,
                           over_acceleration_pairs=acceleration_over,acceleration_passed=acceleration_over==0)
             result["passed"]=result["passed"] and result["acceleration_passed"]
+        if max_jerk is not None:
+            result.update(peak_jerk=peak_jerk,jerk_samples=max(0,len(poses)-3),over_jerk_pairs=jerk_over,jerk_passed=jerk_over==0)
+            result["passed"]=result["passed"] and result["jerk_passed"]
         if max_path_length is not None or min_path_length is not None:
             distance=total/fps
             result.update(path_length=distance,path_length_passed=(max_path_length is None or distance<=max_path_length) and (min_path_length is None or distance>=min_path_length))
@@ -521,6 +534,7 @@ def motion_speed_report(contract,*,max_speed=None,max_idle_pairs=None,max_accele
         if include_peak_frames:
             result["peak_speed_frame"]=peak_frame
             if max_acceleration is not None:result["peak_acceleration_frame"]=peak_acceleration_frame
+            if max_jerk is not None:result["peak_jerk_frame"]=peak_jerk_frame
         return result
     hands={"primary":summarize(primary)}
     if secondary is not None:hands["secondary"]=summarize(secondary)
