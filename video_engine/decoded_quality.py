@@ -39,7 +39,8 @@ def _decode_rgb(path,w,h):
             if proc.poll() is None:proc.kill()
             raise
 
-def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2160,expected_fps=None,tolerance_ms=1.,av_tolerance_ms=None,require_audio=True,vfr_gap_limits=None,reference_timestamps=None,relative_timestamps=True,luminance=False,regions=None,hold_ranges=None,max_hold_change=.003):
+def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2160,expected_fps=None,tolerance_ms=1.,av_tolerance_ms=None,require_audio=True,vfr_gap_limits=None,reference_timestamps=None,relative_timestamps=True,luminance=False,regions=None,hold_ranges=None,max_hold_change=.003,max_frames=None):
+    if max_frames is not None and (type(max_frames) is not int or max_frames<2):raise ValueError("Invalid inspection frame limit")
     if expected_fps is not None and vfr_gap_limits is not None:raise ValueError("Choose CFR or VFR timing policy")
     path,w,h,codec=_metadata(path,max_pixels)
     acc=TemporalAccumulator(static_threshold=static_threshold,cut_threshold=cut_threshold,reuse_difference_buffer=True)
@@ -49,10 +50,11 @@ def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2
     holds=HoldDifferenceAccumulator(hold_ranges,max_change=max_hold_change) if hold_ranges is not None else None
     with closing(_decode_rgb(path,w,h)) as frames:
         for frame in frames:
+            if max_frames is not None and acc.count>=max_frames:raise ValueError("Inspection frame limit exceeded")
             difference=acc.add(frame)
             if luma is not None:luma.add_rgb(acc.previous)
             if regional is not None:regional.add(difference,frame.size)
-            if holds is not None:holds.add(difference)
+            if holds is not None:holds.add(difference,change=acc.last_change)
     result={"width":w,"height":h,"codec":codec,"quality":acc.report()}
     if luma is not None:result["luminance"]=luma.report()
     if regional is not None:result["regions"]=regional.report()
@@ -403,14 +405,14 @@ class HoldDifferenceAccumulator:
                 raise ValueError("Invalid or overlapping hold ranges")
             self.ranges.append((a,b));last=b
         self.threshold=max_change;self.index=0;self.count=0;self.pairs=0;self.bad=0;self.peak=0.
-    def add(self,difference):
+    def add(self,difference,*,change=None):
         i=self.count
         while self.index<len(self.ranges) and self.ranges[self.index][1]<=i:self.index+=1
         if self.index<len(self.ranges):
             a,b=self.ranges[self.index]
             if a<i<b:
                 if difference is None:raise ValueError("Missing hold difference")
-                v=float(difference.mean()/255);self.pairs+=1;self.bad+=v>self.threshold;self.peak=max(self.peak,v)
+                v=float(difference.mean()/255) if change is None else change;self.pairs+=1;self.bad+=v>self.threshold;self.peak=max(self.peak,v)
         self.count+=1
     def report(self):
         expected=sum(b-a-1 for a,b in self.ranges)

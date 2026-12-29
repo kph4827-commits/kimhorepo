@@ -21,7 +21,7 @@ class TemporalAccumulator:
         self.cut_threshold=cut_threshold
         if type(reuse_difference_buffer) is not bool:raise ValueError("Invalid difference reuse setting")
         self._reuse_difference=reuse_difference_buffer;self._difference=None
-        self.previous=None
+        self.previous=None;self.last_change=None
         self.count=self.static=self.cuts=self.run=self.longest=0
         self.motion_total=0.
 
@@ -36,7 +36,7 @@ class TemporalAccumulator:
             if self._reuse_difference and self._difference is None:self._difference=np.empty(current.shape,dtype=np.int16)
             # Opt-in callers consume the returned buffer before the next add.
             difference=rgb_difference(current,self.previous,out=self._difference)
-            change=float(difference.mean()/255)
+            change=float(difference.mean()/255);self.last_change=change
             if change>=self.cut_threshold:
                 self.cuts+=1;self.run=0
             else:
