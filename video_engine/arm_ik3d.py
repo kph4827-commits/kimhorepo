@@ -218,18 +218,22 @@ def reverse_arm_motion(contract):
     return _transform_single_arm(contract,reverse=True)
 
 
-def pingpong_arm_motion(contract,*,max_frames=100000):
+def pingpong_arm_motion(contract,*,max_frames=100000,cycles=1):
     """Return a forward/back loop without duplicate endpoint frames or IK solves."""
     if type(max_frames) is not int or not 2<=max_frames<=100000:raise ValueError("Invalid loop frame budget")
+    if type(cycles) is not int or not 1<=cycles<=50000:raise ValueError("Invalid loop cycles")
     if not isinstance(contract,dict):raise ValueError("Expected canonical single-arm motion")
     key="pose_rows" if contract.get("format")=="packed_pose_v1" else "poses"
     poses=contract.get(key)
-    if not isinstance(poses,list) or not 2<=len(poses) or 2*len(poses)-2>max_frames:raise ValueError("Loop frame budget exceeded")
+    if not isinstance(poses,list) or not 2<=len(poses) or (2*len(poses)-2)*cycles>max_frames:raise ValueError("Loop frame budget exceeded")
     # Validate/copy forward once. Copy only interior poses for the reverse leg.
     result=_transform_single_arm(contract);rows=result[key]
-    if key=="pose_rows":back=[p.copy() for p in reversed(rows[1:-1])]
-    else:back=[{k:v.copy() if isinstance(v,list) else v for k,v in p.items()} for p in reversed(rows[1:-1])]
-    rows.extend(back)
+    def copy(p):
+        return p.copy() if key=="pose_rows" else {k:v.copy() if isinstance(v,list) else v for k,v in p.items()}
+    rows.extend(copy(rows[i]) for i in range(len(rows)-2,0,-1))
+    period=len(rows)
+    for _ in range(cycles-1):
+        rows.extend(copy(rows[i]) for i in range(period))
     return result
 
 
