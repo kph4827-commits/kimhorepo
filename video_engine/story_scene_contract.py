@@ -253,6 +253,28 @@ def scene_render_jobs(contract,*,max_frames_per_job=24,min_frames_per_job=1,max_
     return jobs
 
 _SCALAR_TYPES=(str,int,float,bool,type(None))
+def summarize_scene_job_timeline(jobs,*,max_jobs=32,max_total_frames=768):
+    """Validate an ordered render timeline and identify continuation vs scene cuts."""
+    from itertools import islice
+    if type(max_jobs) is not int or not 1<=max_jobs<=32 or type(max_total_frames) is not int or not 2<=max_total_frames<=100000:raise ValueError("Invalid timeline budget")
+    rows=list(islice(jobs,max_jobs+1))
+    if not 1<=len(rows)<=max_jobs:raise ValueError("Invalid timeline job count")
+    fps=None;cursor=0;previous=None;lengths=[];boundaries=[];continuations=[];cuts=[]
+    for job in rows:
+        if not isinstance(job,dict):raise ValueError("Invalid timeline job")
+        a,b,n,rate=(job.get(k) for k in ("start_frame","end_frame_exclusive","frames","fps"))
+        scene=job.get("scene_id")
+        if any(type(v) is not int for v in (a,b,n,rate)) or a!=cursor or b-a!=n or not 2<=n<=24 or not 24<=rate<=60 or not isinstance(scene,str) or not scene:raise ValueError("Invalid timeline job bounds")
+        if fps is None:fps=rate
+        if rate!=fps:raise ValueError("Timeline FPS mismatch")
+        if b>max_total_frames:raise ValueError("Timeline frame budget exceeded")
+        if a:
+            boundaries.append(a)
+            (continuations if scene==previous else cuts).append(a)
+        previous=scene;cursor=b;lengths.append(n)
+    return {"fps":fps,"frames":cursor,"jobs":len(rows),"job_frames":lengths,"boundaries":boundaries,"continuation_boundaries":continuations,"scene_cut_boundaries":cuts}
+
+
 def _copy_job_fields(row,excluded):
     """Reuse immutable JSON scalars, isolate every mutable field."""
     from copy import deepcopy
