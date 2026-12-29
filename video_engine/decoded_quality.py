@@ -544,7 +544,7 @@ class HoldDifferenceAccumulator:
         return {"passed":not self.bad,"expected_pairs":expected,"bad_pairs":self.bad,"peak_change":self.peak}
 
 
-def inspect_audio_cue_energy(path,cue_windows,*,sample_rate,total_samples,min_cue_rms=50.,max_outside_rms=None,max_samples=1536000,timeout=30,cue_rms_limits=None,max_peak_abs=None,channels=1):
+def inspect_audio_cue_energy(path,cue_windows,*,sample_rate,total_samples,min_cue_rms=50.,max_outside_rms=None,max_samples=1536000,timeout=30,cue_rms_limits=None,max_peak_abs=None,channels=1,activity_threshold=None,edge_tolerance_samples=None,edge_search_samples=4096):
     """Decode one bounded mono/stereo PCM prefix and measure cue-window RMS energy.
 
     Values are PCM16 sample units, not a perceptual or lip-sync score.
@@ -555,6 +555,7 @@ def inspect_audio_cue_energy(path,cue_windows,*,sample_rate,total_samples,min_cu
     from math import isfinite,sqrt
     if type(sample_rate) is not int or not 8000<=sample_rate<=48000 or type(max_samples) is not int or not 1<=max_samples<=1536000 or type(total_samples) is not int or not 1<=total_samples<=max_samples or type(timeout) is not int or not 1<=timeout<=120:raise ValueError("Invalid audio inspection budget")
     if type(channels) is not int or channels not in (1,2):raise ValueError("Invalid audio channel count")
+    if type(edge_search_samples) is not int or not 0<=edge_search_samples<=48000 or (activity_threshold is not None and (type(activity_threshold) is not int or not 1<=activity_threshold<=32768)) or (edge_tolerance_samples is not None and (activity_threshold is None or type(edge_tolerance_samples) is not int or not 0<=edge_tolerance_samples<=edge_search_samples)):raise ValueError("Invalid audio edge policy")
     for value in (min_cue_rms,max_outside_rms):
         if value is not None and (type(value) not in (int,float) or not isfinite(value) or not 0<=value<=32768):raise ValueError("Invalid RMS threshold")
     windows=list(islice(cue_windows,1025))
@@ -597,4 +598,33 @@ def inspect_audio_cue_energy(path,cue_windows,*,sample_rate,total_samples,min_cu
     if max_peak_abs is not None:
         result.update(peak_abs=peak,peak_passed=peak<=max_peak_abs)
         result["passed"]&=result["peak_passed"]
+    if activity_threshold is not None:
+        edge_report=_audio_activity_edges(pcm,windows,threshold=activity_threshold,tolerance=edge_tolerance_samples,margin=edge_search_samples)
+        result["activity_edges"]=edge_report
+        if edge_tolerance_samples is not None:result["passed"]&=edge_report["passed"]
     return result
+
+
+def _audio_activity_edges(pcm,windows,*,threshold,tolerance,margin):
+    """Threshold-based union cue edge diagnostics; overlapping cues inseparable."""
+    groups=[]
+    for a,b in sorted(windows):
+        if groups and a<=groups[-1][1]:groups[-1]=(groups[-1][0],max(b,groups[-1][1]))
+        else:groups.append((a,b))
+    reports=[];scanned=0
+    for i,(a,b) in enumerate(groups):
+        left=max(0,a-margin,(groups[i-1][1]+a)//2 if i else 0)
+        right=min(len(pcm),b+margin,(b+groups[i+1][0])//2 if i+1<len(groups) else len(pcm))
+        first=last=None
+        for start in range(left,right,4096):
+            v=pcm[start:min(right,start+4096)].astype(np.int32)
+            active=np.flatnonzero(np.any(np.abs(v)>=threshold,axis=1))
+            if active.size:
+                if first is None:first=start+int(active[0])
+                last=start+int(active[-1])+1
+        scanned+=right-left
+        onset=first-a if first is not None else None;offset=last-b if last is not None else None
+        ok=first is not None and (tolerance is None or max(abs(onset),abs(offset))<=tolerance)
+        reports.append({"start_sample":a,"end_sample_exclusive":b,"observed_start":first,"observed_end_exclusive":last,"onset_error_samples":onset,"offset_error_samples":offset,"passed":ok})
+    return {"passed":all(r["passed"] for r in reports),"union_windows":reports,"threshold":threshold,"tolerance_samples":tolerance,"scanned_sample_frames":scanned}
+
