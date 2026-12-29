@@ -306,7 +306,7 @@ def inspect_clip_seams(path,boundaries,*,max_change=.08,max_pixels=3840*2160,max
     if type(exact_prefilter) is not bool or type(include_summary) is not bool:raise ValueError("Invalid seam options")
     if type(context_pairs) is not int or not 0<=context_pairs<=8:raise ValueError("Invalid seam context count")
     if max_context_ratio is not None and (not context_pairs or type(max_context_ratio) not in (int,float) or not isfinite(max_context_ratio) or max_context_ratio<1):raise ValueError("Invalid seam context ratio limit")
-    if not isfinite(max_change) or not 0<=max_change<=1:raise ValueError("Invalid seam limit")
+    if type(max_change) not in (int,float) or not isfinite(max_change) or not 0<=max_change<=1:raise ValueError("Invalid seam limit")
     if max_frames is not None and (type(max_frames) is not int or max_frames<1):raise ValueError("Invalid seam frame limit")
     if max_frames is not None and points and points[-1]>=max_frames:raise ValueError("Seam frame limit exceeded")
     if max_decoded_rgb_bytes is not None and (not stop_after_last_boundary or type(max_decoded_rgb_bytes) is not int or max_decoded_rgb_bytes<1):raise ValueError("Decoded RGB budget requires bounded prefix scan")
@@ -318,7 +318,8 @@ def inspect_clip_seams(path,boundaries,*,max_change=.08,max_pixels=3840*2160,max
         if not 0<=l<r<=w or not 0<=t<b<=h:raise ValueError("Invalid seam region")
         region_px=tuple(region_px)
     wanted=set(points)
-    pairs=wanted|{q for p in points for q in range(max(1,p-context_pairs),p+context_pairs+1)}
+    # Without context, boundary pairs already are the complete measurement set.
+    pairs=wanted if not context_pairs else {q for p in points for q in range(max(1,p-context_pairs),p+context_pairs+1)}
     needed=pairs|{p-1 for p in pairs};measurements=[];previous=None;count=0;difference=None;changes={}
 
     with closing(_decode_rgb(path,w,h)) as decoded:

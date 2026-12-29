@@ -11,3 +11,9 @@ class SeamRGBBudget(unittest.TestCase):
             r=inspect_clip_seams("x",[2],stop_after_last_boundary=True,context_pairs=1,max_decoded_rgb_bytes=192)
             self.assertEqual((r["frames_examined"],r["decoded_rgb_bytes"]),(4,192))
             with self.assertRaisesRegex(ValueError,"bounded prefix"):inspect_clip_seams("x",[2],max_decoded_rgb_bytes=192)
+
+    def test_invalid_seam_threshold_rejected_before_metadata(self):
+        with patch("video_engine.decoded_quality._metadata",side_effect=AssertionError("metadata opened")):
+            for invalid in (True,"0.1",None,float("nan"),-1):
+                with self.subTest(invalid=invalid):
+                    with self.assertRaisesRegex(ValueError,"Invalid seam limit"):inspect_clip_seams("x",[2],max_change=invalid)
