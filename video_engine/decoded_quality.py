@@ -199,6 +199,31 @@ def compare_mp4(path,reference_frames,*,max_pixels=3840*2160,structural=False,bl
         result.update(worst_pixel_fraction_passed=worst_passed,passed=result["passed"] and worst_passed)
     return result
 
+def compare_encoded_mp4(path,reference_path,*,max_pixels=3840*2160,max_frames=None,max_decoded_rgb_bytes=None,**options):
+    """Stream two encoded videos by frame index; optional full RGB metric workload cap.
+
+    This measures agreement with a chosen reference, not perceptual quality.
+    Timing alignment is separate; both streams must have equal frame count/size.
+    The full-frame budget is distinct from compare_mp4's optional cropped budget.
+    """
+    if max_frames is not None and (type(max_frames) is not int or max_frames<1):raise ValueError("Invalid comparison frame limit")
+    if max_decoded_rgb_bytes is not None and (type(max_decoded_rgb_bytes) is not int or max_decoded_rgb_bytes<1):raise ValueError("Invalid decoded pair RGB budget")
+    path,w,h,_=_metadata(path,max_pixels)
+    reference,rw,rh,codec=_metadata(reference_path,max_pixels)
+    if (w,h)!=(rw,rh):raise ValueError("Reference size mismatch")
+    pair_bytes=w*h*6
+    cap=max_frames
+    if max_decoded_rgb_bytes is not None:
+        limit=max_decoded_rgb_bytes//pair_bytes
+        if limit<1:raise ValueError("Decoded pair RGB budget exceeded")
+        cap=limit if cap is None else min(cap,limit)
+    with closing(_decode_rgb(reference,w,h)) as frames:
+        result=compare_mp4(path,frames,max_pixels=max_pixels,max_frames=cap,**options)
+    result["reference_codec"]=codec
+    if max_decoded_rgb_bytes is not None:result["processed_decoded_rgb_bytes"]=result["frames"]*pair_bytes
+    return result
+
+
 def compare_timed_mp4(path,reference,*,tolerance_ms=1.,max_frame_mae=8.,relative=True,max_pixels=3840*2160,max_frames=100000,shot_windows=None,min_frame_block_ssim=None,block=8,max_unassigned_fraction=None,require_all_shots=False,max_reference_gap_ms=None,high_failure_fraction=.25,max_gap_events=100,max_mean_mae=None,max_mean_timing_error_ms=None,max_failed_frame_fraction=None,exact_prefilter=False):
     """Stream ordered (PTS, Pillow image) references and decoded frames/PTS.
 
