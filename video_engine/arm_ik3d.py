@@ -181,13 +181,17 @@ def moving_shoulder_contract(keyframes,pole_direction,*,fps=24,upper=1.,lower=1.
             yield ArmPose3D(_add(p.shoulder,origin),_add(p.elbow,origin),_add(p.hand,origin),p.clamped)
     return _pose_contract(fps,world())
 
-def _transform_single_arm(contract,*,mirror_axis=None,origin=0.,reverse=False):
+def _transform_single_arm(contract,*,mirror_axis=None,origin=0.,reverse=False,offset=None):
     """Validate and copy each canonical pose once for either transform."""
     if not isinstance(contract,dict) or contract.get("schema_version")!=1 or type(contract.get("fps")) is not int or not 24<=contract["fps"]<=60:raise ValueError("Expected canonical single-arm motion")
     packed=set(contract)=={"schema_version","fps","format","pose_rows"} and contract["format"]=="packed_pose_v1"
     if not packed and set(contract)!={"schema_version","fps","poses"}:raise ValueError("Expected canonical single-arm motion")
     key="pose_rows" if packed else "poses"
     _check_motion_row_counts(contract,key,"secondary_rows" if packed else "secondary_poses",100000)
+    def translate(value,axis):
+        result=value+offset[axis]
+        if abs(result)>1e6:raise ValueError("Translated joint exceeds bounds")
+        return result
     def reflect(value):
         result=2*origin-value
         if abs(result)>1e6:raise ValueError("Mirrored joint exceeds bounds")
@@ -199,6 +203,8 @@ def _transform_single_arm(contract,*,mirror_axis=None,origin=0.,reverse=False):
             row=pose.copy()
             if mirror_axis is not None:
                 for j in (mirror_axis,mirror_axis+3,mirror_axis+6):row[j]=reflect(row[j])
+            if offset is not None:
+                for j in range(9):row[j]=translate(row[j],j%3)
         else:
             if not isinstance(pose,dict) or set(pose)!={"shoulder","elbow","hand","clamped"} or type(pose["clamped"]) is not bool:raise ValueError("Invalid pose fields")
             row={"clamped":pose["clamped"]}
@@ -206,6 +212,8 @@ def _transform_single_arm(contract,*,mirror_axis=None,origin=0.,reverse=False):
                 if not isinstance(pose[name],(list,tuple)):raise ValueError("Invalid motion joint")
                 _validate_xyz(pose[name]);point=list(pose[name])
                 if mirror_axis is not None:point[mirror_axis]=reflect(point[mirror_axis])
+                if offset is not None:
+                    for j in range(3):point[j]=translate(point[j],j)
                 row[name]=point
         out.append(row)
     return {**contract,key:out}
@@ -216,6 +224,13 @@ def mirror_arm_motion(contract,*,axis="x",origin=0.,reverse=False):
     if axis not in ("x","y","z") or type(origin) not in (int,float) or not isfinite(origin) or abs(origin)>1e6:raise ValueError("Invalid mirror plane")
     if type(reverse) is not bool:raise ValueError("Invalid reverse setting")
     return _transform_single_arm(contract,mirror_axis=("x","y","z").index(axis),origin=origin,reverse=reverse)
+
+
+def translate_arm_motion(contract,offset):
+    """Reposition an entire single-arm clip in world space without IK or format conversion."""
+    if not isinstance(offset,(tuple,list)):raise ValueError("Invalid translation vector")
+    offset=_vec(offset)
+    return _transform_single_arm(contract,offset=offset if any(offset) else None)
 
 
 def reverse_arm_motion(contract):
