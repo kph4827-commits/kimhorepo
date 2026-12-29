@@ -39,11 +39,19 @@ def _decode_rgb(path,w,h):
             if proc.poll() is None:proc.kill()
             raise
 
-def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2160,expected_fps=None,tolerance_ms=1.,av_tolerance_ms=None,require_audio=True,vfr_gap_limits=None,reference_timestamps=None,relative_timestamps=True,luminance=False,regions=None,hold_ranges=None,max_hold_change=.003,max_frames=None,max_decoded_rgb_bytes=None):
+def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2160,expected_fps=None,tolerance_ms=1.,av_tolerance_ms=None,require_audio=True,vfr_gap_limits=None,reference_timestamps=None,relative_timestamps=True,luminance=False,regions=None,hold_ranges=None,max_hold_change=.003,max_frames=None,max_decoded_rgb_bytes=None,seam_boundaries=None,max_seam_change=.08):
     """Inspect a full video; optional budget limits RGB payload processed by metrics."""
     if max_frames is not None and (type(max_frames) is not int or max_frames<2):raise ValueError("Invalid inspection frame limit")
     if max_decoded_rgb_bytes is not None and (type(max_decoded_rgb_bytes) is not int or max_decoded_rgb_bytes<1):raise ValueError("Invalid decoded RGB budget")
     if expected_fps is not None and vfr_gap_limits is not None:raise ValueError("Choose CFR or VFR timing policy")
+    points=None
+    if seam_boundaries is not None:
+        from math import isfinite
+        if not isinstance(seam_boundaries,(list,tuple)) or len(seam_boundaries)>256 or any(type(i) is not int or i<1 for i in seam_boundaries) or len(set(seam_boundaries))!=len(seam_boundaries):raise ValueError("Invalid seam boundaries")
+        if type(max_seam_change) not in (int,float) or not isfinite(max_seam_change) or not 0<=max_seam_change<=1:raise ValueError("Invalid seam limit")
+        points=set(seam_boundaries)
+        if max_frames is not None and points and max(points)>=max_frames:raise ValueError("Seam frame limit exceeded")
+    seams=[]
     path,w,h,codec=_metadata(path,max_pixels)
     frame_bytes=w*h*3
     rgb_frame_limit=None if max_decoded_rgb_bytes is None else max_decoded_rgb_bytes//frame_bytes
@@ -58,6 +66,7 @@ def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2
             if max_frames is not None and acc.count>=max_frames:raise ValueError("Inspection frame limit exceeded")
             if rgb_frame_limit is not None and acc.count>=rgb_frame_limit:raise ValueError("Decoded RGB budget exceeded")
             difference=acc.add(frame)
+            if points is not None and acc.count-1 in points:seams.append({"frame":acc.count-1,"change":acc.last_change,"passed":acc.last_change<=max_seam_change})
             if luma is not None:luma.add_rgb(acc.previous)
             if regional is not None:regional.add(difference,frame.size)
             if holds is not None:holds.add(difference,change=acc.last_change)
@@ -66,6 +75,9 @@ def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2
     if luma is not None:result["luminance"]=luma.report()
     if regional is not None:result["regions"]=regional.report()
     if holds is not None:result["holds"]=holds.report()
+    if points is not None:
+        if len(seams)!=len(points):raise ValueError("Boundary outside decoded video")
+        result["seams"]={"passed":all(s["passed"] for s in seams),"measurements":seams,"limit":max_seam_change}
     if expected_fps is not None:
         result["timing"]=inspect_frame_timing(path,expected_fps=expected_fps,tolerance_ms=tolerance_ms,
                                                expected_frames=result["quality"]["frames"])
@@ -324,7 +336,7 @@ def compare_timed_mp4(path,reference,*,tolerance_ms=1.,max_frame_mae=8.,relative
         result.update(shots.report());result["passed"]=result["passed"] and result["shot_coverage"]["coverage_passed"]
     return result
 
-def validate_render_delivery(path,*,width,height,frames,fps,max_dark_fraction=0.,max_flicker_candidates=0,regions=None,hold_ranges=None,max_hold_change=.003,max_longest_static_pairs=None,max_decoded_rgb_bytes=None,min_region_active_fraction=None,max_candidate_cut_fraction=None):
+def validate_render_delivery(path,*,width,height,frames,fps,max_dark_fraction=0.,max_flicker_candidates=0,regions=None,hold_ranges=None,max_hold_change=.003,max_longest_static_pairs=None,max_decoded_rgb_bytes=None,min_region_active_fraction=None,max_candidate_cut_fraction=None,seam_boundaries=None,max_seam_change=.08):
     """Check actual decoded delivery against a requested CFR video format."""
     from math import isfinite
     if any(type(v) is not int or v<1 for v in (width,height,frames,fps)) or frames<2 or fps>120:
@@ -335,6 +347,9 @@ def validate_render_delivery(path,*,width,height,frames,fps,max_dark_fraction=0.
     if min_region_active_fraction is not None and (not isinstance(regions,dict) or not isinstance(min_region_active_fraction,dict) or not set(min_region_active_fraction)<=set(regions) or any(type(v) not in (int,float) or not isfinite(v) or not 0<=v<=1 for v in min_region_active_fraction.values())):raise ValueError("Invalid region active fraction limits")
     if max_candidate_cut_fraction is not None and (type(max_candidate_cut_fraction) not in (int,float) or not isfinite(max_candidate_cut_fraction) or not 0<=max_candidate_cut_fraction<=1):raise ValueError("Invalid cut fraction limit")
     options={} if max_decoded_rgb_bytes is None else {"max_decoded_rgb_bytes":max_decoded_rgb_bytes}
+    if seam_boundaries is not None:
+        if not isinstance(seam_boundaries,(list,tuple)) or any(type(i) is not int or not 1<=i<frames for i in seam_boundaries):raise ValueError("Invalid delivery seam boundaries")
+        options.update(seam_boundaries=seam_boundaries,max_seam_change=max_seam_change)
     r=inspect_mp4(path,expected_fps=fps,luminance=True,regions=regions,hold_ranges=hold_ranges,max_hold_change=max_hold_change,**options)
     reasons=[]
     if (r["width"],r["height"])!=(width,height):reasons.append("resolution")
@@ -344,6 +359,7 @@ def validate_render_delivery(path,*,width,height,frames,fps,max_dark_fraction=0.
     if r["luminance"]["dark_fraction"]>max_dark_fraction:reasons.append("dark_frames")
     if r["luminance"]["alternating_brightness_candidates"]>max_flicker_candidates:reasons.append("flicker_candidates")
     if hold_ranges is not None and not r["holds"]["passed"]:reasons.append("hold_motion")
+    if seam_boundaries is not None and not r["seams"]["passed"]:reasons.append("seam_change")
     # Opt-in global freeze limit; intentional holds count toward the run.
     if max_longest_static_pairs is not None and r["quality"]["longest_static_pairs"]>max_longest_static_pairs:reasons.append("static_run")
     if max_candidate_cut_fraction is not None and r["quality"]["candidate_cuts"]/(r["quality"]["frames"]-1)>max_candidate_cut_fraction:reasons.append("candidate_cut_fraction")
