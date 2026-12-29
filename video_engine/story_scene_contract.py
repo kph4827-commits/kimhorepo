@@ -351,7 +351,7 @@ def unpack_scene_render_plan(plan,*,max_jobs=100000):
     return out
 
 
-def plan_scene_audio_cues(jobs,events,*,sample_rate=48000,max_events=1024,max_total_frames=768,max_overlap=None,include_mix_stats=False):
+def plan_scene_audio_cues(jobs,events,*,sample_rate=48000,max_events=1024,max_total_frames=768,max_overlap=None,include_mix_stats=False,scene_gain_milli=None,reject_cross_scene_cues=False):
     """Map bounded global frame intervals to integer sample intervals.
 
     Half-up rounding at each boundary avoids accumulated rounding drift.
@@ -360,7 +360,15 @@ def plan_scene_audio_cues(jobs,events,*,sample_rate=48000,max_events=1024,max_to
     from itertools import islice
     if type(sample_rate) is not int or not 8000<=sample_rate<=48000 or type(max_events) is not int or not 1<=max_events<=1024:raise ValueError("Invalid audio cue budget")
     if type(include_mix_stats) is not bool or (max_overlap is not None and (type(max_overlap) is not int or not 1<=max_overlap<=1024)):raise ValueError("Invalid overlap limit")
+    if type(reject_cross_scene_cues) is not bool:raise ValueError("Invalid cross-scene policy")
+    policies=scene_gain_milli is not None or reject_cross_scene_cues
+    if policies:jobs=list(islice(jobs,33))
     timeline=summarize_scene_job_timeline(jobs,max_total_frames=max_total_frames)
+    if scene_gain_milli is not None and (not isinstance(scene_gain_milli,dict) or not set(scene_gain_milli)<={j["scene_id"] for j in jobs} or any(type(v) is not int or not 0<=v<=2000 for v in scene_gain_milli.values())):raise ValueError("Invalid scene gain policy")
+    if policies:
+        from bisect import bisect_right
+        ends=[j["end_frame_exclusive"] for j in jobs]
+        cuts=timeline["scene_cut_boundaries"]
     fps=timeline["fps"];frames=timeline["frames"]
     def sample(f):return (f*sample_rate+fps//2)//fps
     rows=list(islice(events,max_events+1));seen=set();cues=[]
@@ -376,6 +384,12 @@ def plan_scene_audio_cues(jobs,events,*,sample_rate=48000,max_events=1024,max_to
         source=row.get("source_id",name);gain=row.get("gain_milli",1000);fi=row.get("fade_in_frames",0);fo=row.get("fade_out_frames",0)
         if not isinstance(source,str) or not 1<=len(source)<=128 or type(gain) is not int or not 0<=gain<=2000 or any(type(v) is not int or v<0 for v in (fi,fo)) or fi+fo>b-a:raise ValueError("Invalid cue source, gain or fade")
         if "source_id" in row:cue["source_id"]=source
+        if policies:
+            scene=jobs[bisect_right(ends,a)]["scene_id"]
+            if reject_cross_scene_cues and bisect_right(cuts,a)<len(cuts) and cuts[bisect_right(cuts,a)]<b:raise ValueError("Cue crosses scene boundary")
+            if scene_gain_milli is not None:
+                gain=min(2000,(gain*scene_gain_milli.get(scene,1000)+500)//1000)
+                cue["gain_milli"]=gain
         if "gain_milli" in row:cue["gain_milli"]=gain
         if "fade_in_frames" in row:cue["fade_in_samples"]=sample(a+fi)-first
         if "fade_out_frames" in row:cue["fade_out_samples"]=last-sample(b-fo)
