@@ -782,6 +782,12 @@ def segmented_motion_speed_report(contract,windows,*,scene_limits=None,**limits)
     for a,b,part in _segmented_motion_parts(contract,windows):
         seen.add(a);effective={**limits,**overrides.get(a,{})}
         report=motion_speed_report(part,**effective)
-        reports.append({"start_frame":a,"end_frame_exclusive":b,"motion":report})
+        row={"start_frame":a,"end_frame_exclusive":b,"motion":report}
+        if effective.get("include_peak_frames",False):
+            row["timeline_peak_frames"]={
+                hand:{key:None if value is None else a+value for key,value in metrics.items()
+                      if key.startswith("peak_") and key.endswith("_frame")}
+                for hand,metrics in report["hands"].items()}
+        reports.append(row)
     if overrides.keys()-seen:raise ValueError("Unknown scene limit start frame")
     return {"frames":reports[-1]["end_frame_exclusive"],"fps":contract["fps"],"scenes":reports,"passed":all(r["motion"]["passed"] for r in reports)}
