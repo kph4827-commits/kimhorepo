@@ -630,7 +630,7 @@ def _audio_activity_edges(pcm,windows,*,threshold,tolerance,margin):
 
 
 
-def compare_audio_waveform(path,reference_path,*,sample_rate,total_samples,channels=1,max_rms_error=None,min_similarity=None,max_samples=1536000,timeout=30,segment_windows=None,min_segment_similarity=None,max_segment_rms_error=None):
+def compare_audio_waveform(path,reference_path,*,sample_rate,total_samples,channels=1,max_rms_error=None,min_similarity=None,max_samples=1536000,timeout=30,segment_windows=None,min_segment_similarity=None,max_segment_rms_error=None,segment_limits=None):
     """Bounded aligned PCM waveform comparison, not a perceptual audio score.
 
     Decode the selected local audio streams once each; report sample RMSE,
@@ -644,7 +644,15 @@ def compare_audio_waveform(path,reference_path,*,sample_rate,total_samples,chann
     for value,lo,hi in ((min_segment_similarity,-1,1),(max_segment_rms_error,0,65535)):
         if value is not None and (type(value) not in (int,float) or not isfinite(value) or not lo<=value<=hi):raise ValueError("Invalid segment limit")
     windows=[] if segment_windows is None else list(islice(segment_windows,33))
-    if len(windows)>32 or (segment_windows is None and (min_segment_similarity is not None or max_segment_rms_error is not None)):raise ValueError("Invalid segment window count")
+    if len(windows)>32 or (not windows and (min_segment_similarity is not None or max_segment_rms_error is not None or segment_limits is not None)):raise ValueError("Invalid segment window count")
+    if segment_limits is not None and (not isinstance(segment_limits,(tuple,list)) or len(segment_limits)!=len(windows)):raise ValueError("Invalid segment limit count")
+    effective_limits=[]
+    for override in segment_limits if segment_limits is not None else [{}]*len(windows):
+        if not isinstance(override,dict) or override.keys()-{"min_similarity","max_rms_error"}:raise ValueError("Invalid segment override")
+        lo=override.get("min_similarity",min_segment_similarity);hi=override.get("max_rms_error",max_segment_rms_error)
+        for value,lower,upper in ((lo,-1,1),(hi,0,65535)):
+            if value is not None and (type(value) not in (int,float) or not isfinite(value) or not lower<=value<=upper):raise ValueError("Invalid segment override limit")
+        effective_limits.append((hi,lo))
     last=0
     for w in windows:
         if not isinstance(w,(tuple,list)) or len(w)!=2 or any(type(v) is not int for v in w) or not last<=w[0]<w[1]<=total_samples:raise ValueError("Invalid ordered waveform segment")
@@ -679,7 +687,7 @@ def compare_audio_waveform(path,reference_path,*,sample_rate,total_samples,chann
     result=report(total,max_rms_error,min_similarity)
     result.update(sample_frames=total_samples,channels=channels,decoded_pcm_bytes=4*channels*total_samples)
     if segment_windows is not None:
-        result["segments"]=[{"start_sample":w[0],"end_sample_exclusive":w[1],**report(acc,max_segment_rms_error,min_segment_similarity)} for w,acc in zip(windows,per)]
+        result["segments"]=[{"start_sample":w[0],"end_sample_exclusive":w[1],**report(acc,*limits)} for w,acc,limits in zip(windows,per,effective_limits)]
         result["passed"]&=all(r["passed"] for r in result["segments"])
         result["metric_scan_sample_frames"]=total_samples
     return result
