@@ -102,3 +102,22 @@ class CharacterCacheTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,"GLB"):
                     materialize_character_assets(d,"hero","original character",seed,dimension="3d",model_id="fixture",views=["front"],generator=generate)
             self.assertEqual(list(Path(d).iterdir()),[])
+
+    def test_legacy_glb_cache_hit_rechecks_portability(self):
+        from unittest.mock import patch
+        from video_engine import character_asset_cache as module
+        def generate(req,root,ref):
+            Image.new("RGB",(16,16),"blue").save(root/"front.png")
+            mesh={"asset":{"version":"2.0"},"meshes":[{}],"buffers":[{"byteLength":12,"uri":"external.bin"}]}
+            raw=json.dumps(mesh).encode();raw+=b" "*(-len(raw)%4)
+            payload=struct.pack("<I4s",len(raw),b"JSON")+raw
+            (root/"character.glb").write_bytes(struct.pack("<4sII",b"glTF",2,12+len(payload))+payload)
+        with tempfile.TemporaryDirectory() as d:
+            opts=dict(dimension="3d",model_id="legacy-fixture",views=["front"],generator=generate)
+            # Simulate a previously published bundle with matching artifact
+            # fingerprints but older format validation policy.
+            with patch.object(module,"_check_format"):
+                old=materialize_character_assets(d,"hero","original character",7,**opts)
+            with self.assertRaisesRegex(ValueError,"self-contained"):
+                materialize_character_assets(d,"hero","original character",7,**opts,cache_only=True)
+            self.assertTrue(old["assets"]["character.glb"].is_file())

@@ -179,6 +179,10 @@ def _read_character_asset(root, key, max_asset_bytes, *, expected_request=None, 
         if not verify_stage_artifact(dest/name,data,max_bytes=remaining):
             raise ValueError("Invalid cached character artifact")
         remaining-=data["bytes"]
+        # Legacy entries may predate the self-contained GLB policy. Recheck
+        # only the bounded GLB metadata; PNGs retain fingerprint-only reuse.
+        if name=="character.glb":
+            _check_format(dest/name)
     return {"cache_key":key,"character_id":request["character_id"],"cache_hit":hit,
             "manifest":manifest,"assets":{name:dest/name for name in names}}
 
