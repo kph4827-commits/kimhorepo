@@ -351,7 +351,7 @@ def unpack_scene_render_plan(plan,*,max_jobs=100000):
     return out
 
 
-def plan_scene_audio_cues(jobs,events,*,sample_rate=48000,max_events=1024,max_total_frames=768):
+def plan_scene_audio_cues(jobs,events,*,sample_rate=48000,max_events=1024,max_total_frames=768,max_overlap=None,include_mix_stats=False):
     """Map bounded global frame intervals to integer sample intervals.
 
     Half-up rounding at each boundary avoids accumulated rounding drift.
@@ -359,6 +359,7 @@ def plan_scene_audio_cues(jobs,events,*,sample_rate=48000,max_events=1024,max_to
     """
     from itertools import islice
     if type(sample_rate) is not int or not 8000<=sample_rate<=48000 or type(max_events) is not int or not 1<=max_events<=1024:raise ValueError("Invalid audio cue budget")
+    if type(include_mix_stats) is not bool or (max_overlap is not None and (type(max_overlap) is not int or not 1<=max_overlap<=1024)):raise ValueError("Invalid overlap limit")
     timeline=summarize_scene_job_timeline(jobs,max_total_frames=max_total_frames)
     fps=timeline["fps"];frames=timeline["frames"]
     def sample(f):return (f*sample_rate+fps//2)//fps
@@ -371,4 +372,18 @@ def plan_scene_audio_cues(jobs,events,*,sample_rate=48000,max_events=1024,max_to
         seen.add(name);first,last=sample(a),sample(b)
         cues.append({"id":name,"start_frame":a,"end_frame_exclusive":b,"start_sample":first,"end_sample_exclusive":last,"samples":last-first})
     cues.sort(key=lambda c:(c["start_frame"],c["id"]))
-    return {"sample_rate":sample_rate,"fps":fps,"frames":frames,"total_samples":sample(frames),"cues":cues}
+    result={"sample_rate":sample_rate,"fps":fps,"frames":frames,"total_samples":sample(frames),"cues":cues}
+    if include_mix_stats or max_overlap is not None:
+        # Sweep boundaries rather than allocating an array per audio sample.
+        edges={}
+        for cue in cues:
+            a,b=cue["start_sample"],cue["end_sample_exclusive"]
+            edges[a]=edges.get(a,0)+1;edges[b]=edges.get(b,0)-1
+        active=peak=covered=overlap=previous=0
+        for position,change in sorted(edges.items()):
+            if active:covered+=position-previous
+            if active>1:overlap+=position-previous
+            active+=change;peak=max(peak,active);previous=position
+        if max_overlap is not None and peak>max_overlap:raise ValueError("Audio overlap limit exceeded")
+        if include_mix_stats:result["mix_stats"]={"max_overlap":peak,"covered_samples":covered,"overlap_samples":overlap,"input_samples":sum(c["samples"] for c in cues)}
+    return result
