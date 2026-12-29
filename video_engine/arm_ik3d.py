@@ -161,7 +161,7 @@ def moving_shoulder_contract(keyframes,pole_direction,*,fps=24,upper=1.,lower=1.
         for joint in ("shoulder","elbow","hand"):pose[joint]=list(_add(pose[joint],origin))
     return local
 
-def combine_bimanual_motion(primary,secondary,*,contact_distance=.15,release_distance=None,min_contact_frames=1,min_approach_speed=None):
+def combine_bimanual_motion(primary,secondary,*,contact_distance=.15,release_distance=None,min_contact_frames=1,min_approach_speed=None,max_contact_events=None):
     """Flag close-hand contacts; optional release hysteresis avoids event chatter."""
     from copy import deepcopy
     from math import dist
@@ -171,18 +171,23 @@ def combine_bimanual_motion(primary,secondary,*,contact_distance=.15,release_dis
     if type(release_distance) not in (int,float) or not isfinite(release_distance) or not contact_distance<=release_distance<=2:raise ValueError("Invalid release distance")
     if type(min_contact_frames) is not int or not 1<=min_contact_frames<=100000:raise ValueError("Invalid minimum contact frames")
     if min_approach_speed is not None and (type(min_approach_speed) not in (int,float) or not isfinite(min_approach_speed) or min_approach_speed<0):raise ValueError("Invalid minimum approach speed")
+    if max_contact_events is not None and (type(max_contact_events) is not int or max_contact_events<0):raise ValueError("Invalid contact event budget")
     for c in (primary,secondary):
         if not isinstance(c,dict) or c.get("schema_version")!=1 or type(c.get("fps")) is not int or not 24<=c["fps"]<=60 or not isinstance(c.get("poses"),list) or not 2<=len(c["poses"])<=100000:
             raise ValueError("Invalid motion contract")
+    if primary["fps"]!=secondary["fps"] or len(primary["poses"])!=len(secondary["poses"]):raise ValueError("Unsynchronized arms")
+    for c in (primary,secondary):
         for p in c["poses"]:
             if not isinstance(p,dict):raise ValueError("Invalid pose")
             for name in ("shoulder","elbow","hand"):
-                values=p[name]
-                _validate_xyz(values if type(values) in (list,tuple) else tuple(values))
-    if primary["fps"]!=secondary["fps"] or len(primary["poses"])!=len(secondary["poses"]):raise ValueError("Unsynchronized arms")
+                values=p.get(name)
+                try:values=values if type(values) in (list,tuple) else tuple(values)
+                except TypeError as e:raise ValueError("Invalid pose joint") from e
+                _validate_xyz(values)
     contacts=[];active=False;previous=None;start=None;previous_distance=None
     def close_contact(end):
         if end-start>=min_contact_frames:
+            if max_contact_events is not None and len(contacts)+2>max_contact_events:raise ValueError("Contact event budget exceeded")
             contacts.extend(({"frame":start,"event":"contact_candidate_start"},{"frame":end,"event":"contact_candidate_end"}))
     for i,(a,b) in enumerate(zip(primary["poses"],secondary["poses"])):
         pair=(tuple(a["hand"]),tuple(b["hand"]))
