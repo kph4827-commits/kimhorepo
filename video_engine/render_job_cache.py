@@ -263,6 +263,72 @@ def materialize_scene_jobs(cache_root,version,jobs,motion,*,max_jobs=32,max_tota
     return list(iter_materialize_scene_jobs(cache_root,version,jobs,motion,max_jobs=max_jobs,max_total_frames=max_total_frames,cache_only=cache_only,**settings))
 
 
+def assemble_cached_scene_jobs(results,jobs,output_path,*,max_input_bytes=512*1024*1024,max_output_bytes=512*1024*1024,timeout=120,max_total_frames=768):
+    """Stream-copy verified silent H.264 scene clips into a new CFR MP4.
+
+    Trusted cache inputs only. Verify staged bytes, stream format, frame count
+    and final cadence; publish atomically without replacing an existing file.
+    """
+    from itertools import islice
+    from fractions import Fraction
+    import shutil,subprocess,time
+    from .story_scene_contract import summarize_scene_job_timeline
+    from .frame_timing import timing_report
+    from .blender_smoke import _publish_verified_mp4
+    for limit in (max_input_bytes,max_output_bytes):
+        if type(limit) is not int or not 1<=limit<=512*1024*1024:raise ValueError("Invalid assembly byte budget")
+    if type(timeout) is not int or not 1<=timeout<=120:raise ValueError("Invalid assembly timeout")
+    timeline=summarize_scene_job_timeline(jobs,max_total_frames=max_total_frames)
+    rows=list(islice(results,timeline["jobs"]+1))
+    if len(rows)!=timeline["jobs"]:raise ValueError("Assembly job count mismatch")
+    output=Path(output_path)
+    if output.suffix.lower()!=".mp4" or not output.parent.is_dir():raise ValueError("Invalid assembly destination")
+    if output.exists() or output.is_symlink():raise FileExistsError(output)
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):raise RuntimeError("FFmpeg or ffprobe unavailable")
+    deadline=time.monotonic()+timeout
+    def remaining():
+        t=deadline-time.monotonic()
+        if t<=0:raise TimeoutError("Assembly time budget exceeded")
+        return t
+    def probe(path):
+        meta=json.loads(subprocess.check_output(["ffprobe","-v","error","-count_frames","-show_entries","stream=codec_type,codec_name,width,height,pix_fmt,profile,level,time_base,avg_frame_rate,nb_read_frames","-of","json",str(path)],timeout=remaining()))
+        streams=meta.get("streams",[])
+        if len(streams)!=1 or streams[0].get("codec_type")!="video" or streams[0].get("codec_name")!="h264" or streams[0].get("pix_fmt")!="yuv420p":raise ValueError("Assembly requires silent H.264 yuv420p clips")
+        s=streams[0]
+        if Fraction(s["avg_frame_rate"])!=timeline["fps"]:raise ValueError("Assembly FPS mismatch")
+        return tuple(s.get(k) for k in ("width","height","pix_fmt","profile","level","time_base")),int(s["nb_read_frames"])
+    with tempfile.TemporaryDirectory(dir=output.parent) as d:
+        root=Path(d);total=0;signature=None;lines=[]
+        for index,(entry,n) in enumerate(zip(rows,timeline["job_frames"])):
+            if not isinstance(entry,dict) or not isinstance(entry.get("manifest"),dict):raise ValueError("Expected verified render result")
+            artifact=entry["manifest"].get("artifact")
+            if not isinstance(artifact,dict) or type(artifact.get("bytes")) is not int or not 0<artifact["bytes"]<=max_input_bytes-total:raise ValueError("Assembly input byte budget exceeded")
+            source=Path(entry["path"])
+            if source.is_symlink() or not source.is_file() or source.stat().st_size!=artifact["bytes"]:raise ValueError("Invalid assembly source")
+            clip=root/f"{index:03d}.mp4"
+            try:os.link(source,clip)
+            except OSError:shutil.copyfile(source,clip)
+            if not verify_stage_artifact(clip,artifact,max_bytes=max_input_bytes-total):raise ValueError("Assembly source fingerprint mismatch")
+            total+=artifact["bytes"]
+            fmt,count=probe(clip)
+            if count!=n:raise ValueError("Assembly source frame count mismatch")
+            if signature is None:signature=fmt
+            elif signature!=fmt:raise ValueError("Assembly stream format mismatch")
+            lines.extend((f"file '{clip.name}'",f"duration {n/timeline['fps']:.12f}"))
+        listing=root/"clips.txt";listing.write_text("\n".join(lines)+"\n",encoding="ascii")
+        staged=root/"joined.mp4"
+        subprocess.run(["ffmpeg","-nostdin","-v","error","-f","concat","-safe","1","-i",str(listing),"-map","0:v:0","-c","copy","-movflags","+faststart",str(staged)],timeout=remaining(),check=True,capture_output=True)
+        _check_output_budget(staged,max_output_bytes)
+        fmt,count=probe(staged)
+        if fmt!=signature or count!=timeline["frames"]:raise ValueError("Assembly output format or frame count mismatch")
+        # FFprobe stream metadata is insufficient to certify per-frame cadence.
+        stamps=subprocess.check_output(["ffprobe","-v","error","-select_streams","v:0","-show_frames","-show_entries","frame=best_effort_timestamp_time","-of","csv=p=0",str(staged)],timeout=remaining(),text=True)
+        timing=timing_report((float(line.split(",",1)[0]) for line in stamps.splitlines() if line.strip()),expected_fps=timeline["fps"],expected_frames=count,max_frames=max_total_frames)
+        if not timing["passed"]:raise ValueError("Assembly output cadence mismatch")
+        publication=_publish_verified_mp4(staged,output)
+        return {"status":"pass","path":str(output),"frames":count,"fps":timeline["fps"],"resolution":list(fmt[:2]),"input_bytes":total,"output_bytes":output.stat().st_size,"mode":"stream_copy","publication":publication,"timeline":timeline,"timing":timing}
+
+
 def inspect_scene_cache(cache_root,version,job,motion,*,max_output_bytes=None,**settings):
     """Read-only verified hit/miss check using the same render identity; invalid data raises."""
     _validate_output_budget(max_output_bytes)
