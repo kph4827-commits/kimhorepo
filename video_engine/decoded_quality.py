@@ -544,7 +544,7 @@ class HoldDifferenceAccumulator:
         return {"passed":not self.bad,"expected_pairs":expected,"bad_pairs":self.bad,"peak_change":self.peak}
 
 
-def inspect_audio_cue_energy(path,cue_windows,*,sample_rate,total_samples,min_cue_rms=50.,max_outside_rms=None,max_samples=1536000,timeout=30):
+def inspect_audio_cue_energy(path,cue_windows,*,sample_rate,total_samples,min_cue_rms=50.,max_outside_rms=None,max_samples=1536000,timeout=30,cue_rms_limits=None,max_peak_abs=None):
     """Decode one bounded mono PCM prefix and measure cue-window RMS energy.
 
     Values are PCM16 sample units, not a perceptual or lip-sync score.
@@ -558,24 +558,37 @@ def inspect_audio_cue_energy(path,cue_windows,*,sample_rate,total_samples,min_cu
         if value is not None and (type(value) not in (int,float) or not isfinite(value) or not 0<=value<=32768):raise ValueError("Invalid RMS threshold")
     windows=list(islice(cue_windows,1025))
     if len(windows)>1024 or any(not isinstance(w,(tuple,list)) or len(w)!=2 or any(type(x) is not int for x in w) or not 0<=w[0]<w[1]<=total_samples for w in windows):raise ValueError("Invalid audio cue windows")
+    if max_peak_abs is not None and (type(max_peak_abs) is not int or not 0<=max_peak_abs<=32768):raise ValueError("Invalid peak limit")
+    limits=None
+    if cue_rms_limits is not None:
+        limits=list(islice(cue_rms_limits,len(windows)+1))
+        if len(limits)!=len(windows):raise ValueError("Cue RMS limit count mismatch")
+        for pair in limits:
+            if not isinstance(pair,(tuple,list)) or len(pair)!=2 or any(v is not None and (type(v) not in (int,float) or not isfinite(v) or not 0<=v<=32768) for v in pair) or (pair[0] is not None and pair[1] is not None and pair[0]>pair[1]):raise ValueError("Invalid cue RMS limits")
     path=Path(path).resolve(strict=True)
     raw=subprocess.check_output(["ffmpeg","-nostdin","-v","error","-i",str(path),"-map","0:a:0","-af",f"aresample={sample_rate},atrim=end_sample={total_samples}","-ac","1","-ar",str(sample_rate),"-f","s16le","-"],timeout=timeout)
     if len(raw)!=total_samples*2:raise ValueError("Decoded audio sample count mismatch")
     pcm=np.frombuffer(raw,dtype="<i2");edges={0:0,total_samples:0}
     for a,b in windows:edges[a]=edges.get(a,0)+1;edges[b]=edges.get(b,0)-1
-    prefix={0:0.};active=0;previous=0;energy=outside=0.;outside_samples=0
+    prefix={0:0.};active=0;previous=0;energy=outside=0.;outside_samples=0;peak=0
     for position,delta in sorted(edges.items()):
         segment=0.
         for start in range(previous,position,4096):
             values=pcm[start:min(position,start+4096)].astype(np.float64)
             segment+=float(np.dot(values,values))
+            if max_peak_abs is not None:peak=max(peak,int(np.max(np.abs(values))))
         energy+=segment;prefix[position]=energy
         if not active:outside+=segment;outside_samples+=position-previous
         active+=delta;previous=position
     reports=[]
-    for a,b in windows:
+    for i,(a,b) in enumerate(windows):
         rms=sqrt(max(0.,prefix[b]-prefix[a])/(b-a))
-        reports.append({"start_sample":a,"end_sample_exclusive":b,"rms":rms,"passed":min_cue_rms is None or rms>=min_cue_rms})
+        lo,hi=(min_cue_rms,None) if limits is None else limits[i]
+        reports.append({"start_sample":a,"end_sample_exclusive":b,"rms":rms,"passed":(lo is None or rms>=lo) and (hi is None or rms<=hi)})
     outside_rms=sqrt(outside/outside_samples) if outside_samples else None
     outside_ok=max_outside_rms is None or outside_rms is None or outside_rms<=max_outside_rms
-    return {"passed":all(r["passed"] for r in reports) and outside_ok,"cues":reports,"outside_rms":outside_rms,"outside_samples":outside_samples,"decoded_samples":total_samples,"energy_scan_samples":total_samples,"outside_passed":outside_ok}
+    result={"passed":all(r["passed"] for r in reports) and outside_ok,"cues":reports,"outside_rms":outside_rms,"outside_samples":outside_samples,"decoded_samples":total_samples,"energy_scan_samples":total_samples,"outside_passed":outside_ok}
+    if max_peak_abs is not None:
+        result.update(peak_abs=peak,peak_passed=peak<=max_peak_abs)
+        result["passed"]&=result["peak_passed"]
+    return result
