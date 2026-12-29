@@ -29,3 +29,16 @@ class SceneSampleBudget(unittest.TestCase):
         self.assertFalse(summarize_scene_render_budget(c,**settings,max_job_raw_rgb_bytes=49151)["passed"])
         for invalid in (True,0,1.5):
             with self.assertRaisesRegex(ValueError,"per-job"):summarize_scene_render_budget(c,**settings,max_job_pixel_samples=invalid)
+
+    def test_recommend_frame_limit_then_split(self):
+        from video_engine.story_scene_contract import recommend_scene_job_frame_limit,scene_render_jobs
+        c=build_frame_scene_contract(["A"],[Scene(Shot("orbit",9/24,"orbit"),("A",))])
+        opts=dict(resolution=(64,64),samples=2,max_job_raw_rgb_bytes=49152,max_job_pixel_samples=32768)
+        cap=recommend_scene_job_frame_limit(**opts)
+        self.assertEqual(cap,4)
+        jobs=scene_render_jobs(c,max_frames_per_job=cap,min_frames_per_job=2,continuous_orbit=True)
+        self.assertEqual([j["frames"] for j in jobs],[4,3,2])
+        self.assertEqual([j["orbit_frame_offset"] for j in jobs],[0,4,7])
+        self.assertTrue(summarize_scene_render_budget(c,max_frames_per_job=cap,min_frames_per_job=2,**opts)["passed"])
+        with self.assertRaisesRegex(ValueError,"minimum frames"):
+            recommend_scene_job_frame_limit(resolution=(64,64),max_job_pixel_samples=16383)

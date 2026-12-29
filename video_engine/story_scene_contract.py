@@ -84,6 +84,20 @@ def summarize_orbit_requirements(contract,orbit_degrees,max_step_degrees,*,easin
     return {"passed":deficit==0,"orbit_scenes":rows,"additional_frames":deficit,"additional_seconds":deficit/contract["fps"]}
 
 
+def recommend_scene_job_frame_limit(*,resolution=(96,96),samples=2,max_frames_per_job=24,min_frames_per_job=2,max_job_raw_rgb_bytes=None,max_job_pixel_samples=None):
+    """Find a per-job frame cap from workload bounds; never changes story timing."""
+    if type(max_frames_per_job) is not int or type(min_frames_per_job) is not int or not 1<=min_frames_per_job<=max_frames_per_job<=240:raise ValueError("Invalid job frame limit")
+    if not isinstance(resolution,(list,tuple)) or len(resolution)!=2 or any(type(x) is not int or not 1<=x<=4096 for x in resolution):raise ValueError("Invalid preview resolution")
+    if type(samples) is not int or not 1<=samples<=32:raise ValueError("Invalid render sample count")
+    cap=max_frames_per_job;pixels=resolution[0]*resolution[1]
+    for limit,cost in ((max_job_raw_rgb_bytes,pixels*3),(max_job_pixel_samples,pixels*samples)):
+        if limit is not None:
+            if type(limit) is not int or limit<1:raise ValueError("Invalid per-job workload budget")
+            cap=min(cap,limit//cost)
+    if cap<min_frames_per_job:raise ValueError("Per-job workload cannot satisfy minimum frames")
+    return cap
+
+
 def summarize_scene_render_budget(contract,*,max_frames_per_job=24,min_frames_per_job=1,resolution=(96,96),max_jobs=100000,max_raw_rgb_bytes=None,samples=2,max_pixel_samples=None,max_job_raw_rgb_bytes=None,max_job_pixel_samples=None):
     """Read-only total and per-job workload estimates without job allocation."""
     if type(max_frames_per_job) is not int or type(min_frames_per_job) is not int or not 1<=min_frames_per_job<=max_frames_per_job<=240:raise ValueError("Invalid job frame limit")
