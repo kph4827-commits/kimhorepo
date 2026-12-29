@@ -317,9 +317,15 @@ def pack_motion_contract(contract,*,max_frames=100000):
 
 def _decode_packed_pose(row,*,materialize=True):
     if not isinstance(row,list) or len(row)!=10 or type(row[9]) is not bool:raise ValueError("Invalid pose row")
+    if not materialize:
+        # Validate numeric fields directly, without allocating three temporary vectors.
+        for i in range(9):
+            x=row[i]
+            if type(x) not in (int,float) or not isfinite(x) or abs(x)>1e6:raise ValueError("Invalid 3D vector")
+        return None
     shoulder,elbow,hand=row[:3],row[3:6],row[6:9]
     for joint in (shoulder,elbow,hand):_validate_xyz(joint)
-    if materialize:return {"shoulder":shoulder,"elbow":elbow,"hand":hand,"clamped":row[9]}
+    return {"shoulder":shoulder,"elbow":elbow,"hand":hand,"clamped":row[9]}
 
 
 def unpack_render_motion_windows(contract,windows,*,max_frames=100000):
