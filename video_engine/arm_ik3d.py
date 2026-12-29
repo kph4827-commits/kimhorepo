@@ -435,15 +435,18 @@ def motion_speed_report(contract,*,max_speed=None,max_idle_pairs=None,max_accele
         joint_stats={j:[None,0.,0,None] for j in joint_limits}
         peak_frame=peak_acceleration_frame=None
         prior_geometry=None;minimum=[float("inf")]*2;maximum=[0.]*2
+        need_shoulder=max_bone_variation is not None or "shoulder" in joint_limits
+        need_elbow=max_bone_variation is not None or "elbow" in joint_limits
         for index,pose in enumerate(poses):
             if packed:
-                if not isinstance(pose,list) or len(pose)!=10 or type(pose[9]) is not bool:raise ValueError("Invalid pose row")
-                shoulder,elbow,hand=tuple(pose[:3]),tuple(pose[3:6]),tuple(pose[6:9])
-                _validate_xyz(shoulder);_validate_xyz(elbow)
+                _decode_packed_pose(pose,materialize=False)
+                hand=tuple(pose[6:9])
+                if need_shoulder:shoulder=tuple(pose[:3])
+                if need_elbow:elbow=tuple(pose[3:6])
             else:
                 if not isinstance(pose,dict) or not isinstance(pose.get("hand"),(list,tuple)):raise ValueError("Invalid hand pose")
                 hand=tuple(pose["hand"])
-            _validate_xyz(hand)
+                _validate_xyz(hand)
             for joint,limit in joint_limits.items():
                 if packed:point=elbow if joint=="elbow" else shoulder
                 else:
