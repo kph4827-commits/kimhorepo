@@ -151,7 +151,7 @@ def plan_render_geometry(*,frames=4,fps=24,motion=None,reuse_static_frames=False
     if type(reuse_static_frames) is not bool or (reuse_static_frames and motion is None):raise ValueError("Static reuse requires explicit motion")
     if type(reuse_repeated_frames) is not bool or (reuse_repeated_frames and not reuse_static_frames):raise ValueError("Repeated reuse requires static reuse")
     if max_unique_geometries is not None and (type(max_unique_geometries) is not int or max_unique_geometries<1):raise ValueError("Invalid unique geometry budget")
-    validated=set()
+    validated=set();sources=[None]*frames
     if motion is not None:
         if not isinstance(motion,dict) or motion.get("schema_version")!=1 or motion.get("fps")!=fps or not isinstance(motion.get("poses"),list) or len(motion["poses"])!=frames:
             raise ValueError("Incompatible motion contract")
@@ -170,17 +170,15 @@ def plan_render_geometry(*,frames=4,fps=24,motion=None,reuse_static_frames=False
                 if max_unique_geometries is not None and len(validated)>=max_unique_geometries:raise ValueError("Unique geometry budget exceeded")
                 validated.add(key)
             return key
-        primary_keys=[geometry(p) for p in motion["poses"]]
-        secondary_keys=[geometry(p) for p in secondary] if secondary is not None else [None]*frames
-    sources=[None]*frames
-    if reuse_static_frames:
         first={};previous=None
-        for index,key in enumerate(zip(primary_keys,secondary_keys)):
-            if reuse_repeated_frames:
-                source=first.setdefault(key,index)
-                if source!=index:sources[index]=source
-            elif key==previous:sources[index]=index-1
-            previous=key
+        for index,pose in enumerate(motion["poses"]):
+            key=(geometry(pose),geometry(secondary[index]) if secondary is not None else None)
+            if reuse_static_frames:
+                if reuse_repeated_frames:
+                    source=first.setdefault(key,index)
+                    if source!=index:sources[index]=source
+                elif key==previous:sources[index]=index-1
+                previous=key
     return {"frames":frames,"planned_rendered_frames":sources.count(None),"validated_motion_geometries":len(validated),"reuse_sources":sources}
 
 
@@ -206,7 +204,7 @@ def _publish_verified_mp4(output,output_path):
     return "staged_copy"
 
 
-def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion=None,output_path=None,resolution=(96,96),samples=2,camera="wide",lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False,denoise_edge_threshold=None,crf=None,encode_preset=None,noise_threshold=None,max_bounces=None,max_output_bytes=None,max_motion_input_bytes=None,max_unique_geometries=None,max_unique_png_bytes=None):
+def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion=None,output_path=None,resolution=(96,96),samples=2,camera="wide",lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False,denoise_edge_threshold=None,crf=None,encode_preset=None,noise_threshold=None,max_bounces=None,max_output_bytes=None,max_motion_input_bytes=None,max_unique_geometries=None,max_unique_png_bytes=None,render_threads=2,encode_threads=2):
     """Bounded CPU animation test of an original asset, not full-quality output."""
     if type(frames) is not int or not 2<=frames<=24 or type(fps) is not int or not 24<=fps<=60:
         raise ValueError("Invalid frame count or FPS")
@@ -214,6 +212,7 @@ def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion
     if not isinstance(resolution,(tuple,list)) or len(resolution)!=2 or any(type(v) is not int or not 64<=v<=512 or v%2 for v in resolution):
         raise ValueError("Resolution must be even dimensions in 64..512")
     if type(samples) is not int or not 1<=samples<=32:raise ValueError("Invalid render sample count")
+    if any(type(t) is not int or not 1<=t<=8 for t in (render_threads,encode_threads)):raise ValueError("Invalid thread count")
     if max_motion_input_bytes is not None and (type(max_motion_input_bytes) is not int or max_motion_input_bytes<1):raise ValueError("Invalid motion input byte budget")
     if max_unique_png_bytes is not None and (type(max_unique_png_bytes) is not int or max_unique_png_bytes<1):raise ValueError("Invalid PNG byte budget")
     if max_output_bytes is not None and (not encode or type(max_output_bytes) is not int or max_output_bytes<1):raise ValueError("Invalid output byte budget")
@@ -348,7 +347,7 @@ if lighting=="dramatic":
         root=Path(d);script=root/"motion.py";script.write_text(script_text,encoding="utf-8")
         input_bytes=_write_motion_input(root/"poses.json",motion,reuse_sources=plan["reuse_sources"] if reuse_static_frames else None,geometry_only=True) if motion is not None else 0
         if max_motion_input_bytes is not None and input_bytes>max_motion_input_bytes:raise ValueError("Motion input byte budget exceeded")
-        subprocess.run([exe,"-b","-t","2","--factory-startup","--python-exit-code","1","--python",str(script),"--",str(root)],
+        subprocess.run([exe,"-b","-t",str(render_threads),"--factory-startup","--python-exit-code","1","--python",str(script),"--",str(root)],
                        capture_output=True,timeout=timeout,check=True)
         renders=json.loads((root/"render_stats.json").read_text())["renders"] if motion is not None else frames
         if type(renders) is not int or not 1<=renders<=frames:raise ValueError("Invalid render count")
@@ -360,6 +359,7 @@ if lighting=="dramatic":
                 "minimum_frame_change":min(changes),"mean_frame_change":sum(changes)/len(changes),"total_bytes":sum(sizes),"unique_png_bytes":sum(unique.values()),"unique_png_files":len(unique),"validated_png_decodes":decoded,"motion_input_bytes":input_bytes,**stats}
         if motion is not None:report["validated_motion_geometries"]=plan["validated_motion_geometries"]
         report["planned_rendered_frames"]=plan["planned_rendered_frames"]
+        report["render_threads"]=render_threads
         if renders!=plan["planned_rendered_frames"]:raise ValueError("Render count differs from plan")
         if noise_threshold is not None:report["noise_threshold"]=noise_threshold
         if max_bounces is not None:report["max_bounces"]=max_bounces
@@ -367,8 +367,8 @@ if lighting=="dramatic":
         if denoise_edge_threshold is not None:report["denoise_edge_threshold"]=denoise_edge_threshold
         if encode:
             output=root/"motion.mp4"
-            subprocess.run(["ffmpeg","-nostdin","-v","error","-threads","2","-framerate",str(fps),
-                "-i",str(root/"frame_%03d.png"),"-c:v","libx264","-threads","2","-pix_fmt","yuv420p",
+            subprocess.run(["ffmpeg","-nostdin","-v","error","-threads",str(encode_threads),"-framerate",str(fps),
+                "-i",str(root/"frame_%03d.png"),"-c:v","libx264","-threads",str(encode_threads),"-pix_fmt","yuv420p",
                 *(["-crf",str(crf)] if crf is not None else []),*(["-preset",encode_preset] if encode_preset is not None else []),"-movflags","+faststart",str(output)],check=True,capture_output=True,timeout=timeout)
             if max_output_bytes is not None and output.stat().st_size>max_output_bytes:raise ValueError("Output byte budget exceeded")
             probe=json.loads(subprocess.check_output(["ffprobe","-v","error","-count_frames","-select_streams","v:0",
@@ -376,7 +376,7 @@ if lighting=="dramatic":
             stream=probe["streams"][0]
             if (stream["codec_name"],stream["width"],stream["height"],int(stream["nb_read_frames"]),Fraction(stream["avg_frame_rate"]),stream["pix_fmt"])!=("h264",width,height,frames,Fraction(fps),"yuv420p"):
                 raise ValueError("Unexpected encoded motion stream")
-            report["encoded"]={"codec":"h264","frames":frames,"fps":fps,"bytes":output.stat().st_size,"duration_seconds":frames/fps}
+            report["encoded"]={"codec":"h264","frames":frames,"fps":fps,"bytes":output.stat().st_size,"duration_seconds":frames/fps,"threads":encode_threads}
             if crf is not None:report["encoded"]["crf"]=crf
             if encode_preset is not None:report["encoded"]["preset"]=encode_preset
             if output_path is not None:
