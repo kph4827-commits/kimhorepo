@@ -486,7 +486,7 @@ def validate_render_delivery(path,*,width,height,frames,fps,max_dark_fraction=0.
     if seam_boundary_limits is not None:options["seam_boundary_limits"]=seam_boundary_limits
     options.update(seam_context_pairs=seam_context_pairs,max_seam_context_ratio=max_seam_context_ratio,seam_boundary_context_limits=seam_boundary_context_limits)
     r=inspect_mp4(path,expected_fps=fps,luminance=True,regions=regions,region_active_thresholds=region_active_thresholds,region_motion_windows=region_motion_windows,hold_ranges=hold_ranges,max_hold_change=max_hold_change,**options)
-    reasons=[]
+    reasons=[];action_repairs=[]
     if (r["width"],r["height"])!=(width,height):reasons.append("resolution")
     if r["codec"]!="h264":reasons.append("codec")
     if r["quality"]["frames"]!=frames:reasons.append("frame_count")
@@ -502,7 +502,16 @@ def validate_render_delivery(path,*,width,height,frames,fps,max_dark_fraction=0.
             if scene_motion_limits is not None and sid in scene_motion_limits:
                 limit=scene_motion_limits[sid];value=measured["mean_change"]
                 for window in measured.get("action_windows",[]):
-                    if not window["passed"]:reasons.append("scene_action_window:"+sid+":"+str(window["start_frame"]))
+                    if not window["passed"]:
+                        reasons.append("scene_action_window:"+sid+":"+str(window["start_frame"]))
+                        causes=[]
+                        if window["pairs"]!=window["end_frame_exclusive"]-window["start_frame"]-1:causes.append("incomplete_pairs")
+                        if window["active_pairs"]<window["min_active_pairs"]:causes.append("insufficient_motion")
+                        if window["active_pairs"]>window["max_active_pairs"]:causes.append("excess_motion")
+                        if "max_static_run_limit" in window and window["max_static_run"]>window["max_static_run_limit"]:causes.append("static_run")
+                        # Retain the entire failed window for repair, since a
+                        # longest-run locator alone may miss additional freezes.
+                        action_repairs.append({"scene_id":sid,"start_frame":window["start_frame"],"end_frame_exclusive":window["end_frame_exclusive"],"causes":causes})
                 if set(limit)<={"static_threshold","action_windows"}:continue
                 if value is None or measured["pairs"]!=measured["end_frame_exclusive"]-measured["start_frame"]-1 or not limit.get("min_mean_change",0)<=value<=limit.get("max_mean_change",1) or not limit.get("min_peak_change",0)<=measured["peak_change"]<=limit.get("max_peak_change",1) or measured["static_fraction"]>limit.get("max_static_fraction",1) or measured["max_static_run"]>limit.get("max_static_run",frames) or not limit.get("min_active_run",0)<=measured["max_active_run"]<=limit.get("max_active_run",frames):
                     reasons.append("scene_motion:"+sid)
@@ -518,7 +527,10 @@ def validate_render_delivery(path,*,width,height,frames,fps,max_dark_fraction=0.
     if region_motion_windows is not None:
         for window in r["region_motion_windows"]:
             reasons.extend(f"region_window_motion:{window['start_frame']}:{name}" for name in window["failed_regions"])
-    return {"passed":not reasons,"reasons":reasons,"inspection":r}
+    result={"passed":not reasons,"reasons":reasons,"inspection":r}
+    if scene_motion_limits is not None and any("action_windows" in limit for limit in scene_motion_limits.values()):
+        result["action_repair_windows"]=action_repairs
+    return result
 
 def _seam_boundary_limits(wanted,limits):
     from math import isfinite

@@ -221,3 +221,15 @@ class ContextGate(unittest.TestCase):
             for bad in (True,-1,6):
                 with self.assertRaisesRegex(ValueError,"static run limit"):
                     q.validate_render_delivery("x",scene_motion_limits={"a":{"action_windows":[{**policy,"max_static_run":bad}]}},**opts)
+
+    def test_action_repair_windows_are_structured_and_include_all_failure_causes(self):
+        imgs=[Image.new("RGB",(4,4),(i,i,i)) for i in (80,90,90,90,100,100,180,190,200,200,210,220)]
+        review={"fps":24,"frames":12,"sample_rate":48000,"total_samples":24000,"windows":[{"scene_id":"a","start_frame":0,"end_frame_exclusive":6,"start_sample":0,"end_sample_exclusive":12000},{"scene_id":"b","start_frame":6,"end_frame_exclusive":12,"start_sample":12000,"end_sample_exclusive":24000}]}
+        opts=dict(width=4,height=4,frames=12,fps=24,scene_review=review,max_flicker_candidates=12,max_seam_change=.5)
+        policy={"a":{"action_windows":[{"start_frame":0,"end_frame_exclusive":6,"min_active_pairs":3,"max_static_run":1}]},"b":{"action_windows":[{"start_frame":0,"end_frame_exclusive":6,"max_active_pairs":5}]}}
+        with patch.object(q,"_metadata",return_value=(Path("x"),4,4,"h264")),patch.object(q,"_decode_rgb",side_effect=lambda *a:(f for f in imgs)) as decode,patch.object(q,"inspect_frame_timing",return_value={"passed":True}):
+            out=q.validate_render_delivery("x",scene_motion_limits=policy,**opts)
+            self.assertEqual(out["action_repair_windows"],[{"scene_id":"a","start_frame":0,"end_frame_exclusive":6,"causes":["insufficient_motion","static_run"]}])
+            self.assertEqual(decode.call_count,1)
+            ok=q.validate_render_delivery("x",scene_motion_limits={"b":policy["b"]},**opts)
+            self.assertEqual(ok["action_repair_windows"],[])
