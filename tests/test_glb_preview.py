@@ -525,3 +525,16 @@ class GLBPreviewTests(unittest.TestCase):
         self.assertGreater(plan_fixed_shot_camera_scale(bounds,[job])["camera_ortho_scale"],0)
         with self.assertRaisesRegex(ValueError,"step limit exceeded"):
             render_glb_character_preview("missing.glb",frames=2,orbit_degrees=angle,orbit_total_frames=n,orbit_easing="smooth",max_orbit_step_degrees=peak-.01)
+
+class SignatureMemoryTests(unittest.TestCase):
+    def test_bounded_signature_matches_rounded_tuple_distinct_counts(self):
+        import ast
+        from video_engine.glb_preview import _SCRIPT
+        ns={"hashlib":hashlib,"struct":struct}
+        function=next(n for n in ast.parse(_SCRIPT).body if isinstance(n,ast.FunctionDef) and n.name=="signature")
+        exec(compile(ast.Module(body=[function],type_ignores=[]),"<signature>","exec"),ns)
+        rows=[[0.,-0.,.12345621],[0.,0.,.12345629],[0.,0.,.123457]]
+        sig=ns["signature"]
+        self.assertEqual(len({sig(iter(row)) for row in rows}),len({tuple(round(v,6) for v in row) for row in rows}))
+        self.assertEqual(len(sig(i/10000 for i in range(16000))),32)
+        self.assertNotEqual(sig([1,2]),sig([2,1]))

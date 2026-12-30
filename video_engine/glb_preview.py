@@ -17,7 +17,7 @@ _SPARK_RADIUS_FRACTION=.04
 
 
 _SCRIPT = """
-import bpy, json, math, sys
+import bpy, json, math, sys, hashlib, struct
 from mathutils import Vector
 from pathlib import Path
 root=Path(sys.argv[sys.argv.index("--")+1])
@@ -225,18 +225,28 @@ if pool_size:
     mesh.materials.append(material)
     for i in range(pool_size):
         obj=bpy.data.objects.new("Contact spark "+str(i),mesh);scene.collection.objects.link(obj);particles.append(obj)
+def signature(values):
+    # Canonicalize signed zero to match rounded-float tuple equality.
+    # Retain 32 bytes per distinct pose instead of a tuple per rig/frame.
+    digest=hashlib.sha256()
+    pack=struct.Struct("<d").pack
+    for value in values:
+        rounded=round(value,6)
+        digest.update(pack(rounded if rounded else 0.0))
+    return digest.digest()
+
 pose_signatures=set();shape_signatures=set();target_signatures={name:set() for name in shape_names}
 rigs=[o for o in scene.objects if o.type=="ARMATURE"]
 for i in range(frames):
     set_pose(i)
     if animated:
         # Track actual imported pose matrices independently of rendered pixel noise.
-        pose_signatures.add(tuple(round(v,6) for o in rigs for bone in o.pose.bones for row in bone.matrix for v in row))
+        pose_signatures.add(signature(v for o in rigs for bone in o.pose.bones for row in bone.matrix for v in row))
     if animated or bindings:
-        shape_signatures.add(tuple(round(k.value,6) for k in shape_keys))
+        shape_signatures.add(signature(k.value for k in shape_keys))
         per_name={name:[] for name in shape_names}
         for key in shape_keys:per_name[key.name].append(round(key.value,6))
-        for name,values in per_name.items():target_signatures[name].add(tuple(values))
+        for name,values in per_name.items():target_signatures[name].add(signature(values))
     for j,obj in enumerate(particles):
         if j>=len(particle_frames[i]):
             obj.hide_render=True
