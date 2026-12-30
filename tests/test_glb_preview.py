@@ -279,3 +279,23 @@ class GLBPreviewTests(unittest.TestCase):
                 render_glb_character_preview(asset,output_path=p/"bad.png",camera_min_margin=.25,**opts)
             self.assertIn(b"Camera bounds outside requested margin",err.exception.stderr+err.exception.stdout)
             self.assertFalse((p/"bad.png").exists())
+
+    def test_fixed_geometry_verification_preflight(self):
+        for flag,bounds in [(True,None),(1,[[-1,-1,-1],[1,1,1]])]:
+            with self.assertRaisesRegex(ValueError,"verification requires camera bounds"):
+                render_glb_character_preview("missing.glb",verify_fixed_camera_bounds=flag,camera_bounds=bounds)
+
+    @unittest.skipUnless(shutil.which("blender"),"Blender required")
+    def test_actual_fixed_geometry_verification(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d);asset=p/"asset.glb";sample(asset)
+            opts=dict(resolution=(64,64),samples=1,verify_fixed_camera_bounds=True)
+            safe=render_glb_character_preview(asset,camera_bounds=[[-2,-2,-2],[2,2,2]],**opts)
+            self.assertTrue(safe["bounds_fit_verified"])
+            self.assertEqual(safe["bounds_scan_frames"],1)
+            with self.assertRaises(subprocess.CalledProcessError) as err:
+                render_glb_character_preview(asset,camera_bounds=[[0,0,0],[.01,.01,.01]],output_path=p/"bad.png",**opts)
+            self.assertIn(b"Fixed camera bounds do not contain evaluated geometry",err.exception.stdout+err.exception.stderr)
+            self.assertFalse((p/"bad.png").exists())
+

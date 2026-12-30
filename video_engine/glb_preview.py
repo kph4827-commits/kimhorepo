@@ -94,9 +94,11 @@ def set_pose(i):
 # Keep only running extrema, not all vertices or all frame bounds.
 lo=Vector((math.inf,)*3);hi=Vector((-math.inf,)*3)
 fixed_bounds=settings.get("camera_bounds")
-bound_frames=0 if fixed_bounds is not None else (settings["frames"] if animated or bindings else 1)
+verify_fixed=settings["verify_fixed_camera_bounds"]
+bound_frames=0 if fixed_bounds is not None and not verify_fixed else (settings["frames"] if animated or bindings else 1)
 if fixed_bounds is not None:
     lo,hi=map(Vector,fixed_bounds)
+    bounds_tolerance=max(1e-7,max(hi-lo)*1e-6)
 if len(meshes)*bound_frames>24000:raise ValueError("Animated bounds budget exceeded")
 for i in range(bound_frames):
     set_pose(i)
@@ -107,7 +109,9 @@ for i in range(bound_frames):
             p=obj.matrix_world @ Vector(corner)
             if not all(math.isfinite(v) for v in p):raise ValueError("Invalid imported bounds")
             for axis in range(3):
-                lo[axis]=min(lo[axis],p[axis]);hi[axis]=max(hi[axis],p[axis])
+                if fixed_bounds is not None:
+                    if p[axis]<lo[axis]-bounds_tolerance or p[axis]>hi[axis]+bounds_tolerance:raise ValueError("Fixed camera bounds do not contain evaluated geometry")
+                else:lo[axis]=min(lo[axis],p[axis]);hi[axis]=max(hi[axis],p[axis])
 center=(lo+hi)/2
 span=max(hi-lo)
 if not math.isfinite(span) or not 0<span<=1e5:raise ValueError("Invalid imported bounds")
@@ -218,13 +222,13 @@ for i in range(frames):
     if target_track:tracked_targets.append(list(camera_target))
     scene.render.filepath=str(root/("preview.png" if frames==1 else f"frame_{i:03d}.png"))
     bpy.ops.render.render(write_still=True)
-(root/"report.json").write_text(json.dumps({"mesh_objects":len(meshes),"vertices":sum(len(o.data.vertices) for o in meshes),"armature_objects":len(rigs),"animated_pose_frames":len(pose_signatures) if rigs else 0,"morph_mesh_objects":len(shape_meshes),"morph_target_names":shape_names,"animated_morph_frames":len(shape_signatures) if shape_keys else 0,"morph_target_unique_values":{name:len(values) for name,values in target_signatures.items()},"bounds_scan_frames":bound_frames,"bounds_span":span,"camera_target":first_target,"camera_targets":tracked_targets,"camera_coverage":coverage,"bounds_min":list(lo),"bounds_max":list(hi),"animation_start_frame":start if animated else None,"particle_pool_objects":pool_size,"particle_frame_counts":[len(row) for row in particle_frames]}))
+(root/"report.json").write_text(json.dumps({"mesh_objects":len(meshes),"vertices":sum(len(o.data.vertices) for o in meshes),"armature_objects":len(rigs),"animated_pose_frames":len(pose_signatures) if rigs else 0,"morph_mesh_objects":len(shape_meshes),"morph_target_names":shape_names,"animated_morph_frames":len(shape_signatures) if shape_keys else 0,"morph_target_unique_values":{name:len(values) for name,values in target_signatures.items()},"bounds_scan_frames":bound_frames,"bounds_fit_verified":verify_fixed,"bounds_span":span,"camera_target":first_target,"camera_targets":tracked_targets,"camera_coverage":coverage,"bounds_min":list(lo),"bounds_max":list(hi),"animation_start_frame":start if animated else None,"particle_pool_objects":pool_size,"particle_frame_counts":[len(row) for row in particle_frames]}))
 """
 
 
 def render_glb_character_preview(asset_path, *, expected_sha256=None, output_path=None,
                                  resolution=(96,96), samples=2, timeout=60,
-                                 max_asset_bytes=64*1024*1024,frames=1,fps=24,orbit_degrees=45,animate=False,animation_offset_frames=0,expression_plan=None,particle_window=None,max_job_raw_rgb_bytes=None,max_job_pixel_samples=None,camera_bounds=None,lighting_preset="studio",material_mode="original",camera_view="three_quarter",camera_target_offset=(0.,0.,0.),camera_target_track=None,camera_min_margin=None):
+                                 max_asset_bytes=64*1024*1024,frames=1,fps=24,orbit_degrees=45,animate=False,animation_offset_frames=0,expression_plan=None,particle_window=None,max_job_raw_rgb_bytes=None,max_job_pixel_samples=None,camera_bounds=None,lighting_preset="studio",material_mode="original",camera_view="three_quarter",camera_target_offset=(0.,0.,0.),camera_target_track=None,camera_min_margin=None,verify_fixed_camera_bounds=False):
     """Import and render one trusted local GLB, without overwriting outputs.
 
     A private snapshot is checked before Blender; external buffers and images
@@ -232,10 +236,12 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
     partial overrides preserve unplanned targets on supported legacy actions.
     An optional trusted pair of world-space min/max bounds locks framing
     across chunks and skips the evaluated-pose bounds scan; caller must
-    cover all poses to avoid cropping.
+    cover all poses to avoid cropping. Opt-in verification scans evaluated
+    pose bounds before rendering without changing the supplied framing.
     Particle windows use Blender world coordinates and 128 visible sparks
     per frame at most. This is a bounded preview, not a full untrusted-file sandbox.
     """
+    if type(verify_fixed_camera_bounds) is not bool or (verify_fixed_camera_bounds and camera_bounds is None):raise ValueError("Fixed bounds verification requires camera bounds")
     if camera_min_margin is not None and (type(camera_min_margin) not in (int,float) or not math.isfinite(camera_min_margin) or not 0<=camera_min_margin<=.25):raise ValueError("Invalid camera coverage margin")
     def valid_offset(row):
         return isinstance(row,(tuple,list)) and len(row)==3 and all(type(v) in (int,float) and math.isfinite(v) and abs(v)<=.25 for v in row)
@@ -347,7 +353,7 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
         root=Path(d)
         (root/"character.glb").write_bytes(raw)
         del raw
-        (root/"settings.json").write_text(json.dumps({"resolution":list(resolution),"samples":samples,"frames":frames,"orbit_degrees":orbit_degrees,"fps":fps,"animate":animate,"animation_offset_frames":animation_offset_frames,"expression_tracks":expression_tracks,"particle_frames":particle_frames,"camera_bounds":camera_bounds,"lighting_preset":lighting_preset,"material_mode":material_mode,"camera_view":camera_view,"camera_target_offset":list(camera_target_offset),"camera_target_track":camera_target_track,"camera_min_margin":camera_min_margin}))
+        (root/"settings.json").write_text(json.dumps({"resolution":list(resolution),"samples":samples,"frames":frames,"orbit_degrees":orbit_degrees,"fps":fps,"animate":animate,"animation_offset_frames":animation_offset_frames,"expression_tracks":expression_tracks,"particle_frames":particle_frames,"camera_bounds":camera_bounds,"lighting_preset":lighting_preset,"material_mode":material_mode,"camera_view":camera_view,"camera_target_offset":list(camera_target_offset),"camera_target_track":camera_target_track,"camera_min_margin":camera_min_margin,"verify_fixed_camera_bounds":verify_fixed_camera_bounds}))
         script=root/"preview.py";script.write_text(_SCRIPT)
         subprocess.run([exe,"-b","-t","2","--factory-startup","--disable-autoexec","--python-exit-code","1",
                         "--python",str(script),"--",str(root)],capture_output=True,check=True,timeout=timeout)
