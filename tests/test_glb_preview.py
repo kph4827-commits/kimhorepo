@@ -538,3 +538,31 @@ class SignatureMemoryTests(unittest.TestCase):
         self.assertEqual(len({sig(iter(row)) for row in rows}),len({tuple(round(v,6) for v in row) for row in rows}))
         self.assertEqual(len(sig(i/10000 for i in range(16000))),32)
         self.assertNotEqual(sig([1,2]),sig([2,1]))
+
+class LongPreviewTests(unittest.TestCase):
+    def test_long_preview_preflight(self):
+        from video_engine.glb_preview import _glb_orbit_angles
+        self.assertEqual(len(_glb_orbit_angles(25,90,frame_limit=25)),25)
+        self.assertEqual(_glb_orbit_angles(25,90,frame_limit=25)[-1],90)
+        missing=Path("nonexistent-long-preview.glb")
+        with self.assertRaisesRegex(ValueError,"turntable budget"):
+            render_glb_character_preview(missing,frames=25)
+        with self.assertRaisesRegex(ValueError,"Long preview"):
+            render_glb_character_preview(missing,frames=25,max_preview_frames=25)
+        with self.assertRaisesRegex(ValueError,"workload budget"):
+            render_glb_character_preview(missing,frames=25,max_preview_frames=25,max_job_raw_rgb_bytes=1,max_job_pixel_samples=25*96*96*2)
+        with self.assertRaisesRegex(ValueError,"turntable budget"):
+            render_glb_character_preview(missing,frames=25,max_preview_frames=97)
+
+    @unittest.skipUnless(shutil.which("blender") and shutil.which("ffmpeg"),"Blender/FFmpeg required")
+    def test_actual_long_continuous_preview(self):
+        from unittest.mock import patch
+        import subprocess
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d);asset=p/"asset.glb";sample(asset)
+            with patch("video_engine.glb_preview.subprocess.run",wraps=subprocess.run) as runs:
+                r=render_glb_character_preview(asset,output_path=p/"long.mp4",resolution=(64,64),samples=1,frames=25,max_preview_frames=25,orbit_degrees=90,max_job_raw_rgb_bytes=25*64*64*3,max_job_pixel_samples=25*64*64,timeout=120)
+            self.assertEqual((r["frames"],r["fps"],r["codec"],r["bounds_scan_frames"]),(25,24,"h264",1))
+            self.assertEqual((r["orbit_angles_degrees"][0],r["orbit_angles_degrees"][-1]),(0,90))
+            self.assertEqual(sum("--python-exit-code" in c.args[0] for c in runs.call_args_list),1)
+            self.assertGreater(r["unique_rgb_frames"],1)

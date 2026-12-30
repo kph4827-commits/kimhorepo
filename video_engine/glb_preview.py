@@ -271,9 +271,9 @@ def _glb_orbit_peak_step(orbit_degrees,total,easing):
     return abs(orbit_degrees)*(b*b*(3-2*b)-a*a*(3-2*a))
 
 
-def _glb_orbit_angles(frames,orbit_degrees,offset=0,total_frames=None,easing="linear",max_step=None):
+def _glb_orbit_angles(frames,orbit_degrees,offset=0,total_frames=None,easing="linear",max_step=None,*,frame_limit=24):
     """One global eased orbit timeline shared by planning and rendering."""
-    if (type(frames) is not int or not 1<=frames<=24 or type(orbit_degrees) not in (int,float) or not math.isfinite(orbit_degrees) or abs(orbit_degrees)>360 or
+    if (type(frame_limit) is not int or not 1<=frame_limit<=96 or type(frames) is not int or not 1<=frames<=frame_limit or type(orbit_degrees) not in (int,float) or not math.isfinite(orbit_degrees) or abs(orbit_degrees)>360 or
         type(offset) is not int or offset<0 or (total_frames is not None and (type(total_frames) is not int or not 2<=total_frames<=100000))):
         raise ValueError("Invalid GLB orbit frame window")
     total=frames if total_frames is None else total_frames
@@ -318,7 +318,7 @@ def _snapshot_glb(path, snapshot, max_asset_bytes, expected_sha256):
 
 def render_glb_character_preview(asset_path, *, expected_sha256=None, output_path=None,
                                  resolution=(96,96), samples=2, timeout=60,
-                                 max_asset_bytes=64*1024*1024,frames=1,fps=24,orbit_degrees=45,animate=False,animation_offset_frames=0,expression_plan=None,particle_window=None,max_job_raw_rgb_bytes=None,max_job_pixel_samples=None,camera_bounds=None,lighting_preset="studio",material_mode="original",camera_view="three_quarter",camera_target_offset=(0.,0.,0.),camera_target_track=None,camera_min_margin=None,verify_fixed_camera_bounds=False,include_particle_camera_bounds=False,camera_fit_margin=None,camera_ortho_scale=None,orbit_frame_offset=0,orbit_total_frames=None,orbit_easing="linear",max_orbit_step_degrees=None):
+                                 max_asset_bytes=64*1024*1024,frames=1,fps=24,orbit_degrees=45,animate=False,animation_offset_frames=0,expression_plan=None,particle_window=None,max_job_raw_rgb_bytes=None,max_job_pixel_samples=None,camera_bounds=None,lighting_preset="studio",material_mode="original",camera_view="three_quarter",camera_target_offset=(0.,0.,0.),camera_target_track=None,camera_min_margin=None,verify_fixed_camera_bounds=False,include_particle_camera_bounds=False,camera_fit_margin=None,camera_ortho_scale=None,orbit_frame_offset=0,orbit_total_frames=None,orbit_easing="linear",max_orbit_step_degrees=None,max_preview_frames=24):
     """Import and render one trusted local GLB, without overwriting outputs.
 
     A private snapshot is checked before Blender; external buffers and images
@@ -335,6 +335,9 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
     Reuse a measured explicit scale across jobs to avoid shot zoom jumps.
     Optional orbit_frame_offset/orbit_total_frames preserve one scene orbit
     timeline across split render jobs rather than restarting its angle.
+    Explicit max_preview_frames (up to 96) permits longer low-resolution jobs
+    when both workload budgets are supplied; the absolute pixel-sample and
+    timeout caps remain in effect. Shared-scale job planning still caps at 24.
     Particle windows use Blender world coordinates and 128 visible sparks
     per frame at most. This is a bounded preview, not a full untrusted-file sandbox.
     """
@@ -355,13 +358,13 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
         type(samples) is not int or not 1<=samples<=16 or type(timeout) is not int or not 1<=timeout<=120 or
         type(max_asset_bytes) is not int or not 20<=max_asset_bytes<=64*1024*1024):
         raise ValueError("Invalid GLB preview budget")
-    if (type(frames) is not int or not 1<=frames<=24 or type(fps) is not int or not 24<=fps<=60 or
+    if (type(max_preview_frames) is not int or not 1<=max_preview_frames<=96 or type(frames) is not int or not 1<=frames<=max_preview_frames or type(fps) is not int or not 24<=fps<=60 or
         type(animate) is not bool or (animate and frames<2) or
         type(animation_offset_frames) is not int or not 0<=animation_offset_frames<=100000 or (not animate and animation_offset_frames!=0) or
         type(orbit_degrees) not in (int,float) or not (0 if animate or expression_plan is not None or particle_window is not None or camera_target_track is not None else 1)<=abs(orbit_degrees)<=360 or
         frames*resolution[0]*resolution[1]*samples>10000000):
         raise ValueError("Invalid GLB turntable budget")
-    orbit_angles=_glb_orbit_angles(frames,orbit_degrees,orbit_frame_offset,orbit_total_frames,orbit_easing,max_orbit_step_degrees)
+    orbit_angles=_glb_orbit_angles(frames,orbit_degrees,orbit_frame_offset,orbit_total_frames,orbit_easing,max_orbit_step_degrees,frame_limit=max_preview_frames)
     if camera_target_track is not None:
         if (not isinstance(camera_target_track,(list,tuple)) or len(camera_target_track)!=frames or
             any(not valid_offset(row) for row in camera_target_track) or any(camera_target_offset)):
@@ -369,6 +372,8 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
     # High-resolution previews require both explicit per-job workload caps.
     if max(resolution)>512 and (max_job_raw_rgb_bytes is None or max_job_pixel_samples is None):
         raise ValueError("HD preview requires explicit workload budgets")
+    if frames>24 and (max_job_raw_rgb_bytes is None or max_job_pixel_samples is None):
+        raise ValueError("Long preview requires explicit workload budgets")
     pixels=frames*resolution[0]*resolution[1]
     for limit,required in ((max_job_raw_rgb_bytes,pixels*3),(max_job_pixel_samples,pixels*samples)):
         if limit is not None and (type(limit) is not int or limit<required):raise ValueError("GLB preview workload budget exceeded")
