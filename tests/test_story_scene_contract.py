@@ -501,3 +501,17 @@ class SceneContractTests(unittest.TestCase):
             self.assertEqual(run_bounded_scene_action_repairs(jobs,fail,artifacts,**opts)["status"],"frame_budget")
             r=run_bounded_scene_action_repairs(jobs,fail,artifacts,use_localized_static_repairs=True,**opts)
             self.assertEqual((r["status"],r["rendered_frames"],calls),("passed",4,[jobs[1]["id"]]))
+
+    def test_localize_static_plus_motion_deficit_only_when_candidate_pairs_suffice(self):
+        from video_engine.story_scene_contract import select_localized_action_repair_windows
+        spans=[[4,8]]
+        source={"scene_id":"a","start_frame":0,"end_frame_exclusive":12,"causes":["insufficient_motion","static_run"]}
+        evidence={"start_frame":0,"end_frame_exclusive":12,"pairs":11,"active_pairs":7,"min_active_pairs":9,"max_active_pairs":11,
+                  "max_static_run_limit":1,"max_static_run":3,"static_repair_spans":spans,"static_repair_span_count":1,"static_repair_spans_truncated":False}
+        report={"action_repair_windows":[source],"localized_action_repair_windows":[{"scene_id":"a","source_start_frame":0,"source_end_frame_exclusive":12,"spans":spans}],
+                "inspection":{"scene_motion":[{"scene_id":"a","action_windows":[evidence]}]}}
+        self.assertEqual(select_localized_action_repair_windows(report),[{**source,"start_frame":4,"end_frame_exclusive":8}])
+        evidence["min_active_pairs"]=11
+        self.assertEqual(select_localized_action_repair_windows(report),[source])
+        evidence["min_active_pairs"]=9;source["causes"]=["static_run"]
+        self.assertEqual(select_localized_action_repair_windows(report),[source])

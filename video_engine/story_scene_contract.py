@@ -1030,7 +1030,7 @@ def execute_scene_action_repair_jobs(jobs,repair_windows,artifacts,*,render_job,
 
 
 def select_localized_action_repair_windows(delivery):
-    """Narrow static-only windows only when complete inspection evidence agrees.
+    """Narrow static or repairable static-plus-deficit windows with complete evidence.
 
     Missing, truncated, conflicting or malformed hints conservatively fall
     back to the original source windows. Original delivery reasons stay intact.
@@ -1066,19 +1066,22 @@ def select_localized_action_repair_windows(delivery):
             w.get("static_repair_spans_truncated") is not False or w.get("static_repair_spans")!=spans or
             type(limit) is not int or limit<0 or w.get("pairs")!=key[2]-key[1]-1 or
             type(w.get("active_pairs")) is not int or type(w.get("min_active_pairs")) is not int or type(w.get("max_active_pairs")) is not int or
-            not w["min_active_pairs"]<=w["active_pairs"]<=w["max_active_pairs"]):continue
+            not 0<=w["active_pairs"]<=w["max_active_pairs"]<=w["pairs"] or not 0<=w["min_active_pairs"]<=w["max_active_pairs"]):continue
+        deficit=max(0,w["min_active_pairs"]-w["active_pairs"])
+        causes=["insufficient_motion","static_run"] if deficit else ["static_run"]
         cursor=key[1];prepared=[]
         for span in spans:
             if not isinstance(span,list) or len(span)!=2 or any(type(v) is not int for v in span):break
             a,b=span
             if not cursor<=a<b<=key[2] or b-a-1<=limit:break
-            prepared.append({"scene_id":key[0],"start_frame":a,"end_frame_exclusive":b,"causes":["static_run"]});cursor=b
-        if len(prepared)==len(spans) and max(b-a-1 for a,b in spans)==w.get("max_static_run"):
+            prepared.append({"scene_id":key[0],"start_frame":a,"end_frame_exclusive":b,"causes":causes});cursor=b
+        if len(prepared)==len(spans) and max(b-a-1 for a,b in spans)==w.get("max_static_run") and sum(b-a-1 for a,b in spans)>=deficit:
             localized[key]=prepared
     selected=[]
     for w in original:
         key=identity(w.get("scene_id"),w.get("start_frame"),w.get("end_frame_exclusive"))
-        selected.extend(localized.get(key,[w]) if w.get("causes")==["static_run"] else [w])
+        candidate=localized.get(key)
+        selected.extend(candidate if candidate and candidate[0]["causes"]==w.get("causes") else [w])
         if len(selected)>1024:return original
     return selected
 
