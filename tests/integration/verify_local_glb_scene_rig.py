@@ -40,6 +40,8 @@ def run():
         options=dict(required_dimension="3d",require_rig_metadata=True,require_skin_weights=True,required_view_size=(64,64),require_distinct_view_pixels=True)
         first=materialize_scene_character_assets(root/"cache",contract,requests,local_render_view=render_view,**options)
         source.unlink()
+        stale=materialize_scene_character_assets(root/"cache",contract,requests,cache_only=True,**options)
+        assert stale["cache_hits"]==1 and stale["generated_characters"]==0
         offline=build_character_generation_requests(contract,design,project_seed=7,local_glb_assets={cid:identity})
         again=materialize_scene_character_assets(root/"cache",contract,offline,cache_only=True,**options)
         assert first["generated_characters"]==1 and again["cache_hits"]==1 and calls==[fp["sha256"]]*2
@@ -69,7 +71,7 @@ def run():
             delivery_options={"scene_review":scene_review_windows(jobs),"max_dark_fraction":1,"max_flicker_candidates":4,"max_highlight_fraction":.99,"max_highlight_run_frames":1,"max_highlight_total_frames":1})
         assert out["published"] and not out["video_reencoded"] and out["frames"]==4
         print(json.dumps({"source_bytes":fp["bytes"],"source_sha256":fp["sha256"],"actual_views":len(calls),
-            "offline_cache_hits":again["cache_hits"],"offline_render_calls":0,"armatures":rendered["armature_objects"],
+            "offline_cache_hits":again["cache_hits"],"stale_path_cache_hits":stale["cache_hits"],"offline_render_calls":0,"armatures":rendered["armature_objects"],
             "animated_pose_frames":rendered["animated_pose_frames"],"animated_morph_frames":rendered["animated_morph_frames"],
             "particle_pool":rendered["particle_pool_objects"],"visible_particle_rows":sum(len(f["particles"]) for f in particles["particle_frames"]),
             "ground_plane_z":rendered["ground_plane_z"],"frames":4,"fps":24,"resolution":[96,96],"published":out["published"],

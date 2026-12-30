@@ -889,6 +889,7 @@ def materialize_local_glb_character(cache_root,character_id,prompt,seed,*,asset_
     The source digest and view_profile bind immutable identity; change the
     profile when render settings change. Cache-only resume needs no renderer
     or source file, but requires the exact previously recorded fingerprint.
+    A disappeared source path may be retained on explicit cache-only resume.
     This is asset integration, not text-to-mesh inference.
     """
     if type(cache_only) is not bool or type(max_asset_bytes) is not int or not 1<=max_asset_bytes<=_MAX_ASSET_BYTES:raise ValueError("Invalid local asset budget")
@@ -898,9 +899,16 @@ def materialize_local_glb_character(cache_root,character_id,prompt,seed,*,asset_
     fp=expected_asset_fingerprint
     if source is not None:
         if source.suffix.lower()!=".glb":raise ValueError("Local character must be GLB")
-        actual=fingerprint_stage_artifact(source,max_bytes=max_asset_bytes)
-        if fp is not None and fp!=actual:raise ValueError("Local asset fingerprint mismatch")
-        if fp is None:fp=actual
+        try:actual=fingerprint_stage_artifact(source,max_bytes=max_asset_bytes)
+        except FileNotFoundError:
+            # A stale device-local path is harmless only on explicit cache-only
+            # resume with an exact saved identity. Never suppress a mismatched,
+            # malformed or unreadable existing source.
+            if not cache_only or fp is None:raise
+            source=None
+        else:
+            if fp is not None and fp!=actual:raise ValueError("Local asset fingerprint mismatch")
+            if fp is None:fp=actual
     elif not cache_only:raise ValueError("Local asset required for generation")
     if (not isinstance(fp,dict) or set(fp)!={"schema_version","bytes","sha256"} or type(fp["schema_version"]) is not int or fp["schema_version"]!=1 or type(fp["bytes"]) is not int or not 1<=fp["bytes"]<=max_asset_bytes or not isinstance(fp["sha256"],str) or not re.fullmatch(r"[0-9a-f]{64}",fp["sha256"])):raise ValueError("Invalid local asset fingerprint")
     fp=dict(fp)

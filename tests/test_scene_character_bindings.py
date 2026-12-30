@@ -673,7 +673,17 @@ class SceneCharacterBindingTests(unittest.TestCase):
             self.assertEqual(reused["characters"]["character_a"]["cache_key"],first["cache_key"])
             bad_request={"character_a":{**request["character_a"],"local_glb":{"fingerprint":fp,"view_profile":"bad profile"}}}
             with self.assertRaisesRegex(ValueError,"local GLB scene identity"):c.materialize_scene_character_assets(cache,scene,bad_request,cache_only=True,**scene_opts)
-            asset.unlink();request["character_a"]["local_glb"].pop("asset_path")
+            original=asset.read_bytes()
+            asset.write_bytes(original+b"changed")
+            with self.assertRaisesRegex(ValueError,"fingerprint mismatch"):
+                c.materialize_scene_character_assets(cache,scene,request,cache_only=True,**scene_opts)
+            asset.unlink()
+            stale_path=c.materialize_scene_character_assets(cache,scene,request,cache_only=True,**scene_opts)
+            self.assertEqual((stale_path["cache_hits"],stale_path["generated_characters"]),(1,0))
+            self.assertTrue(c.materialize_local_glb_character(cache_only=True,asset_path=asset,**opts)["cache_hit"])
+            with self.assertRaises(FileNotFoundError):
+                c.materialize_local_glb_character(asset_path=asset,render_view=render,**opts)
+            request["character_a"]["local_glb"].pop("asset_path")
             self.assertTrue(c.materialize_local_glb_character(cache_only=True,**opts)["cache_hit"])
             offline=c.materialize_scene_character_assets(cache,scene,request,cache_only=True,**scene_opts)
             self.assertEqual((offline["cache_hits"],offline["generated_characters"]),(1,0))
