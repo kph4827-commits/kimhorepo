@@ -326,6 +326,30 @@ def _snapshot_glb(path, snapshot, max_asset_bytes, expected_sha256):
     return data,fingerprint
 
 
+def _validate_preview_pngs(paths,resolution,*,reuse_static_frames=False):
+    """Validate every emitted image; reuse validation only for immutable private hardlinks."""
+    from PIL import Image
+    hashes=set();png_bytes=0;checked=0;validated={}
+    for output in paths:
+        meta=output.stat()
+        # Worker process has exited; these private paths cannot change during
+        # validation. Copy fallbacks and unrelated files still decode normally.
+        key=(meta.st_dev,meta.st_ino,meta.st_size,meta.st_mtime_ns) if reuse_static_frames and meta.st_ino and meta.st_nlink>1 else None
+        if key is not None and key in validated:
+            digest=validated[key]
+        else:
+            with Image.open(output,formats=["PNG"]) as image:
+                if image.size!=tuple(resolution):raise ValueError("Unexpected GLB preview dimensions")
+                image.load()
+                rgb=image if image.mode=="RGB" else image.convert("RGB")
+                if all(lo==hi for lo,hi in rgb.getextrema()):raise ValueError("Uniform GLB preview")
+                digest=hashlib.sha256(image.tobytes()).hexdigest()
+            checked+=1
+            if key is not None:validated[key]=digest
+        hashes.add(digest);png_bytes+=meta.st_size
+    return hashes,png_bytes,checked
+
+
 def render_glb_character_preview(asset_path, *, expected_sha256=None, output_path=None,
                                  resolution=(96,96), samples=2, timeout=60,
                                  max_asset_bytes=64*1024*1024,frames=1,fps=24,orbit_degrees=45,animate=False,animation_offset_frames=0,expression_plan=None,particle_window=None,max_job_raw_rgb_bytes=None,max_job_pixel_samples=None,camera_bounds=None,lighting_preset="studio",material_mode="original",camera_view="three_quarter",camera_target_offset=(0.,0.,0.),camera_target_track=None,camera_min_margin=None,verify_fixed_camera_bounds=False,include_particle_camera_bounds=False,camera_fit_margin=None,camera_ortho_scale=None,orbit_frame_offset=0,orbit_total_frames=None,orbit_easing="linear",max_orbit_step_degrees=None,max_preview_frames=24,reuse_static_frames=False):
@@ -478,22 +502,12 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
         script=root/"preview.py";script.write_text(_SCRIPT)
         subprocess.run([exe,"-b","-t",str(worker_threads),"--factory-startup","--disable-autoexec","--python-exit-code","1",
                         "--python",str(script),"--",str(root)],capture_output=True,check=True,timeout=timeout)
-        from PIL import Image
         paths=[root/"preview.png"] if frames==1 else [root/f"frame_{i:03d}.png" for i in range(frames)]
-        hashes=set();png_bytes=0
-        for output in paths:
-            with Image.open(output,formats=["PNG"]) as image:
-                if image.size!=tuple(resolution):raise ValueError("Unexpected GLB preview dimensions")
-                image.load()
-                rgb=image if image.mode=="RGB" else image.convert("RGB")
-                if all(lo==hi for lo,hi in rgb.getextrema()):raise ValueError("Uniform GLB preview")
-                hashes.add(hashlib.sha256(image.tobytes()).hexdigest())
-                del rgb
-            png_bytes+=output.stat().st_size
+        hashes,png_bytes,checked=_validate_preview_pngs(paths,resolution,reuse_static_frames=reuse_static_frames)
         info=json.loads((root/"report.json").read_text())
         info["particle_bounds_rows_verified"]=verified_particles
         report={"status":"pass","device":"CPU","worker_threads":worker_threads,"resolution":list(resolution),"samples":samples,
-                "asset_sha256":digest,"png_bytes":png_bytes,"lighting_preset":lighting_preset,"material_mode":material_mode,"camera_view":camera_view,"camera_target_offset":list(camera_target_offset),"orbit_frame_offset":orbit_frame_offset,"orbit_total_frames":frames if orbit_total_frames is None else orbit_total_frames,"orbit_angles_degrees":orbit_angles,"orbit_easing":orbit_easing,"orbit_peak_step_degrees":_glb_orbit_peak_step(orbit_degrees,frames if orbit_total_frames is None else orbit_total_frames,orbit_easing),**info}
+                "asset_sha256":digest,"png_bytes":png_bytes,"validated_png_files":checked,"lighting_preset":lighting_preset,"material_mode":material_mode,"camera_view":camera_view,"camera_target_offset":list(camera_target_offset),"orbit_frame_offset":orbit_frame_offset,"orbit_total_frames":frames if orbit_total_frames is None else orbit_total_frames,"orbit_angles_degrees":orbit_angles,"orbit_easing":orbit_easing,"orbit_peak_step_degrees":_glb_orbit_peak_step(orbit_degrees,frames if orbit_total_frames is None else orbit_total_frames,orbit_easing),**info}
         output=paths[0]
         if frames>1:
             output=root/"turntable.mp4"

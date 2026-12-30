@@ -632,5 +632,23 @@ class StaticFrameReuseTests(unittest.TestCase):
                 return subprocess.check_output(["ffmpeg","-v","error","-i",str(path),"-f","rawvideo","-pix_fmt","rgb24","-"])
             self.assertEqual(decoded(p/"baseline.mp4"),decoded(p/"optimized.mp4"))
             self.assertEqual((legacy["rendered_frames"],r["rendered_frames"],r["reused_static_frames"]),(4,2,2))
+            self.assertEqual(legacy["validated_png_files"],4)
+            self.assertIn(r["validated_png_files"],(2,3,4))
             hold=render_glb_character_preview(asset,frames=2,orbit_degrees=0,reuse_static_frames=True,resolution=(64,64),samples=1)
             self.assertEqual((hold["rendered_frames"],hold["reused_static_frames"]),(1,1))
+
+    def test_png_validation_skips_only_shared_private_inode(self):
+        import os
+        from PIL import Image
+        from video_engine.glb_preview import _validate_preview_pngs
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);a=root/"a.png";b=root/"b.png";c=root/"c.png";bad=root/"bad.png"
+            im=Image.new("RGB",(64,64));im.putpixel((0,0),(255,0,0));im.save(a)
+            os.link(a,b);shutil.copyfile(a,c)
+            base=_validate_preview_pngs([a,b,c],(64,64))
+            fast=_validate_preview_pngs([a,b,c],(64,64),reuse_static_frames=True)
+            self.assertEqual(base[:2],fast[:2])
+            self.assertEqual((base[2],fast[2]),(3,2))
+            Image.new("RGB",(64,64)).save(bad)
+            with self.assertRaisesRegex(ValueError,"Uniform"):
+                _validate_preview_pngs([a,b,bad],(64,64),reuse_static_frames=True)
