@@ -1,0 +1,20 @@
+import unittest
+from video_engine.arm_ik3d import segmented_hand_contacts,pack_motion_contract
+
+class SegmentedHandContacts(unittest.TestCase):
+    def test_3d_tunneling_and_scene_cut(self):
+        def rows(xs):return [dict(shoulder=[0,0,0],elbow=[0,0,0],hand=[x,0,0],clamped=False) for x in xs]
+        c=dict(schema_version=1,fps=24,poses=rows([-1,1,-1,-1]),secondary_poses=rows([1,-1,1,1]))
+        for m in (c,pack_motion_contract(c)):
+            result=segmented_hand_contacts(m,[(0,2),(2,4)],radius=.2)
+            self.assertEqual(result["checked_pairs"],2)
+            self.assertEqual(len(result["events"]),1)
+            self.assertAlmostEqual(result["events"][0]["frame"],.45)
+            self.assertEqual(result["events"][0]["position"],[0.,0.,0.])
+            self.assertEqual(len(segmented_hand_contacts(m,[(0,4)],radius=.2)["events"]),2)
+    def test_persistent_overlap_and_validation(self):
+        p=dict(shoulder=[0,0,0],elbow=[0,0,0],hand=[0,0,0],clamped=False)
+        c=dict(schema_version=1,fps=24,poses=[p,p,p],secondary_poses=[p,p,p])
+        self.assertEqual(len(segmented_hand_contacts(c,[(0,3)])["events"]),1)
+        del c["secondary_poses"]
+        with self.assertRaisesRegex(ValueError,"Dual motion"):segmented_hand_contacts(c,[(0,3)])

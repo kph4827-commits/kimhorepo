@@ -813,3 +813,45 @@ def segmented_motion_speed_report(contract,windows,*,scene_limits=None,**limits)
     if overrides.keys()-seen:raise ValueError("Unknown scene limit start frame")
     return {"frames":reports[-1]["end_frame_exclusive"],"fps":contract["fps"],"scenes":reports,"passed":all(r["motion"]["passed"] for r in reports)}
 
+
+
+def segmented_hand_contacts(contract,windows,*,radius=.12,max_events=64):
+    """Continuous world-space two-hand sphere entries, excluding scene cuts.
+
+    Linear interpolation between frames, not rigid-body collision response.
+    Reads packed rows directly; initial overlap in each scene is an entry.
+    """
+    if type(radius) not in (int,float) or not isfinite(radius) or not 0<radius<=1e4 or type(max_events) is not int or not 1<=max_events<=64:
+        raise ValueError("Invalid contact budget")
+    events=[];scanned=0;total=0
+    def hand(row,packed):
+        if packed:
+            _decode_packed_pose(row,materialize=False);return row[6:9]
+        if not isinstance(row,dict) or not isinstance(row.get("hand"),(list,tuple)):raise ValueError("Invalid contact pose")
+        _validate_xyz(row["hand"]);return row["hand"]
+    for first,last,part in _segmented_motion_parts(contract,windows):
+        packed=part.get("format")=="packed_pose_v1"
+        pk,sk=("pose_rows","secondary_rows") if packed else ("poses","secondary_poses")
+        if sk not in part:raise ValueError("Dual motion required")
+        if type(part["fps"]) is not int or not 24<=part["fps"]<=60:raise ValueError("Invalid motion FPS")
+        previous=None;inside=False;total=last
+        for i,(ra,rb) in enumerate(zip(part[pk],part[sk])):
+            a,b=hand(ra,packed),hand(rb,packed);r=_sub(a,b);now=_dot(r,r)<=radius*radius;fraction=None
+            if previous is None:
+                if now:fraction=0.
+            else:
+                scanned+=1
+                if not inside:
+                    pa,pb,pr=previous;v=_sub(r,pr);aa=_dot(v,v);bb=_dot(pr,v);cc=_dot(pr,pr)-radius*radius
+                    disc=bb*bb-aa*cc
+                    if aa>0 and bb<0 and disc>=0:
+                        t=cc/(-bb+sqrt(disc))
+                        if 0<=t<=1:fraction=t
+            if fraction is not None and len(events)<max_events:
+                if previous is None:point=_scale(_add(a,b),.5);frame=float(first+i)
+                else:
+                    ca=_add(pa,_scale(_sub(a,pa),fraction));cb=_add(pb,_scale(_sub(b,pb),fraction))
+                    point=_scale(_add(ca,cb),.5);frame=first+i-1+fraction
+                events.append({"scene_start_frame":first,"frame":frame,"time_seconds":frame/part["fps"],"position":list(point)})
+            previous=(a,b,r);inside=now
+    return {"schema_version":1,"fps":contract["fps"],"frames":total,"checked_pairs":scanned,"events":events}
