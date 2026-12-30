@@ -142,3 +142,18 @@ class SegmentedHandContacts(unittest.TestCase):
             window=sample_contact_particle_window(plan,0,2,gravity=0)
             self.assertTrue(all(p["position"][0]<=1e-9 for p in window["particle_frames"][1]["particles"]))
         with self.assertRaises(ValueError):plan_segmented_contact_effects(c,[(0,4)],include_contact_normal=1)
+
+    def test_world_gravity_ignores_asset_scale_and_axis_rotation(self):
+        from video_engine.arm_ik3d import sample_contact_particles,sample_contact_particle_window
+        plan={"schema_version":1,"fps":24,"frames":4,"vfx_events":[{"id":"v","start_frame":0,"end_frame_exclusive":4,"position":[1,2,3],"normal":[1,0,0]}]}
+        transform={"schema_version":1,"axis_map":["z","x","-y"],"scale":2,"translation":[0,0,0]}
+        opts=dict(world_transform=transform,particles_per_event=3,speed=0,gravity=9.81)
+        local=sample_contact_particles(plan,1,**opts)
+        world=sample_contact_particles(plan,1,gravity_space="world",**opts)
+        fall=.5*9.81/(24*24)
+        for a,b in zip(local["particles"],world["particles"]):
+            self.assertAlmostEqual(a["position"][0],6-2*fall)
+            self.assertAlmostEqual(b["position"][0],6)
+            self.assertAlmostEqual(b["position"][2],-4-fall)
+        self.assertEqual(world,sample_contact_particle_window(plan,0,4,gravity_space="world",**opts)["particle_frames"][1])
+        with self.assertRaisesRegex(ValueError,"gravity space"):sample_contact_particles(plan,1,gravity_space="other")
