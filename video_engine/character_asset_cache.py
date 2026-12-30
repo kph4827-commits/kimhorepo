@@ -130,7 +130,7 @@ def _glb_capabilities(data,*,skin_reader=None,morph_reader=None):
         if not isinstance(view,dict) or type(view.get("buffer")) is not int or view["buffer"]!=0:return False
         if type(accessor.get("componentType")) is not int or not isinstance(accessor.get("type"),str):return False
         component={5121:1,5123:2,5126:4}.get(accessor.get("componentType"))
-        width={"VEC3":3,"VEC4":4,"MAT4":16}.get(accessor.get("type"))
+        width={"SCALAR":1,"VEC3":3,"VEC4":4,"MAT4":16}.get(accessor.get("type"))
         if component is None or width is None:return False
         elem=component*width;start=view.get("byteOffset",0);length=view.get("byteLength")
         offset=accessor.get("byteOffset",0);stride=view.get("byteStride",elem)
@@ -384,6 +384,55 @@ def _glb_capabilities(data,*,skin_reader=None,morph_reader=None):
     result={"schema_version":1,"mesh_count":len(meshes),"linked_skin_count":len(linked),"joint_node_count":len(joint_nodes),"rig_metadata_present":bool(linked),"rig_node_hierarchy_valid":hierarchy_valid,"morph_mesh_count":morph_meshes,"morph_target_names":sorted(morph_names)}
     if morph_reader is not None:result.update(morph_payload_valid=bool(morph_meshes),morph_accessors_checked=len(target_payloads),morph_vertices_checked=sum(accessors[i]["count"] for i in target_payloads),base_position_accessors_checked=len(base_payloads),base_position_vertices_checked=sum(accessors[i]["count"] for i in base_payloads),base_shading_accessors_checked=len(base_shading_payloads),base_shading_vertices_checked=sum(accessors[i]["count"] for i in base_shading_payloads),unique_payload_accessors_checked=len(checked_morphs),base_shading_pairs_checked=len(checked_shading_pairs),base_shading_pair_vertices_checked=checked_shading_vertices,morph_payload_bytes_read=payload_bytes_read)
     if skin_reader is not None:result.update(skin_weights_valid=bool(linked) and all_weights,skin_weight_vertices_checked=checked_vertices,bind_matrices_checked=checked_matrices)
+    reader=morph_reader if morph_reader is not None else skin_reader
+    if reader is not None and "animations" in data:
+        # Time ranges only, not animation output/pose certification. Reuse
+        # each actual dense FLOAT input accessor once across all channels.
+        animations=data["animations"];accessors=data.get("accessors",[])
+        if not isinstance(animations,list) or not 1<=len(animations)<=128 or not isinstance(accessors,list):
+            raise ValueError("Invalid character animation metadata")
+        stream,base=reader;time_cache={};clip_ranges=[];checked_keys=0;channel_total=0;sampler_total=0
+        def time_range(i):
+            nonlocal checked_keys
+            if i in time_cache:return time_cache[i]
+            if not index(i,accessors):raise ValueError("Invalid character animation time accessor")
+            a=accessors[i]
+            if (not isinstance(a,dict) or a.get("type")!="SCALAR" or a.get("componentType")!=5126 or
+                type(a.get("count")) is not int or a["count"]<1 or not fits(a)):
+                raise ValueError("Invalid character animation time accessor")
+            count=a["count"]
+            if checked_keys+count>250000:raise ValueError("Character animation key budget exceeded")
+            v=views[a["bufferView"]];start=base+v.get("byteOffset",0)+a.get("byteOffset",0);stride=v.get("byteStride",4)
+            first=previous=None;fmt=struct.Struct("<f")
+            for offset in range(0,count,1024):
+                n=min(1024,count-offset);size=(n-1)*stride+4
+                stream.seek(start+offset*stride);raw=stream.read(size)
+                if len(raw)!=size:raise ValueError("Truncated character animation time payload")
+                for j in range(n):
+                    t=fmt.unpack_from(raw,j*stride)[0]
+                    if not isfinite(t) or not 0<=t<=1000000 or (previous is not None and t<=previous):
+                        raise ValueError("Invalid character animation key times")
+                    if first is None:first=t
+                    previous=t
+            checked_keys+=count;time_cache[i]=(first,previous);return time_cache[i]
+        for animation in animations:
+            if not isinstance(animation,dict):raise ValueError("Invalid character animation metadata")
+            samplers=animation.get("samplers");channels=animation.get("channels")
+            if not isinstance(samplers,list) or not samplers or not isinstance(channels,list) or not channels:
+                raise ValueError("Invalid character animation metadata")
+            sampler_total+=len(samplers);channel_total+=len(channels)
+            if sampler_total>4096 or channel_total>4096:raise ValueError("Character animation channel budget exceeded")
+            used=set()
+            for channel in channels:
+                if not isinstance(channel,dict) or not index(channel.get("sampler"),samplers):raise ValueError("Invalid character animation channel")
+                used.add(channel["sampler"])
+            spans=[]
+            for j in sorted(used):
+                sampler=samplers[j]
+                if not isinstance(sampler,dict) or not index(sampler.get("input"),accessors):raise ValueError("Invalid character animation sampler")
+                spans.append(time_range(sampler["input"]))
+            clip_ranges.append({"start_seconds":min(a for a,b in spans),"end_seconds":max(b for a,b in spans)})
+        result["animation_timing"]={"schema_version":1,"clips":clip_ranges,"unique_time_accessors":len(time_cache),"time_keys_checked":checked_keys}
     return result
 
 

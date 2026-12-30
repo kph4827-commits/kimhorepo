@@ -300,3 +300,25 @@ class SceneCharacterBindingTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,message):
                     c.materialize_character_assets(d,"character_a","original",seed,**opts,required_morph_targets=["Smile"])
             self.assertEqual(calls,[1,2,3,4,4,5,6,9,8,7,10,18,11,12,13,14,15,16,17])
+
+    def test_actual_animation_key_spans_deduplicate_and_reject_bad_times(self):
+        import io,struct
+        from video_engine.character_asset_cache import _glb_capabilities
+        data={"meshes":[{}],"nodes":[{}],"buffers":[{"byteLength":24}],"bufferViews":[{"buffer":0,"byteLength":24,"byteStride":8}],
+              "accessors":[{"bufferView":0,"componentType":5126,"type":"SCALAR","count":3,"min":[0],"max":[999]}],
+              "animations":[{"samplers":[{"input":0},{"input":0}],"channels":[{"sampler":0},{"sampler":1}]},{"samplers":[{"input":0}],"channels":[{"sampler":0}]}]}
+        class Count(io.BytesIO):
+            calls=0
+            def read(self,n=-1):
+                self.calls+=1;return super().read(n)
+        def check(times):
+            raw=Count(struct.pack("<6f",times[0],0,times[1],0,times[2],0))
+            return _glb_capabilities(data,morph_reader=(raw,0)),raw.calls
+        r,calls=check([.125,.25,.5])
+        self.assertEqual(r["animation_timing"],{"schema_version":1,"clips":[{"start_seconds":.125,"end_seconds":.5}]*2,"unique_time_accessors":1,"time_keys_checked":3})
+        self.assertEqual(calls,1)
+        self.assertNotIn("animation_timing",_glb_capabilities(data))
+        for times in ([0,0,.5],[0,.5,.25],[-.1,.25,.5],[0,float("nan"),.5]):
+            with self.assertRaisesRegex(ValueError,"animation key times"):check(times)
+        data["accessors"][0]["componentType"]=5123
+        with self.assertRaisesRegex(ValueError,"animation time accessor"):check([0,.25,.5])
