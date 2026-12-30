@@ -455,3 +455,20 @@ class SegmentedHandContacts(unittest.TestCase):
         self.assertEqual((full["pose_rows_checked"],only["pose_rows_checked"]),(144,96))
         self.assertEqual(slices,[(24,72),(24,72)])
         with self.assertRaisesRegex(ValueError,"frame limit"):bounds(m,cuts,max_window_frames=97)
+
+    def test_camera_plan_binds_complete_motion_pose_report_by_frame_range(self):
+        from video_engine.arm_ik3d import summarize_motion_job_pose_bounds,plan_shot_particle_camera_bounds,sample_contact_particle_window,summarize_contact_particle_bounds
+        def rows(xs):return [dict(shoulder=[0,0,0],elbow=[0,0,0],hand=[x,0,0],clamped=False) for x in xs]
+        motion=dict(schema_version=1,fps=24,poses=rows([0,1,2,3]))
+        pose=summarize_motion_job_pose_bounds(motion,[(0,2),(2,4)],evaluated_bounds=[
+            {"start_frame":0,"end_frame_exclusive":2,"evaluated_pose_bounds":[[-2,-1,-1],[2,1,1]]},
+            {"start_frame":2,"end_frame_exclusive":4,"evaluated_pose_bounds":[[-1,-1,-1],[4,1,1]]}])
+        plan={"schema_version":1,"fps":24,"frames":4,"vfx_events":[]}
+        windows=[{"shot_id":"shot","start_frame":a,"end_frame_exclusive":b,"particle_report":summarize_contact_particle_bounds(sample_contact_particle_window(plan,a,b))} for a,b in ((0,2),(2,4))]
+        base={"shot":[[-1,-1,-1],[1,1,1]]}
+        result=plan_shot_particle_camera_bounds(base,windows,motion_pose_bounds=pose)
+        explicit=plan_shot_particle_camera_bounds(base,[{**w,"character_bounds":p["character_bounds"]} for w,p in zip(windows,pose["jobs"])])
+        self.assertEqual(result,explicit)
+        self.assertEqual(result["shots"][0]["camera_bounds"],[[-2,-1,-1],[4,1,1]])
+        with self.assertRaisesRegex(ValueError,"coverage"):
+            plan_shot_particle_camera_bounds(base,windows,motion_pose_bounds={**pose,"jobs":list(reversed(pose["jobs"]))})

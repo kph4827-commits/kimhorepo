@@ -1165,18 +1165,26 @@ def merge_particle_camera_bounds(base_bounds,reports,*,spark_radius_fraction=Non
     return result
 
 
-def plan_shot_particle_camera_bounds(base_bounds_by_shot,windows,*,spark_radius_fraction=.04,max_window_frames=24):
+def plan_shot_particle_camera_bounds(base_bounds_by_shot,windows,*,spark_radius_fraction=.04,max_window_frames=24,motion_pose_bounds=None):
     """Plan one immutable framing box for each contiguous shot, indexed by job.
 
     Windows contain shot_id, start_frame, end_frame_exclusive and an existing
     particle_report. Camera boxes are stored once; contiguous jobs reference
     them by index. Optional job character_bounds are unioned with the baseline
     before computing final-span particle radii. Cut to a different shot to
-    permit different framing.
+    permit different framing. An optional complete pose-bound report from
+    summarize_motion_job_pose_bounds is aligned by exact job frame boundaries;
+    evaluated skin boxes and pose guides are conservatively unioned.
     """
     if not isinstance(base_bounds_by_shot,dict) or not base_bounds_by_shot or not isinstance(windows,(list,tuple)) or not 1<=len(windows)<=1024:
         raise ValueError("Invalid shot particle plan")
     if type(max_window_frames) is not int or not 1<=max_window_frames<=96:raise ValueError("Invalid shot particle frame limit")
+    pose_jobs=None
+    if motion_pose_bounds is not None:
+        if (not isinstance(motion_pose_bounds,dict) or type(motion_pose_bounds.get("schema_version")) is not int or motion_pose_bounds["schema_version"]!=1 or
+            not isinstance(motion_pose_bounds.get("jobs"),list) or len(motion_pose_bounds["jobs"])!=len(windows)):
+            raise ValueError("Invalid shot pose report coverage")
+        pose_jobs=motion_pose_bounds["jobs"]
     shots=[];jobs=[];seen=set();cursor=0;current=None;reports=[];character_box=None
     def bounds_box(value):
         if not isinstance(value,(list,tuple)) or len(value)!=2 or any(not isinstance(row,(list,tuple)) for row in value):raise ValueError("Invalid shot character bounds")
@@ -1186,7 +1194,7 @@ def plan_shot_particle_camera_bounds(base_bounds_by_shot,windows,*,spark_radius_
     def finish():
         merged=merge_particle_camera_bounds(character_box,reports,spark_radius_fraction=spark_radius_fraction,tight_spark_bounds=True,use_opacity_envelopes=True)
         shots[-1].update(merged);shots[-1]["end_frame_exclusive"]=cursor
-    for row in windows:
+    for index,row in enumerate(windows):
         if not isinstance(row,dict) or not {"shot_id","start_frame","end_frame_exclusive","particle_report"}<=set(row) or set(row)-{"shot_id","start_frame","end_frame_exclusive","particle_report","character_bounds"}:
             raise ValueError("Invalid shot particle window")
         sid,a,b,r=(row[k] for k in ("shot_id","start_frame","end_frame_exclusive","particle_report"))
@@ -1199,6 +1207,14 @@ def plan_shot_particle_camera_bounds(base_bounds_by_shot,windows,*,spark_radius_
             shots.append({"shot_id":sid,"start_frame":a})
         if "character_bounds" in row:
             aabb=bounds_box(row["character_bounds"])
+            character_box=[[min(x,y) for x,y in zip(character_box[0],aabb[0])],[max(x,y) for x,y in zip(character_box[1],aabb[1])]]
+        if pose_jobs is not None:
+            pose=pose_jobs[index]
+            if (not isinstance(pose,dict) or set(pose)!={"start_frame","end_frame_exclusive","character_bounds"} or
+                type(pose["start_frame"]) is not int or type(pose["end_frame_exclusive"]) is not int or
+                (pose["start_frame"],pose["end_frame_exclusive"])!=(a,b)):
+                raise ValueError("Invalid shot pose report coverage")
+            aabb=bounds_box(pose["character_bounds"])
             character_box=[[min(x,y) for x,y in zip(character_box[0],aabb[0])],[max(x,y) for x,y in zip(character_box[1],aabb[1])]]
         reports.append(r);jobs.append({"shot_index":len(shots)-1,"start_frame":a,"end_frame_exclusive":b});cursor=b
     finish()
