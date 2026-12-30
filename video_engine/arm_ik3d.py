@@ -709,7 +709,7 @@ def motion_dual_hand_speed_peaks(contract,*,min_speed=1.0,min_gap_frames=2,max_e
     return {"fps":a["fps"],"frames":a["frames"],"primary_peaks":a["peaks"],"secondary_peaks":b["peaks"]}
 
 
-def plan_motion_effect_cues(contract,*,reference_speed=20.,duration_frames=3,fade_in_frames=1,fade_out_frames=1,source_id="motion_effect",min_speed=1.,min_gap_frames=2,max_events=64,pan_extent=None,timing_offset_frames=0):
+def plan_motion_effect_cues(contract,*,reference_speed=20.,duration_frames=3,fade_in_frames=1,fade_out_frames=1,source_id="motion_effect",min_speed=1.,min_gap_frames=2,max_events=64,pan_extent=None,timing_offset_frames=0,source_by_hand=None):
     """Convert single/dual-arm speed maxima to bounded relative-gain cue intents.
 
     Omit candidates without room for a full cue; no stretching or generating
@@ -719,8 +719,14 @@ def plan_motion_effect_cues(contract,*,reference_speed=20.,duration_frames=3,fad
     if type(timing_offset_frames) is not int or not -24<=timing_offset_frames<=24:raise ValueError("Invalid cue timing offset")
     if pan_extent is not None and (type(pan_extent) not in (int,float) or not isfinite(pan_extent) or pan_extent<=0):raise ValueError("Invalid pan extent")
     if not isinstance(contract,dict):raise ValueError("Invalid motion contract")
+    dual=any(k in contract for k in ("secondary_rows","secondary_poses"))
+    if source_by_hand is not None and (not isinstance(source_by_hand,dict) or
+        source_by_hand.keys()-({"primary","secondary"} if dual else {"primary"}) or
+        any(not isinstance(v,str) or not 1<=len(v)<=128 for v in source_by_hand.values())):
+        raise ValueError("Invalid hand cue source")
+    sources=source_by_hand or {}
     settings=dict(min_speed=min_speed,min_gap_frames=min_gap_frames,max_events=max_events)
-    if any(k in contract for k in ("secondary_rows","secondary_poses")):
+    if dual:
         r=motion_dual_hand_speed_peaks(contract,**settings);groups=(("primary",r["primary_peaks"]),("secondary",r["secondary_peaks"]))
     else:
         r=motion_hand_speed_peaks(contract,**settings);groups=(("primary",r["peaks"]),)
@@ -732,7 +738,7 @@ def plan_motion_effect_cues(contract,*,reference_speed=20.,duration_frames=3,fad
             # Test saturation before division, also for very small reference speed.
             gain=1000 if peak["speed"]>=reference_speed else int(1000*(peak["speed"]/reference_speed)+.5)
             if not gain:continue
-            event={"id":f"{arm}-{peak_frame}","source_id":source_id,"start_frame":a,"end_frame_exclusive":b,"gain_milli":gain,"fade_in_frames":fade_in_frames,"fade_out_frames":fade_out_frames}
+            event={"id":f"{arm}-{peak_frame}","source_id":sources.get(arm,source_id),"start_frame":a,"end_frame_exclusive":b,"gain_milli":gain,"fade_in_frames":fade_in_frames,"fade_out_frames":fade_out_frames}
             if pan_extent is not None:
                 packed=contract.get("format")=="packed_pose_v1"
                 key=("pose_rows" if arm=="primary" else "secondary_rows") if packed else ("poses" if arm=="primary" else "secondary_poses")
@@ -768,7 +774,7 @@ def _segmented_motion_parts(contract,windows):
 def plan_segmented_motion_effect_cues(contract,windows,*,max_events=64,scene_cue_settings=None,**settings):
     """Plan cues independently within contiguous scene windows."""
     if type(max_events) is not int or not 1<=max_events<=64:raise ValueError("Invalid segmented motion")
-    valid={"reference_speed","duration_frames","fade_in_frames","fade_out_frames","source_id","min_speed","min_gap_frames","pan_extent","timing_offset_frames"}
+    valid={"reference_speed","duration_frames","fade_in_frames","fade_out_frames","source_id","min_speed","min_gap_frames","pan_extent","timing_offset_frames","source_by_hand"}
     if scene_cue_settings is not None and (not isinstance(scene_cue_settings,dict) or len(scene_cue_settings)>32 or
         any(type(k) is not int or k<0 or not isinstance(v,dict) or v.keys()-valid for k,v in scene_cue_settings.items())):
         raise ValueError("Invalid scene cue settings")
