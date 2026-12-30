@@ -276,6 +276,36 @@ def _glb_orbit_angles(frames,orbit_degrees,offset=0,total_frames=None,easing="li
     return [orbit_degrees*t*t*(3-2*t) for t in (i/max(1,total-1) for i in range(offset,offset+frames))]
 
 
+def _snapshot_glb(path, snapshot, max_asset_bytes, expected_sha256):
+    """Copy and hash the exact input once, using bounded binary read buffers."""
+    if not path.is_file() or path.stat().st_size>max_asset_bytes:
+        raise ValueError("Invalid GLB asset size")
+    digest=hashlib.sha256()
+    total=0
+    with path.open("rb") as source,snapshot.open("wb") as dest:
+        while True:
+            chunk=source.read(min(1024*1024,max_asset_bytes+1-total))
+            if not chunk:break
+            total+=len(chunk)
+            if total>max_asset_bytes:raise ValueError("Invalid GLB asset size")
+            digest.update(chunk)
+            dest.write(chunk)
+    if total<20:raise ValueError("Invalid GLB asset size")
+    fingerprint=digest.hexdigest()
+    if expected_sha256 is not None and fingerprint!=expected_sha256:raise ValueError("GLB fingerprint mismatch")
+    with snapshot.open("rb") as source:
+        magic,version,length,size,kind=struct.unpack("<4sIII4s",source.read(20))
+        if (magic,version,length,kind)!=(b"glTF",2,total,b"JSON") or not 0<size<=min(total-20,4*1024*1024) or size%4:
+            raise ValueError("Invalid GLB header")
+        data=json.loads(source.read(size))
+    if (not isinstance(data,dict) or not isinstance(data.get("meshes"),list) or not data["meshes"] or
+        not isinstance(data.get("buffers"),list) or len(data["buffers"])!=1 or
+        not isinstance(data.get("images",[]),list) or
+        any(not isinstance(v,dict) or "uri" in v for v in data["buffers"]+data.get("images",[]))):
+        raise ValueError("GLB requires self-contained mesh resources")
+    return data,fingerprint
+
+
 def render_glb_character_preview(asset_path, *, expected_sha256=None, output_path=None,
                                  resolution=(96,96), samples=2, timeout=60,
                                  max_asset_bytes=64*1024*1024,frames=1,fps=24,orbit_degrees=45,animate=False,animation_offset_frames=0,expression_plan=None,particle_window=None,max_job_raw_rgb_bytes=None,max_job_pixel_samples=None,camera_bounds=None,lighting_preset="studio",material_mode="original",camera_view="three_quarter",camera_target_offset=(0.,0.,0.),camera_target_track=None,camera_min_margin=None,verify_fixed_camera_bounds=False,include_particle_camera_bounds=False,camera_fit_margin=None,camera_ortho_scale=None,orbit_frame_offset=0,orbit_total_frames=None,orbit_easing="linear",max_orbit_step_degrees=None):
@@ -403,32 +433,17 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
     if target is not None and target.suffix.lower()!=(".png" if frames==1 else ".mp4"):
         raise ValueError("Unexpected GLB preview output extension")
     path=Path(asset_path).resolve(strict=True)
-    if not path.is_file() or path.stat().st_size>max_asset_bytes:raise ValueError("Invalid GLB asset size")
-    with path.open("rb") as source:raw=source.read(max_asset_bytes+1)
-    if len(raw)<20 or len(raw)>max_asset_bytes:raise ValueError("Invalid GLB asset size")
-    digest=hashlib.sha256(raw).hexdigest()
-    if expected_sha256 is not None and digest!=expected_sha256:raise ValueError("GLB fingerprint mismatch")
-    magic,version,length,size,kind=struct.unpack_from("<4sIII4s",raw)
-    if (magic,version,length,kind)!=(b"glTF",2,len(raw),b"JSON") or not 0<size<=min(len(raw)-20,4*1024*1024) or size%4:
-        raise ValueError("Invalid GLB header")
-    data=json.loads(raw[20:20+size])
-    if (not isinstance(data,dict) or not isinstance(data.get("meshes"),list) or not data["meshes"] or
-        not isinstance(data.get("buffers"),list) or len(data["buffers"])!=1 or
-        not isinstance(data.get("images",[]),list) or
-        any(not isinstance(v,dict) or "uri" in v for v in data["buffers"]+data.get("images",[]))):
-        raise ValueError("GLB requires self-contained mesh resources")
-    if animate and (not isinstance(data.get("animations"),list) or len(data["animations"])!=1):
-        raise ValueError("Animation preview requires exactly one GLB animation")
-    accessors=data.get("accessors",[])
-    if not isinstance(accessors,list) or any(not isinstance(a,dict) or type(a.get("count")) is not int or not 1<=a["count"]<=500000 for a in accessors) or sum(a["count"] for a in accessors)>2000000:
-        raise ValueError("GLB accessor budget exceeded")
-    exe=shutil.which("blender")
-    if exe is None or (frames>1 and (not shutil.which("ffmpeg") or not shutil.which("ffprobe"))):return {"status":"unavailable"}
-    worker_threads=min(2,_available_cpu_count())
     with tempfile.TemporaryDirectory() as d:
         root=Path(d)
-        (root/"character.glb").write_bytes(raw)
-        del raw
+        data,digest=_snapshot_glb(path,root/"character.glb",max_asset_bytes,expected_sha256)
+        if animate and (not isinstance(data.get("animations"),list) or len(data["animations"])!=1):
+            raise ValueError("Animation preview requires exactly one GLB animation")
+        accessors=data.get("accessors",[])
+        if not isinstance(accessors,list) or any(not isinstance(a,dict) or type(a.get("count")) is not int or not 1<=a["count"]<=500000 for a in accessors) or sum(a["count"] for a in accessors)>2000000:
+            raise ValueError("GLB accessor budget exceeded")
+        exe=shutil.which("blender")
+        if exe is None or (frames>1 and (not shutil.which("ffmpeg") or not shutil.which("ffprobe"))):return {"status":"unavailable"}
+        worker_threads=min(2,_available_cpu_count())
         (root/"settings.json").write_text(json.dumps({"resolution":list(resolution),"samples":samples,"frames":frames,"orbit_degrees":orbit_degrees,"orbit_angles":orbit_angles,"fps":fps,"animate":animate,"animation_offset_frames":animation_offset_frames,"expression_tracks":expression_tracks,"particle_frames":particle_frames,"camera_bounds":camera_bounds,"lighting_preset":lighting_preset,"material_mode":material_mode,"camera_view":camera_view,"camera_target_offset":list(camera_target_offset),"camera_target_track":camera_target_track,"camera_min_margin":camera_min_margin,"camera_fit_margin":camera_fit_margin,"camera_ortho_scale":camera_ortho_scale,"verify_fixed_camera_bounds":verify_fixed_camera_bounds,"spark_radius_fraction":_SPARK_RADIUS_FRACTION,"particle_envelope":list(particle_envelopes.values())}))
         script=root/"preview.py";script.write_text(_SCRIPT)
         subprocess.run([exe,"-b","-t",str(worker_threads),"--factory-startup","--disable-autoexec","--python-exit-code","1",

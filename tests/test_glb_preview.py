@@ -27,6 +27,62 @@ class GLBPreviewTests(unittest.TestCase):
             sample(asset,external=True)
             with self.assertRaisesRegex(ValueError,"self-contained"):render_glb_character_preview(asset)
 
+    def test_streamed_snapshot_matches_source_and_bounds_reads(self):
+        from video_engine.glb_preview import _snapshot_glb
+        from unittest.mock import patch
+        import io
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);asset=root/"asset.glb";sample(asset)
+            original=asset.read_bytes()
+            # Add unused padded binary payload and update the container lengths.
+            size=struct.unpack_from("<I",original,12)[0]
+            data=json.loads(original[20:20+size])
+            binary=original[28+size:]+bytes(3*1024*1024)
+            data["buffers"][0]["byteLength"]=len(binary)
+            header=json.dumps(data).encode();header+=b" "*(-len(header)%4)
+            body=struct.pack("<I4s",len(header),b"JSON")+header+struct.pack("<I4s",len(binary),b"BIN\0")+binary
+            asset.write_bytes(struct.pack("<4sII",b"glTF",2,len(body)+12)+body)
+            expected=hashlib.sha256(asset.read_bytes()).hexdigest()
+            cap=asset.stat().st_size
+            requests=[]
+            class TrackingReader(io.BytesIO):
+                def read(self,n=-1):
+                    requests.append(n)
+                    return super().read(n)
+            raw=asset.read_bytes()
+            real_open=Path.open
+            def tracked_open(path,*args,**kwargs):
+                if path==asset and args==("rb",):return TrackingReader(raw)
+                return real_open(path,*args,**kwargs)
+            snapshot=root/"snapshot.glb"
+            with patch.object(Path,"open",tracked_open):
+                parsed,digest=_snapshot_glb(asset,snapshot,cap,expected)
+            self.assertEqual(digest,expected)
+            self.assertEqual(snapshot.read_bytes(),raw)
+            self.assertEqual(parsed["buffers"][0]["byteLength"],len(binary))
+            self.assertGreater(len(requests),1)
+            self.assertLessEqual(max(requests),1024*1024)
+            with self.assertRaisesRegex(ValueError,"asset size"):
+                _snapshot_glb(asset,snapshot,cap-1,None)
+            # A file that grows after the initial stat must still be capped.
+            asset.write_bytes(original)
+            with patch.object(Path,"open",tracked_open):
+                with self.assertRaisesRegex(ValueError,"asset size"):
+                    _snapshot_glb(asset,snapshot,cap-1,None)
+
+    def test_streamed_snapshot_invalid_headers_rejected_before_blender(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as d:
+            asset=Path(d)/"asset.glb";sample(asset)
+            original=asset.read_bytes()
+            cases=[original[:12],original[:-1],
+                   original[:12]+struct.pack("<I",4*1024*1024+4)+original[16:]]
+            with patch("video_engine.glb_preview.shutil.which",side_effect=AssertionError("Blender queried")):
+                for raw in cases:
+                    asset.write_bytes(raw)
+                    with self.subTest(length=len(raw)),self.assertRaisesRegex(ValueError,"GLB (asset size|header)"):
+                        render_glb_character_preview(asset)
+
     @unittest.skipUnless(shutil.which("blender"),"Blender required")
     def test_actual_cpu_import_preview(self):
         with tempfile.TemporaryDirectory() as d:
