@@ -897,7 +897,7 @@ def plan_segmented_contact_effects(contract,windows,*,radius=.12,max_events=64,d
     return {"schema_version":1,"fps":contacts["fps"],"frames":contacts["frames"],"checked_pairs":contacts["checked_pairs"],"audio_events":audio,"vfx_events":vfx}
 
 
-def sample_contact_particle_window(plan,start_frame,end_frame_exclusive,*,particles_per_event=8,speed=3.,gravity=9.81,max_particles=512):
+def sample_contact_particle_window(plan,start_frame,end_frame_exclusive,*,particles_per_event=8,speed=3.,gravity=9.81,max_particles=512,speed_variation=0.,world_transform=None,gravity_axis="z"):
     """Sample original contact sparks for a bounded half-open render window.
 
     Validate events and calculate stable golden-angle directions once per
@@ -912,6 +912,22 @@ def sample_contact_particle_window(plan,start_frame,end_frame_exclusive,*,partic
         type(max_particles) is not int or not 1<=max_particles<=2048 or
         any(type(x) not in (int,float) or not isfinite(x) or not 0<=x<=1000 for x in (speed,gravity))):
         raise ValueError("Invalid contact particle sampling settings")
+    if type(speed_variation) not in (int,float) or not isfinite(speed_variation) or not 0<=speed_variation<=1 or gravity_axis not in ("x","y","z"):
+        raise ValueError("Invalid particle trajectory settings")
+    gravity_index=("x","y","z").index(gravity_axis)
+    transform=None
+    if world_transform is not None:
+        if (not isinstance(world_transform,dict) or set(world_transform)!={"schema_version","axis_map","scale","translation"} or
+            type(world_transform["schema_version"]) is not int or world_transform["schema_version"]!=1 or
+            not isinstance(world_transform["axis_map"],(tuple,list)) or len(world_transform["axis_map"])!=3 or
+            any(axis not in ("x","y","z","-x","-y","-z") for axis in world_transform["axis_map"]) or
+            {axis[-1] for axis in world_transform["axis_map"]}!={"x","y","z"} or
+            type(world_transform["scale"]) not in (int,float) or not isfinite(world_transform["scale"]) or not 0<world_transform["scale"]<=1000 or
+            not isinstance(world_transform["translation"],(tuple,list))):
+            raise ValueError("Invalid particle world transform")
+        _validate_xyz(world_transform["translation"])
+        axes=[(("x","y","z").index(axis[-1]),(-1 if axis[0]=="-" else 1)*world_transform["scale"]) for axis in world_transform["axis_map"]]
+        transform=(axes,world_transform["translation"])
     events=plan.get("vfx_events")
     if not isinstance(events,list) or len(events)>64:raise ValueError("Invalid contact particle events")
     fps=plan["fps"];seen=set();active=[]
@@ -931,7 +947,9 @@ def sample_contact_particle_window(plan,start_frame,end_frame_exclusive,*,partic
         angle_step=pi*(3-sqrt(5))
         for i in range(particles_per_event):
             z=1-2*(i+.5)/particles_per_event;r=sqrt(max(0.,1-z*z));angle=i*angle_step
-            directions.append((r*cos(angle),r*sin(angle),z))
+            # Deterministic per-particle speed spread, no RNG or per-frame work.
+            spread=1+speed_variation*(2*((i*.6180339887498949)%1)-1)
+            directions.append((r*cos(angle)*spread,r*sin(angle)*spread,z*spread))
     samples=[]
     for frame in range(start_frame,end_frame_exclusive):
         rows=[]
@@ -943,14 +961,18 @@ def sample_contact_particle_window(plan,start_frame,end_frame_exclusive,*,partic
             t=(frame-a)/fps;velocity_radius=speed*strength/1000
             for i,delta in enumerate(directions):
                 point=[pos[k]+velocity_radius*t*delta[k] for k in range(3)]
-                point[2]-=.5*gravity*t*t
+                point[gravity_index]-=.5*gravity*t*t
+                if transform is not None:
+                    axes,translation=transform
+                    point=[point[k]*scale+translation[j] for j,(k,scale) in enumerate(axes)]
+                    _validate_xyz(point)
                 rows.append({"event_id":eid,"particle":i,"position":point,"opacity_milli":opacity})
         samples.append({"schema_version":1,"frame":frame,"fps":fps,"particles":rows})
     return {"schema_version":1,"fps":fps,"start_frame":start_frame,"end_frame_exclusive":end_frame_exclusive,"particle_frames":samples}
 
 
-def sample_contact_particles(plan,frame,*,particles_per_event=8,speed=3.,gravity=9.81,max_particles=512):
+def sample_contact_particles(plan,frame,*,particles_per_event=8,speed=3.,gravity=9.81,max_particles=512,speed_variation=0.,world_transform=None,gravity_axis="z"):
     """Sample one frame through the same window sampler."""
     if type(frame) is not int:raise ValueError("Invalid contact particle sampling settings")
     return sample_contact_particle_window(plan,frame,frame+1,particles_per_event=particles_per_event,
-        speed=speed,gravity=gravity,max_particles=max_particles)["particle_frames"][0]
+        speed=speed,gravity=gravity,max_particles=max_particles,speed_variation=speed_variation,world_transform=world_transform,gravity_axis=gravity_axis)["particle_frames"][0]

@@ -95,3 +95,18 @@ class SegmentedHandContacts(unittest.TestCase):
         self.assertEqual(window["particle_frames"][-1]["particles"],[])
         self.assertEqual(a.sample_contact_particle_window(p,8,16,particles_per_event=4)["particle_frames"],separate[8:16])
         with self.assertRaises(ValueError):a.sample_contact_particle_window(p,0,25)
+
+    def test_particle_transform_speed_spread_and_gravity_axis(self):
+        from video_engine.arm_ik3d import sample_contact_particle_window,sample_contact_particles
+        plan={"schema_version":1,"fps":24,"frames":4,"vfx_events":[{"id":"a","start_frame":0,"end_frame_exclusive":4,"position":[1,2,3]}]}
+        transform={"schema_version":1,"axis_map":["x","-z","y"],"scale":2,"translation":[10,20,30]}
+        first=sample_contact_particles(plan,0,world_transform=transform,gravity_axis="y")
+        self.assertEqual(first["particles"][0]["position"],[12,14,34])
+        src=sample_contact_particles(plan,1,particles_per_event=4,speed_variation=.5,gravity_axis="y")
+        dst=sample_contact_particles(plan,1,particles_per_event=4,speed_variation=.5,gravity_axis="y",world_transform=transform)
+        for a,b in zip(src["particles"],dst["particles"]):
+            x,y,z=a["position"];self.assertEqual(b["position"],[2*x+10,-2*z+20,2*y+30])
+        self.assertNotEqual(src,sample_contact_particles(plan,1,particles_per_event=4,gravity_axis="y"))
+        self.assertEqual(dst,sample_contact_particle_window(plan,0,4,particles_per_event=4,speed_variation=.5,gravity_axis="y",world_transform=transform)["particle_frames"][1])
+        for bad in ({**transform,"axis_map":["x","x","z"]},{**transform,"scale":0}):
+            with self.assertRaises(ValueError):sample_contact_particles(plan,1,world_transform=bad)
