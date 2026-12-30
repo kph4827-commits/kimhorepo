@@ -34,3 +34,15 @@ class MultiRegionTests(unittest.TestCase):
             self.assertTrue(r["background"]["active_fraction_passed"])
             with self.assertRaisesRegex(ValueError,"Inverted"):
                 q.multi_region_motion_report([],regions,min_active_fraction={"expression":1},max_active_fraction={"expression":0})
+
+            with patch.object(q,"_decode_rgb",wraps=q._decode_rgb) as decode:
+                delivery=q.validate_render_delivery(video,width=64,height=64,frames=4,fps=24,
+                    max_dark_fraction=1,max_flicker_candidates=10,regions=regions,
+                    min_region_active_fraction={"expression":.25},max_region_active_fraction={"background":0,"expression":.5})
+                self.assertEqual(decode.call_count,1)
+            self.assertEqual(delivery["reasons"],["region_excess_motion:expression"])
+            with patch.object(q,"_decode_rgb") as decode:
+                with self.assertRaisesRegex(ValueError,"Inverted"):
+                    q.validate_render_delivery(video,width=64,height=64,frames=4,fps=24,
+                        regions=regions,min_region_active_fraction={"expression":1},max_region_active_fraction={"expression":.5})
+                decode.assert_not_called()
