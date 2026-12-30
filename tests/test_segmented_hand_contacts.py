@@ -53,3 +53,14 @@ class SegmentedHandContacts(unittest.TestCase):
         fixed=plan_segmented_contact_effects(c,[(0,2)],radius=.2)
         self.assertNotIn("intensity_milli",fixed["vfx_events"][0])
         with self.assertRaises(ValueError):plan_segmented_contact_effects(c,[(0,2)],reference_impact_speed=0)
+
+    def test_vfx_envelope_clipped_to_scene_and_single_frame_peak(self):
+        from video_engine.arm_ik3d import plan_segmented_contact_effects
+        def rows(xs):return [dict(shoulder=[0,0,0],elbow=[0,0,0],hand=[x,0,0],clamped=False) for x in xs]
+        c=pack_motion_contract(dict(schema_version=1,fps=24,poses=rows([-1,1,-1,-1]),secondary_poses=rows([1,-1,1,1])))
+        r=plan_segmented_contact_effects(c,[(0,2),(2,4)],radius=.2,duration_frames=8,reference_impact_speed=192,include_vfx_envelope=True)
+        self.assertEqual(r["vfx_events"][0]["intensity_keys"],[{"frame":0,"intensity_milli":500},{"frame":1,"intensity_milli":0}])
+        self.assertEqual(r["checked_pairs"],2)
+        single=plan_segmented_contact_effects(c,[(0,2),(2,4)],radius=.2,duration_frames=1,include_vfx_envelope=True)
+        self.assertEqual(single["vfx_events"][0]["intensity_keys"],[{"frame":0,"intensity_milli":1000}])
+        with self.assertRaises(ValueError):plan_segmented_contact_effects(c,[(0,2),(2,4)],include_vfx_envelope=1)

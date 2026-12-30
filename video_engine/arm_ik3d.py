@@ -860,13 +860,13 @@ def segmented_hand_contacts(contract,windows,*,radius=.12,max_events=64):
     return {"schema_version":1,"fps":contract["fps"],"frames":total,"checked_pairs":scanned,"events":events}
 
 def plan_segmented_contact_effects(contract,windows,*,radius=.12,max_events=64,duration_frames=3,
-                                   source_id="contact_effect",gain_milli=1000,pan_extent=None,reference_impact_speed=None):
+                                   source_id="contact_effect",gain_milli=1000,pan_extent=None,reference_impact_speed=None,include_vfx_envelope=False):
     """Translate a single swept contact scan into scene-bounded audio/VFX intents.
 
     The audio events match story audio cue schema; VFX retain fractional contact
     frame and world-space center. No synthesized sound or collision force.
     """
-    if (type(duration_frames) is not int or not 1<=duration_frames<=24 or
+    if (type(include_vfx_envelope) is not bool or type(duration_frames) is not int or not 1<=duration_frames<=24 or
         not isinstance(source_id,str) or not 1<=len(source_id)<=128 or
         type(gain_milli) is not int or not 0<=gain_milli<=2000 or
         (pan_extent is not None and (type(pan_extent) not in (int,float) or not isfinite(pan_extent) or pan_extent<=0)) or
@@ -887,4 +887,11 @@ def plan_segmented_contact_effects(contract,windows,*,radius=.12,max_events=64,d
             intensity=round(1000*min(1,event["impact_speed"]/reference_impact_speed))
             vfx[-1].update(intensity_milli=intensity,impact_speed=event["impact_speed"])
             audio[-1]["gain_milli"]=(gain_milli*intensity+500)//1000
+        if include_vfx_envelope:
+            strength=vfx[-1].get("intensity_milli",1000)
+            # Half-open interval: last key is inside the scene. One-frame
+            # flashes retain their peak; longer effects decay to zero.
+            keys=[{"frame":start,"intensity_milli":strength}]
+            if end-start>1:keys.append({"frame":end-1,"intensity_milli":0})
+            vfx[-1]["intensity_keys"]=keys
     return {"schema_version":1,"fps":contacts["fps"],"frames":contacts["frames"],"checked_pairs":contacts["checked_pairs"],"audio_events":audio,"vfx_events":vfx}
