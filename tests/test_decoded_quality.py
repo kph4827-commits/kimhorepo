@@ -110,3 +110,24 @@ class DecodedQualityTests(unittest.TestCase):
             self.assertTrue(result["published"])
             self.assertEqual((result["frames"],result["jobs"],result["video_reencoded"]),(28,1,False))
             self.assertEqual(result["delivery"]["inspection"]["quality"]["frames"],28)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_highlight_gate_detects_near_white_pixels_in_one_decode(self):
+        from video_engine import decoded_quality as q
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"highlights.mp4"
+            frames=[bytes([90,90,90,255])*256,bytes([255,255,255,255])*128+bytes([80,80,80,255])*128,bytes([100,100,100,255])*256]
+            encode_mp4(frames,p,16,16,24)
+            opts=dict(width=16,height=16,frames=3,fps=24,max_flicker_candidates=3)
+            legacy=q.validate_render_delivery(p,**opts)
+            self.assertTrue(legacy["passed"])
+            self.assertNotIn("peak_highlight_fraction",legacy["inspection"]["luminance"])
+            with patch.object(q,"_decode_rgb",wraps=q._decode_rgb) as decode:
+                strict=q.validate_render_delivery(p,max_highlight_fraction=.4,**opts)
+            self.assertEqual(decode.call_count,1)
+            self.assertEqual(strict["reasons"],["overexposed_frame"])
+            self.assertEqual(strict["inspection"]["luminance"]["peak_highlight_frame"],1)
+            self.assertAlmostEqual(strict["inspection"]["luminance"]["peak_highlight_fraction"],.5,places=1)
+            self.assertTrue(q.validate_render_delivery(p,max_highlight_fraction=.6,**opts)["passed"])
+            with self.assertRaisesRegex(ValueError,"highlight fraction"):
+                q.validate_render_delivery(p,max_highlight_fraction=True,**opts)
