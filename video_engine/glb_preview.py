@@ -1,6 +1,7 @@
 """Bounded CPU preview of a trusted, self-contained original character GLB."""
 import hashlib
 import json
+import math
 import os
 import re
 from pathlib import Path
@@ -44,11 +45,16 @@ if set(tracks)-set(shape_names):raise ValueError("Expression target missing from
 # Bind target handles once; matching targets on separate mesh parts move together.
 bindings=[(k,tracks[k.name]) for k in shape_keys if k.name in tracks]
 if bindings:
-    # Explicit plans own the shape-key animation; imported weight actions
-    # would otherwise overwrite manually assigned values at render evaluation.
+    # Imported weight animation would otherwise overwrite explicit values.
+    # For blended previews, only clear a datablock when the plan owns every
+    # named target on it. Skeletal/node animation is left intact.
     for mesh in shape_meshes:
-        if any(k.name in tracks for k in mesh.data.shape_keys.key_blocks):
-            mesh.data.shape_keys.animation_data_clear()
+        keys=mesh.data.shape_keys
+        target_names={k.name for k in keys.key_blocks if k!=keys.reference_key}
+        if target_names & set(tracks):
+            if animated and keys.animation_data is not None and not target_names<=set(tracks):
+                raise ValueError("Blended expression preview must own all animated targets on each affected mesh")
+            keys.animation_data_clear()
 def set_pose(i):
     if animated:scene.frame_set(start+i)
     if bindings:
@@ -101,6 +107,23 @@ for i,(direction,energy) in enumerate((((2,-4,5),1000),((-3,-1,2),650),((2,3,4),
     obj.location=center+Vector(direction)*span
     obj.rotation_euler=(center-obj.location).to_track_quat("-Z","Y").to_euler()
 frames=settings["frames"]
+particle_frames=settings.get("particle_frames") or [[] for _ in range(frames)]
+pool_size=max(map(len,particle_frames),default=0);particles=[]
+if pool_size:
+    # Shared geometry and emission material, fixed object pool across frames.
+    # Position is in Blender world coordinates; keep character framing stable.
+    import bmesh
+    mesh=bpy.data.meshes.new("Contact spark mesh");bm=bmesh.new()
+    bmesh.ops.create_icosphere(bm,subdivisions=1,radius=1.0)
+    bm.to_mesh(mesh);bm.free()
+    material=bpy.data.materials.new("Contact spark emission");material.use_nodes=True
+    nodes=material.node_tree.nodes;nodes.clear()
+    emission=nodes.new("ShaderNodeEmission");emission.inputs["Color"].default_value=(1,.34,.025,1)
+    emission.inputs["Strength"].default_value=8
+    material.node_tree.links.new(emission.outputs["Emission"],nodes.new("ShaderNodeOutputMaterial").inputs["Surface"])
+    mesh.materials.append(material)
+    for i in range(pool_size):
+        obj=bpy.data.objects.new("Contact spark "+str(i),mesh);scene.collection.objects.link(obj);particles.append(obj)
 base=Vector((2.8,-4,2.4))*span
 pose_signatures=set();shape_signatures=set()
 rigs=[o for o in scene.objects if o.type=="ARMATURE"]
@@ -111,23 +134,34 @@ for i in range(frames):
         pose_signatures.add(tuple(round(v,6) for o in rigs for bone in o.pose.bones for row in bone.matrix for v in row))
     if animated or bindings:
         shape_signatures.add(tuple(round(k.value,6) for k in shape_keys))
+    for j,obj in enumerate(particles):
+        if j>=len(particle_frames[i]):
+            obj.hide_render=True
+        else:
+            particle=particle_frames[i][j];obj.hide_render=False
+            obj.location=particle["position"]
+            radius=span*.04*math.sqrt(particle["opacity_milli"]/1000)
+            obj.scale=(radius,radius,radius)
     angle=math.radians(settings["orbit_degrees"])*i/max(1,frames-1)
     x,y,z=base
     camera.location=center+Vector((x*math.cos(angle)-y*math.sin(angle),x*math.sin(angle)+y*math.cos(angle),z))
     camera.rotation_euler=(center-camera.location).to_track_quat("-Z","Y").to_euler()
     scene.render.filepath=str(root/("preview.png" if frames==1 else f"frame_{i:03d}.png"))
     bpy.ops.render.render(write_still=True)
-(root/"report.json").write_text(json.dumps({"mesh_objects":len(meshes),"vertices":sum(len(o.data.vertices) for o in meshes),"armature_objects":len(rigs),"animated_pose_frames":len(pose_signatures) if rigs else 0,"morph_mesh_objects":len(shape_meshes),"morph_target_names":shape_names,"animated_morph_frames":len(shape_signatures) if shape_keys else 0,"bounds_scan_frames":bound_frames,"bounds_span":span,"bounds_min":list(lo),"bounds_max":list(hi),"animation_start_frame":start if animated else None}))
+(root/"report.json").write_text(json.dumps({"mesh_objects":len(meshes),"vertices":sum(len(o.data.vertices) for o in meshes),"armature_objects":len(rigs),"animated_pose_frames":len(pose_signatures) if rigs else 0,"morph_mesh_objects":len(shape_meshes),"morph_target_names":shape_names,"animated_morph_frames":len(shape_signatures) if shape_keys else 0,"bounds_scan_frames":bound_frames,"bounds_span":span,"bounds_min":list(lo),"bounds_max":list(hi),"animation_start_frame":start if animated else None,"particle_pool_objects":pool_size,"particle_frame_counts":[len(row) for row in particle_frames]}))
 """
 
 
 def render_glb_character_preview(asset_path, *, expected_sha256=None, output_path=None,
                                  resolution=(96,96), samples=2, timeout=60,
-                                 max_asset_bytes=64*1024*1024,frames=1,fps=24,orbit_degrees=45,animate=False,animation_offset_frames=0,expression_plan=None):
+                                 max_asset_bytes=64*1024*1024,frames=1,fps=24,orbit_degrees=45,animate=False,animation_offset_frames=0,expression_plan=None,particle_window=None):
     """Import and render one trusted local GLB, without overwriting outputs.
 
     A private snapshot is checked before Blender; external buffers and images
-    are rejected. This is a bounded preview, not a full untrusted-file sandbox.
+    are rejected. Explicit expression tracks may accompany imported motion:
+    the plan must own all shape targets on any affected animated datablock.
+    Particle windows use Blender world coordinates and 128 visible sparks
+    per frame at most. This is a bounded preview, not a full untrusted-file sandbox.
     """
     if (not isinstance(resolution,(tuple,list)) or len(resolution)!=2 or
         any(type(n) is not int or not 64<=n<=512 or n%2 for n in resolution) or
@@ -137,12 +171,11 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
     if (type(frames) is not int or not 1<=frames<=24 or type(fps) is not int or not 24<=fps<=60 or
         type(animate) is not bool or (animate and frames<2) or
         type(animation_offset_frames) is not int or not 0<=animation_offset_frames<=100000 or (not animate and animation_offset_frames!=0) or
-        type(orbit_degrees) not in (int,float) or not (0 if animate or expression_plan is not None else 1)<=abs(orbit_degrees)<=360 or
+        type(orbit_degrees) not in (int,float) or not (0 if animate or expression_plan is not None or particle_window is not None else 1)<=abs(orbit_degrees)<=360 or
         frames*resolution[0]*resolution[1]*samples>10000000):
         raise ValueError("Invalid GLB turntable budget")
     expression_tracks=None
     if expression_plan is not None:
-        if animate:raise ValueError("Explicit expression preview cannot combine imported animation")
         if (not isinstance(expression_plan,dict) or set(expression_plan)!={"schema_version","fps","frames","tracks"} or
             type(expression_plan["schema_version"]) is not int or expression_plan["schema_version"]!=1 or
             type(expression_plan["fps"]) is not int or expression_plan["fps"]!=fps or
@@ -155,6 +188,37 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
                 any(type(v) is not int or not 0<=v<=1000 for v in values)
                 for name,values in expression_tracks.items())):
             raise ValueError("Invalid expression plan tracks")
+    particle_frames=None
+    if particle_window is not None:
+        if (not isinstance(particle_window,dict) or set(particle_window)!={"schema_version","fps","start_frame","end_frame_exclusive","particle_frames"} or
+            type(particle_window["schema_version"]) is not int or particle_window["schema_version"]!=1 or
+            type(particle_window["fps"]) is not int or particle_window["fps"]!=fps or
+            type(particle_window["start_frame"]) is not int or type(particle_window["end_frame_exclusive"]) is not int or
+            particle_window["start_frame"]<0 or particle_window["end_frame_exclusive"]-particle_window["start_frame"]!=frames or
+            not isinstance(particle_window["particle_frames"],list) or len(particle_window["particle_frames"])!=frames):
+            raise ValueError("Invalid particle preview timeline")
+        particle_frames=[]
+        for i,row in enumerate(particle_window["particle_frames"]):
+            if (not isinstance(row,dict) or set(row)!={"schema_version","frame","fps","particles"} or
+                type(row["schema_version"]) is not int or row["schema_version"]!=1 or
+                type(row["fps"]) is not int or row["fps"]!=fps or
+                type(row["frame"]) is not int or row["frame"]!=particle_window["start_frame"]+i or
+                not isinstance(row["particles"],list) or len(row["particles"])>128):
+                raise ValueError("Invalid particle preview frame")
+            seen=set();visible=[]
+            for particle in row["particles"]:
+                if (not isinstance(particle,dict) or set(particle)!={"event_id","particle","position","opacity_milli"} or
+                    not isinstance(particle["event_id"],str) or not 1<=len(particle["event_id"])<=128 or
+                    type(particle["particle"]) is not int or not 0<=particle["particle"]<32 or
+                    type(particle["opacity_milli"]) is not int or not 0<=particle["opacity_milli"]<=1000 or
+                    not isinstance(particle["position"],(list,tuple)) or len(particle["position"])!=3 or
+                    any(type(v) not in (int,float) or not math.isfinite(v) or abs(v)>1e6 for v in particle["position"])):
+                    raise ValueError("Invalid particle preview data")
+                key=(particle["event_id"],particle["particle"])
+                if key in seen:raise ValueError("Duplicate particle preview identity")
+                seen.add(key)
+                if particle["opacity_milli"]:visible.append(particle)
+            particle_frames.append(visible)
     target=Path(output_path) if output_path is not None else None
     if target is not None and target.suffix.lower()!=(".png" if frames==1 else ".mp4"):
         raise ValueError("Unexpected GLB preview output extension")
@@ -184,7 +248,7 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
         root=Path(d)
         (root/"character.glb").write_bytes(raw)
         del raw
-        (root/"settings.json").write_text(json.dumps({"resolution":list(resolution),"samples":samples,"frames":frames,"orbit_degrees":orbit_degrees,"fps":fps,"animate":animate,"animation_offset_frames":animation_offset_frames,"expression_tracks":expression_tracks}))
+        (root/"settings.json").write_text(json.dumps({"resolution":list(resolution),"samples":samples,"frames":frames,"orbit_degrees":orbit_degrees,"fps":fps,"animate":animate,"animation_offset_frames":animation_offset_frames,"expression_tracks":expression_tracks,"particle_frames":particle_frames}))
         script=root/"preview.py";script.write_text(_SCRIPT)
         subprocess.run([exe,"-b","-t","2","--factory-startup","--disable-autoexec","--python-exit-code","1",
                         "--python",str(script),"--",str(root)],capture_output=True,check=True,timeout=timeout)
@@ -211,6 +275,6 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
                 "-show_entries","stream=codec_name,width,height,avg_frame_rate,nb_read_frames,pix_fmt","-of","json",str(output)],timeout=timeout))["streams"][0]
             actual=(probe["codec_name"],probe["width"],probe["height"],Fraction(probe["avg_frame_rate"]),int(probe["nb_read_frames"]),probe["pix_fmt"])
             if actual!=("h264",*resolution,Fraction(fps),frames,"yuv420p"):raise ValueError("Unexpected GLB turntable stream")
-            report.update(frames=frames,fps=fps,orbit_degrees=orbit_degrees,animated=animate or expression_tracks is not None,unique_rgb_frames=len(hashes),encoded_bytes=output.stat().st_size,codec="h264")
+            report.update(frames=frames,fps=fps,orbit_degrees=orbit_degrees,animated=animate or expression_tracks is not None or particle_frames is not None,unique_rgb_frames=len(hashes),encoded_bytes=output.stat().st_size,codec="h264")
         if target is not None:report["publication"]=_publish_verified_mp4(output,target)
         return report

@@ -61,17 +61,24 @@ class GLBPreviewTests(unittest.TestCase):
             matrix=add(struct.pack("<16f",*(1 if i%5==0 else 0 for i in range(16))),"MAT4",5126,1)
             times=add(struct.pack("<2f",0,0.125),"SCALAR",5126,2,min=[0],max=[.125])
             shifts=add(struct.pack("<6f",0,0,0,1.5,0,0),"VEC3",5126,2)
+            delta=add(struct.pack("<9f",0,0,0,0,0,0,0,.5,0),"VEC3",5126,3,min=[0,0,0],max=[0,.5,0])
+            smile=add(struct.pack("<2f",0,1),"SCALAR",5126,2)
             data={"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0,1]}],
                   "nodes":[{"mesh":0,"skin":0},{"name":"joint"}],
-                  "meshes":[{"primitives":[{"attributes":{"POSITION":pos,"JOINTS_0":joints,"WEIGHTS_0":weights}}]}],
+                  "meshes":[{"primitives":[{"attributes":{"POSITION":pos,"JOINTS_0":joints,"WEIGHTS_0":weights},"targets":[{"POSITION":delta}]}],"weights":[0],"extras":{"targetNames":["Smile"]}}],
                   "skins":[{"joints":[1],"inverseBindMatrices":matrix}],
-                  "animations":[{"samplers":[{"input":times,"output":shifts,"interpolation":"LINEAR"}],
-                    "channels":[{"sampler":0,"target":{"node":1,"path":"translation"}}]}],
+                  "animations":[{"samplers":[{"input":times,"output":shifts,"interpolation":"LINEAR"},{"input":times,"output":smile,"interpolation":"LINEAR"}],
+                    "channels":[{"sampler":0,"target":{"node":1,"path":"translation"}},{"sampler":1,"target":{"node":0,"path":"weights"}}]}],
                   "buffers":[{"byteLength":len(blob)}],"bufferViews":views,"accessors":accessors}
             raw=json.dumps(data).encode();raw+=b" "*(-len(raw)%4)
             body=struct.pack("<I4s",len(raw),b"JSON")+raw+struct.pack("<I4s",len(blob),b"BIN\0")+blob
             asset.write_bytes(struct.pack("<4sII",b"glTF",2,12+len(body))+body)
             r=render_glb_character_preview(asset,resolution=(64,64),samples=1,frames=3,fps=24,animate=True,orbit_degrees=0,animation_offset_frames=1,output_path=p/"rig.mp4")
+            plan={"schema_version":1,"fps":24,"frames":3,"tracks":{"Smile":[0,1000,0]}}
+            blended=render_glb_character_preview(asset,resolution=(64,64),samples=1,frames=3,fps=24,animate=True,orbit_degrees=0,animation_offset_frames=1,expression_plan=plan)
+            self.assertEqual((blended["animated_pose_frames"],blended["animated_morph_frames"],blended["frames"]),(3,2,3))
+            self.assertGreaterEqual(blended["unique_rgb_frames"],2)
+            self.assertEqual(blended["animation_start_frame"],r["animation_start_frame"])
             self.assertEqual((r["armature_objects"],r["animated_pose_frames"],r["frames"]),(1,3,3))
             self.assertGreaterEqual(r["unique_rgb_frames"],2)
             self.assertTrue(r["animated"])
@@ -119,3 +126,15 @@ class GLBPreviewTests(unittest.TestCase):
                 render_glb_character_preview(asset,frames=3,expression_plan={**plan,"tracks":{"Smile":[0,True,0]}})
             with self.assertRaisesRegex(ValueError,"expression plan timeline"):
                 render_glb_character_preview(asset,frames=2,expression_plan=plan)
+
+    def test_actual_emissive_particle_window_reuses_pool(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d);asset=p/"character.glb";sample(asset)
+            particles=[{"event_id":"contact-0","particle":0,"position":[0,-.8,.6],"opacity_milli":1000}]
+            rows=[{"schema_version":1,"fps":24,"frame":i,"particles":particles if i==10 else []} for i in (10,11)]
+            window={"schema_version":1,"fps":24,"start_frame":10,"end_frame_exclusive":12,"particle_frames":rows}
+            r=render_glb_character_preview(asset,resolution=(64,64),samples=1,frames=2,fps=24,orbit_degrees=0,particle_window=window)
+            self.assertEqual((r["particle_pool_objects"],r["particle_frame_counts"],r["unique_rgb_frames"]),(1,[1,0],2))
+            self.assertEqual(r["bounds_scan_frames"],1)
+            with self.assertRaisesRegex(ValueError,"particle preview frame"):
+                render_glb_character_preview(asset,frames=2,particle_window={**window,"particle_frames":[{**rows[0],"frame":0},rows[1]]})
