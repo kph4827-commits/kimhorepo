@@ -124,3 +124,23 @@ class SceneContractTests(unittest.TestCase):
             plan_character_expression_preview(req,{"Smile":[(0,0),(8,1000)]},frames=9)["tracks"]["Smile"])
         for options in ({"frames":769},{"frames":49,"max_frames_per_job":25}):
             with self.assertRaises(ValueError):plan_character_expression_jobs(req,{"Smile":[(0,0),(48,0)]},**options)
+
+    def test_expression_binding_preserves_job_ids_and_independent_shot_tracks(self):
+        from video_engine.story_scene_contract import build_frame_scene_contract,scene_render_jobs,build_character_generation_requests,bind_scene_expression_jobs
+        contract=build_frame_scene_contract(["A","B"],[Scene(Shot("one",2),("A",)),Scene(Shot("two",1),("A","B"))])
+        a,b=(row["id"] for row in contract["characters"]);s1,s2=(row["id"] for row in contract["scenes"])
+        req=build_character_generation_requests(contract,{a:{"prompt":"Original A","model_id":"local","dimension":"3d","required_morph_targets":["Smile"]},b:{"prompt":"Original B"}})
+        jobs=scene_render_jobs(contract,max_frames_per_job=24);before=json.dumps(jobs)
+        expressions={s1:{a:{"Smile":[(0,0),(47,1000)]}},s2:{a:{"Smile":[(0,0),(23,0)]}}}
+        result=bind_scene_expression_jobs(contract,jobs,req,expressions)
+        self.assertEqual((result["track_samples"],len(result["jobs"])),(72,3))
+        tracks=[result["jobs"][job["id"]]["characters"][a]["tracks"]["Smile"] for job in jobs]
+        self.assertEqual((tracks[0][-1],tracks[1][0],tracks[1][-1],tracks[2][0]),(489,511,1000,0))
+        self.assertEqual(json.dumps(jobs),before)
+        self.assertEqual(result,json.loads(json.dumps(result)))
+        with self.assertRaisesRegex(ValueError,"mapping"):
+            bind_scene_expression_jobs(contract,jobs,req,{s1:{b:{"Smile":[(0,0),(47,0)]}}})
+        with self.assertRaisesRegex(ValueError,"budget"):
+            bind_scene_expression_jobs(contract,jobs,req,expressions,max_track_samples=1)
+        with self.assertRaisesRegex(ValueError,"bounds"):
+            bind_scene_expression_jobs(contract,[{**jobs[0],"scene_start_frame":1},*jobs[1:]],req,expressions)
