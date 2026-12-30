@@ -160,7 +160,8 @@ camera.location=camera_target+base
 camera.rotation_euler=(camera_target-camera.location).to_track_quat("-Z","Y").to_euler()
 camera.data.type="ORTHO"
 w,h=settings["resolution"]
-camera.data.ortho_scale=span*2.15*max(w/h,h/w)
+default_scale=span*2.15*max(w/h,h/w)
+camera.data.ortho_scale=settings["camera_ortho_scale"] or default_scale
 camera.data.clip_end=max(100,span*20)
 scene.camera=camera
 frames=settings["frames"]
@@ -172,23 +173,32 @@ def place_camera(i):
     camera.rotation_euler=(target-camera.location).to_track_quat("-Z","Y").to_euler()
     return target
 coverage=None
-if settings["camera_min_margin"] is not None:
+if settings["camera_min_margin"] is not None or settings["camera_fit_margin"] is not None:
     # Project only eight corners of the already verified (or trusted fixed)
     # world-space box. No additional mesh/pose scan or rendered frame.
     frame=camera.data.view_frame(scene=scene)
     xl,xh=min(v.x for v in frame),max(v.x for v in frame)
     yl,yh=min(v.y for v in frame),max(v.y for v in frame)
     corners=[Vector((x,y,z)) for x in (lo.x,hi.x) for y in (lo.y,hi.y) for z in (lo.z,hi.z)]
-    worst=math.inf
+    horizontal=vertical=0.;worst_frame=0;worst_ratio=-1.;initial_scale=camera.data.ortho_scale
     for i in range(frames):
         place_camera(i);inverse=camera.rotation_euler.to_matrix().transposed()
         for corner in corners:
             local=inverse@(corner-camera.location);depth=-local.z
             u=(local.x-xl)/(xh-xl);v=(local.y-yl)/(yh-yl)
             if not camera.data.clip_start<=depth<=camera.data.clip_end:raise ValueError("Camera bounds outside depth clipping")
-            worst=min(worst,u,v,1-u,1-v)
-        if worst<settings["camera_min_margin"]:raise ValueError("Camera bounds outside requested margin")
-    coverage={"frames_checked":frames,"corners_checked":8*frames,"min_margin":worst,"required_margin":settings["camera_min_margin"]}
+            xratio=abs(2*u-1);yratio=abs(2*v-1)
+            horizontal=max(horizontal,xratio);vertical=max(vertical,yratio)
+            if max(xratio,yratio)>worst_ratio:worst_ratio=max(xratio,yratio);worst_frame=i
+    target=settings["camera_fit_margin"]
+    if target is not None:
+        factor=worst_ratio/(1-2*target)
+        camera.data.ortho_scale=initial_scale*factor*(1+1e-5)
+    factor=camera.data.ortho_scale/initial_scale
+    hmargin=(1-horizontal/factor)/2;vmargin=(1-vertical/factor)/2;worst=min(hmargin,vmargin)
+    required=settings["camera_min_margin"]
+    if (required is not None and worst<required) or (target is not None and worst+1e-6<target):raise ValueError("Camera bounds outside requested margin")
+    coverage={"frames_checked":frames,"corners_checked":8*frames,"min_margin":worst,"required_margin":required,"horizontal_margin":hmargin,"vertical_margin":vmargin,"worst_frame":worst_frame,"fit_margin":target}
 for i,(direction,energy,color) in enumerate(zip(((2,-4,5),(-3,-1,2),(2,3,4)),energies,colors)):
     light=bpy.data.lights.new("Preview light "+str(i),"AREA")
     light.energy=energy*span*span;light.size=span*2;light.color=color
@@ -236,13 +246,13 @@ for i in range(frames):
     if target_track:tracked_targets.append(list(camera_target))
     scene.render.filepath=str(root/("preview.png" if frames==1 else f"frame_{i:03d}.png"))
     bpy.ops.render.render(write_still=True)
-(root/"report.json").write_text(json.dumps({"mesh_objects":len(meshes),"vertices":sum(len(o.data.vertices) for o in meshes),"armature_objects":len(rigs),"animated_pose_frames":len(pose_signatures) if rigs else 0,"morph_mesh_objects":len(shape_meshes),"morph_target_names":shape_names,"animated_morph_frames":len(shape_signatures) if shape_keys else 0,"morph_target_unique_values":{name:len(values) for name,values in target_signatures.items()},"bounds_scan_frames":bound_frames,"bounds_fit_verified":verify_fixed,"particle_auto_bounds":particle_auto_bounds,"bounds_span":span,"camera_target":first_target,"camera_targets":tracked_targets,"camera_coverage":coverage,"bounds_min":list(lo),"bounds_max":list(hi),"animation_start_frame":start if animated else None,"particle_pool_objects":pool_size,"particle_frame_counts":[len(row) for row in particle_frames]}))
+(root/"report.json").write_text(json.dumps({"mesh_objects":len(meshes),"vertices":sum(len(o.data.vertices) for o in meshes),"armature_objects":len(rigs),"animated_pose_frames":len(pose_signatures) if rigs else 0,"morph_mesh_objects":len(shape_meshes),"morph_target_names":shape_names,"animated_morph_frames":len(shape_signatures) if shape_keys else 0,"morph_target_unique_values":{name:len(values) for name,values in target_signatures.items()},"bounds_scan_frames":bound_frames,"bounds_fit_verified":verify_fixed,"particle_auto_bounds":particle_auto_bounds,"bounds_span":span,"camera_target":first_target,"camera_targets":tracked_targets,"camera_coverage":coverage,"camera_ortho_scale":camera.data.ortho_scale,"default_camera_ortho_scale":default_scale,"bounds_min":list(lo),"bounds_max":list(hi),"animation_start_frame":start if animated else None,"particle_pool_objects":pool_size,"particle_frame_counts":[len(row) for row in particle_frames]}))
 """
 
 
 def render_glb_character_preview(asset_path, *, expected_sha256=None, output_path=None,
                                  resolution=(96,96), samples=2, timeout=60,
-                                 max_asset_bytes=64*1024*1024,frames=1,fps=24,orbit_degrees=45,animate=False,animation_offset_frames=0,expression_plan=None,particle_window=None,max_job_raw_rgb_bytes=None,max_job_pixel_samples=None,camera_bounds=None,lighting_preset="studio",material_mode="original",camera_view="three_quarter",camera_target_offset=(0.,0.,0.),camera_target_track=None,camera_min_margin=None,verify_fixed_camera_bounds=False,include_particle_camera_bounds=False):
+                                 max_asset_bytes=64*1024*1024,frames=1,fps=24,orbit_degrees=45,animate=False,animation_offset_frames=0,expression_plan=None,particle_window=None,max_job_raw_rgb_bytes=None,max_job_pixel_samples=None,camera_bounds=None,lighting_preset="studio",material_mode="original",camera_view="three_quarter",camera_target_offset=(0.,0.,0.),camera_target_track=None,camera_min_margin=None,verify_fixed_camera_bounds=False,include_particle_camera_bounds=False,camera_fit_margin=None,camera_ortho_scale=None):
     """Import and render one trusted local GLB, without overwriting outputs.
 
     A private snapshot is checked before Blender; external buffers and images
@@ -255,12 +265,16 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
     before rendering without changing the supplied framing.
     Optional automatic particle bounds cover sparks using the same final-span
     sphere radius; fixed camera bounds remain caller-controlled.
+    Optional fit margin adjusts orthographic scale over all projected corners.
+    Reuse a measured explicit scale across jobs to avoid shot zoom jumps.
     Particle windows use Blender world coordinates and 128 visible sparks
     per frame at most. This is a bounded preview, not a full untrusted-file sandbox.
     """
     if type(include_particle_camera_bounds) is not bool or (include_particle_camera_bounds and (camera_bounds is not None or particle_window is None)):raise ValueError("Automatic particle bounds require a particle window and no fixed camera bounds")
     if type(verify_fixed_camera_bounds) is not bool or (verify_fixed_camera_bounds and camera_bounds is None):raise ValueError("Fixed bounds verification requires camera bounds")
     if camera_min_margin is not None and (type(camera_min_margin) not in (int,float) or not math.isfinite(camera_min_margin) or not 0<=camera_min_margin<=.25):raise ValueError("Invalid camera coverage margin")
+    if camera_fit_margin is not None and (type(camera_fit_margin) not in (int,float) or not math.isfinite(camera_fit_margin) or not 0<=camera_fit_margin<=.25 or (camera_min_margin is not None and camera_fit_margin<camera_min_margin)):raise ValueError("Invalid camera fit margin")
+    if camera_ortho_scale is not None and (type(camera_ortho_scale) not in (int,float) or not math.isfinite(camera_ortho_scale) or not 1e-6<=camera_ortho_scale<=1e7 or camera_fit_margin is not None):raise ValueError("Invalid explicit camera scale")
     def valid_offset(row):
         return isinstance(row,(tuple,list)) and len(row)==3 and all(type(v) in (int,float) and math.isfinite(v) and abs(v)<=.25 for v in row)
     if not valid_offset(camera_target_offset):
@@ -385,7 +399,7 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
         root=Path(d)
         (root/"character.glb").write_bytes(raw)
         del raw
-        (root/"settings.json").write_text(json.dumps({"resolution":list(resolution),"samples":samples,"frames":frames,"orbit_degrees":orbit_degrees,"fps":fps,"animate":animate,"animation_offset_frames":animation_offset_frames,"expression_tracks":expression_tracks,"particle_frames":particle_frames,"camera_bounds":camera_bounds,"lighting_preset":lighting_preset,"material_mode":material_mode,"camera_view":camera_view,"camera_target_offset":list(camera_target_offset),"camera_target_track":camera_target_track,"camera_min_margin":camera_min_margin,"verify_fixed_camera_bounds":verify_fixed_camera_bounds,"spark_radius_fraction":_SPARK_RADIUS_FRACTION,"particle_envelope":list(particle_envelopes.values())}))
+        (root/"settings.json").write_text(json.dumps({"resolution":list(resolution),"samples":samples,"frames":frames,"orbit_degrees":orbit_degrees,"fps":fps,"animate":animate,"animation_offset_frames":animation_offset_frames,"expression_tracks":expression_tracks,"particle_frames":particle_frames,"camera_bounds":camera_bounds,"lighting_preset":lighting_preset,"material_mode":material_mode,"camera_view":camera_view,"camera_target_offset":list(camera_target_offset),"camera_target_track":camera_target_track,"camera_min_margin":camera_min_margin,"camera_fit_margin":camera_fit_margin,"camera_ortho_scale":camera_ortho_scale,"verify_fixed_camera_bounds":verify_fixed_camera_bounds,"spark_radius_fraction":_SPARK_RADIUS_FRACTION,"particle_envelope":list(particle_envelopes.values())}))
         script=root/"preview.py";script.write_text(_SCRIPT)
         subprocess.run([exe,"-b","-t","2","--factory-startup","--disable-autoexec","--python-exit-code","1",
                         "--python",str(script),"--",str(root)],capture_output=True,check=True,timeout=timeout)

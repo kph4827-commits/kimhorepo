@@ -344,3 +344,24 @@ class GLBPreviewTests(unittest.TestCase):
             self.assertLess(r["bounds_max"][0],3+.04*r["bounds_span"])
             self.assertAlmostEqual(r["bounds_min"][0],-.7,places=5)
 
+    @unittest.skipUnless(shutil.which("blender"),"Blender required")
+    def test_adaptive_camera_scale_fits_margin_and_supports_fixed_reuse(self):
+        with tempfile.TemporaryDirectory() as d:
+            asset=Path(d)/"asset.glb";sample(asset)
+            opts=dict(resolution=(96,64),samples=1,camera_view="front",camera_bounds=[[-1,-1,-1],[1,1,1]],camera_target_offset=(.1,0,0),camera_min_margin=.1)
+            fitted=render_glb_character_preview(asset,camera_fit_margin=.1,**opts)
+            self.assertLess(fitted["camera_ortho_scale"],fitted["default_camera_ortho_scale"])
+            coverage=fitted["camera_coverage"]
+            self.assertAlmostEqual(coverage["min_margin"],.1,places=4)
+            self.assertGreaterEqual(coverage["horizontal_margin"],.1)
+            self.assertGreaterEqual(coverage["vertical_margin"],.1)
+            self.assertEqual((coverage["corners_checked"],coverage["worst_frame"]),(8,0))
+            reused=render_glb_character_preview(asset,camera_ortho_scale=fitted["camera_ortho_scale"],**opts)
+            self.assertEqual(reused["camera_ortho_scale"],fitted["camera_ortho_scale"])
+            self.assertAlmostEqual(reused["camera_coverage"]["min_margin"],coverage["min_margin"],places=6)
+            self.assertEqual(reused["bounds_scan_frames"],0)
+        with self.assertRaisesRegex(ValueError,"camera fit margin"):
+            render_glb_character_preview("missing.glb",camera_fit_margin=.05,camera_min_margin=.1)
+        with self.assertRaisesRegex(ValueError,"explicit camera scale"):
+            render_glb_character_preview("missing.glb",camera_fit_margin=.1,camera_ortho_scale=2)
+
