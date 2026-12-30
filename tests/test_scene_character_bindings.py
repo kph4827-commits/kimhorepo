@@ -230,7 +230,10 @@ class SceneCharacterBindingTests(unittest.TestCase):
             if req["seed"]==3:data["nodes"]=[{}]
             if req["seed"]==5:
                 data["meshes"][0]["primitives"]*=2 # shared accessor must be scanned only once
-            raw=json.dumps(data).encode();raw+=b" "*(-len(raw)%4);binary=struct.pack("<18f",0,0,0,1,0,0,0,1,0,0,0,0,0,0,0,0,float("nan") if req["seed"]==4 else .3,0)
+            if req["seed"] in (7,8,9):
+                data["meshes"][0]["primitives"][0]["targets"][0]["NORMAL"]=0 if req["seed"]==7 else 1
+            if req["seed"]==8:data["meshes"][0]["primitives"][0]["targets"][0]["TANGENT"]=99
+            raw=json.dumps(data).encode();raw+=b" "*(-len(raw)%4);binary=struct.pack("<18f",float("inf") if req["seed"]==6 else 0,0,0,1,0,0,0,1,0,0,0,0,0,0,0,0,float("nan") if req["seed"] in (4,9) else .3,0)
             body=struct.pack("<I4s",len(raw),b"JSON")+raw+struct.pack("<I4s",len(binary),b"BIN\0")+binary
             (root/"character.glb").write_bytes(struct.pack("<4sII",b"glTF",2,12+len(body))+body)
         with tempfile.TemporaryDirectory() as d:
@@ -255,4 +258,14 @@ class SceneCharacterBindingTests(unittest.TestCase):
             shared=c.materialize_character_assets(d,"character_a","original",5,**opts,required_morph_targets=["Smile"])
             self.assertEqual(shared["glb_capabilities"]["morph_accessors_checked"],1)
             self.assertEqual(shared["glb_capabilities"]["morph_vertices_checked"],3)
-            self.assertEqual(calls,[1,2,3,4,4,5])
+            self.assertEqual(shared["glb_capabilities"]["base_position_vertices_checked"],3)
+            self.assertEqual(shared["glb_capabilities"]["unique_payload_accessors_checked"],2)
+            for seed in (6,9):
+                with self.assertRaisesRegex(ValueError,"Non-finite character morph payload"):
+                    c.materialize_character_assets(d,"character_a","original",seed,**opts,required_morph_targets=["Smile"])
+            with self.assertRaisesRegex(ValueError,"Invalid character morph payload accessor"):
+                c.materialize_character_assets(d,"character_a","original",8,**opts,required_morph_targets=["Smile"])
+            reused=c.materialize_character_assets(d,"character_a","original",7,**opts,required_morph_targets=["Smile"])
+            self.assertEqual(reused["glb_capabilities"]["morph_accessors_checked"],2)
+            self.assertEqual(reused["glb_capabilities"]["unique_payload_accessors_checked"],2)
+            self.assertEqual(calls,[1,2,3,4,4,5,6,9,8,7])
