@@ -117,18 +117,17 @@ for i in range(bound_frames):
 span=max(hi-lo)
 if not math.isfinite(span) or not 0<span<=1e5:raise ValueError("Invalid imported bounds")
 particle_auto_bounds=None
-envelope=settings["particle_envelope"]
-if envelope is not None:
-    f=settings["spark_radius_fraction"]*math.sqrt(envelope["peak"]/1000)
-    pmin,pmax=envelope["min"],envelope["max"]
-    final_span=max(max(b-a,(q-p)/(1-2*f),(q-a)/(1-f),(b-p)/(1-f)) for a,b,p,q in zip(lo,hi,pmin,pmax))
-    pad=final_span*f
+envelopes=settings["particle_envelope"]
+if envelopes:
+    boxes=[(lo,hi,0.)]+[(r["min"],r["max"],settings["spark_radius_fraction"]*math.sqrt(r["peak"]/1000)) for r in envelopes]
+    final_span=max((b[k]-a[k])/(1-f-g) for a,_,f in boxes for _,b,g in boxes for k in range(3))
+    pad=final_span*max(f for _,_,f in boxes)
     # Small numerical guard for Blender single-precision world coordinates.
     tol=max(1e-7,final_span*1e-6)
-    lo=Vector([min(a,p-pad-tol) for a,p in zip(lo,pmin)]);hi=Vector([max(b,q+pad+tol) for b,q in zip(hi,pmax)])
+    lo=Vector([min(a[k]-f*final_span-(tol if f else 0) for a,_,f in boxes) for k in range(3)]);hi=Vector([max(b[k]+f*final_span+(tol if f else 0) for _,b,f in boxes) for k in range(3)])
     span=max(hi-lo)
     if not math.isfinite(span) or not 0<span<=1e5:raise ValueError("Invalid particle-inclusive bounds")
-    particle_auto_bounds={"visible_rows":envelope["rows"],"radius_padding":pad,"numeric_guard":tol}
+    particle_auto_bounds={"visible_rows":sum(r["rows"] for r in envelopes),"radius_padding":pad,"numeric_guard":tol,"opacity_envelope_count":len(envelopes)}
 center=(lo+hi)/2
 scene=bpy.context.scene
 scene.render.engine="CYCLES"
@@ -312,7 +311,7 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
                 any(type(v) is not int or not 0<=v<=1000 for v in values)
                 for name,values in expression_tracks.items())):
             raise ValueError("Invalid expression plan tracks")
-    particle_frames=None;verified_particles=0;particle_envelope=None
+    particle_frames=None;verified_particles=0;particle_envelopes={}
     if verify_fixed_camera_bounds:
         lo,hi=camera_bounds;span=max(b-a for a,b in zip(lo,hi));tol=max(1e-7,span*1e-6)
     if particle_window is not None:
@@ -349,12 +348,12 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
                         if any(v-radius<a-tol or v+radius>b+tol for v,a,b in zip(particle["position"],lo,hi)):raise ValueError("Fixed camera bounds do not contain visible spark radius")
                         verified_particles+=1
                     if include_particle_camera_bounds:
-                        p=particle["position"];opacity=particle["opacity_milli"]
-                        if particle_envelope is None:particle_envelope={"min":list(p),"max":list(p),"peak":opacity,"rows":1}
+                        p=particle["position"];opacity=particle["opacity_milli"];band=(opacity-1)//250
+                        if band not in particle_envelopes:particle_envelopes[band]={"min":list(p),"max":list(p),"peak":opacity,"rows":1}
                         else:
-                            for k in range(3):
-                                particle_envelope["min"][k]=min(particle_envelope["min"][k],p[k]);particle_envelope["max"][k]=max(particle_envelope["max"][k],p[k])
-                            particle_envelope["peak"]=max(particle_envelope["peak"],opacity);particle_envelope["rows"]+=1
+                            envelope=particle_envelopes[band]
+                            for k in range(3):envelope["min"][k]=min(envelope["min"][k],p[k]);envelope["max"][k]=max(envelope["max"][k],p[k])
+                            envelope["peak"]=max(envelope["peak"],opacity);envelope["rows"]+=1
                     visible.append(particle)
             particle_frames.append(visible)
     target=Path(output_path) if output_path is not None else None
@@ -386,7 +385,7 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
         root=Path(d)
         (root/"character.glb").write_bytes(raw)
         del raw
-        (root/"settings.json").write_text(json.dumps({"resolution":list(resolution),"samples":samples,"frames":frames,"orbit_degrees":orbit_degrees,"fps":fps,"animate":animate,"animation_offset_frames":animation_offset_frames,"expression_tracks":expression_tracks,"particle_frames":particle_frames,"camera_bounds":camera_bounds,"lighting_preset":lighting_preset,"material_mode":material_mode,"camera_view":camera_view,"camera_target_offset":list(camera_target_offset),"camera_target_track":camera_target_track,"camera_min_margin":camera_min_margin,"verify_fixed_camera_bounds":verify_fixed_camera_bounds,"spark_radius_fraction":_SPARK_RADIUS_FRACTION,"particle_envelope":particle_envelope}))
+        (root/"settings.json").write_text(json.dumps({"resolution":list(resolution),"samples":samples,"frames":frames,"orbit_degrees":orbit_degrees,"fps":fps,"animate":animate,"animation_offset_frames":animation_offset_frames,"expression_tracks":expression_tracks,"particle_frames":particle_frames,"camera_bounds":camera_bounds,"lighting_preset":lighting_preset,"material_mode":material_mode,"camera_view":camera_view,"camera_target_offset":list(camera_target_offset),"camera_target_track":camera_target_track,"camera_min_margin":camera_min_margin,"verify_fixed_camera_bounds":verify_fixed_camera_bounds,"spark_radius_fraction":_SPARK_RADIUS_FRACTION,"particle_envelope":list(particle_envelopes.values())}))
         script=root/"preview.py";script.write_text(_SCRIPT)
         subprocess.run([exe,"-b","-t","2","--factory-startup","--disable-autoexec","--python-exit-code","1",
                         "--python",str(script),"--",str(root)],capture_output=True,check=True,timeout=timeout)

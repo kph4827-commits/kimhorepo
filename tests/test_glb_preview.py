@@ -331,3 +331,16 @@ class GLBPreviewTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"Automatic particle bounds"):
                 render_glb_character_preview("missing.glb",particle_window=window,include_particle_camera_bounds=True,camera_bounds=[[-1,-1,-1],[1,1,1]])
 
+    @unittest.skipUnless(shutil.which("blender"),"Blender required")
+    def test_auto_particle_opacity_envelopes_preserve_far_faded_edge(self):
+        with tempfile.TemporaryDirectory() as d:
+            asset=Path(d)/"asset.glb";sample(asset)
+            particles=[{"event_id":"hit","particle":0,"position":[3,0,0],"opacity_milli":250},{"event_id":"hit","particle":1,"position":[0,0,0],"opacity_milli":1000}]
+            window={"schema_version":1,"fps":24,"start_frame":0,"end_frame_exclusive":1,"particle_frames":[{"schema_version":1,"fps":24,"frame":0,"particles":particles}]}
+            r=render_glb_character_preview(asset,resolution=(64,64),samples=1,particle_window=window,include_particle_camera_bounds=True,camera_min_margin=.05)
+            self.assertEqual(r["particle_auto_bounds"]["opacity_envelope_count"],2)
+            self.assertEqual(r["particle_auto_bounds"]["visible_rows"],2)
+            self.assertGreaterEqual(r["bounds_max"][0]+1e-6,3+.02*r["bounds_span"])
+            self.assertLess(r["bounds_max"][0],3+.04*r["bounds_span"])
+            self.assertAlmostEqual(r["bounds_min"][0],-.7,places=5)
+
