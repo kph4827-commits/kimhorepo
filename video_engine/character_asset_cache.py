@@ -72,7 +72,7 @@ def _check_image(path, formats):
         image.load()
 
 
-def _check_format(path):
+def _check_format(path,*,verify_skin_weights=False):
     """Validate PNG decode and GLB container metadata, not artistic quality."""
     if path.suffix == ".png":
         _check_image(path, ["PNG"])
@@ -98,7 +98,7 @@ def _check_format(path):
                     type(buffers[0].get("byteLength")) is not int or buffers[0]["byteLength"]<1 or
                     not isinstance(images,list) or any(not isinstance(image,dict) or "uri" in image for image in images)):
                 raise ValueError("GLB must contain self-contained character resources")
-            binary_length=None
+            binary_length=None;binary_start=None
             while f.tell() < length:
                 chunk = f.read(8)
                 if len(chunk) != 8:
@@ -108,16 +108,16 @@ def _check_format(path):
                     raise ValueError("Invalid GLB chunk length")
                 if kind==b"BIN\0":
                     if binary_length is not None:raise ValueError("Duplicate GLB binary chunk")
-                    binary_length=size
+                    binary_length=size;binary_start=f.tell()
                 f.seek(size, os.SEEK_CUR)
             if binary_length is None or not buffers[0]["byteLength"]<=binary_length<=buffers[0]["byteLength"]+3:
                 raise ValueError("GLB binary buffer length mismatch")
-            return _glb_capabilities(data)
+            return _glb_capabilities(data,skin_reader=(f,binary_start) if verify_skin_weights else None)
 
 
-def _glb_capabilities(data):
+def _glb_capabilities(data,*,skin_reader=None):
     """Conservative metadata contract: linked skin, joints, dense binary ranges.
-    Does not certify vertex weights, hierarchy, or quality of motion.
+    Optional bounded payload checks validate supported dense skin weights; hierarchy and motion not certified.
     """
     nodes=data.get("nodes",[]);skins=data.get("skins",[]);meshes=data["meshes"]
     def index(value,rows):
@@ -128,6 +128,7 @@ def _glb_capabilities(data):
         if "sparse" in accessor or not isinstance(views,list) or not index(accessor.get("bufferView"),views):return False
         view=views[accessor["bufferView"]]
         if not isinstance(view,dict) or type(view.get("buffer")) is not int or view["buffer"]!=0:return False
+        if type(accessor.get("componentType")) is not int or not isinstance(accessor.get("type"),str):return False
         component={5121:1,5123:2,5126:4}.get(accessor.get("componentType"))
         width={"VEC3":3,"VEC4":4}.get(accessor.get("type"))
         if component is None or width is None:return False
@@ -137,6 +138,30 @@ def _glb_capabilities(data):
         if start+length>buffer_bytes or (start+offset)%component or stride<elem or stride%component:return False
         if "byteStride" in view and (stride%4 or not 4<=stride<=252):return False
         return offset+(accessor["count"]-1)*stride+elem<=length
+    checked_vertices=0;weight_checks={};all_weights=True
+    def check_primitive_weights(primitive,accessors,joints):
+        nonlocal checked_vertices
+        attrs=primitive["attributes"];joint=accessors[attrs["JOINTS_0"]];weight=accessors[attrs["WEIGHTS_0"]]
+        count=joint["count"]
+        if checked_vertices+count>250000:return False
+        checked_vertices+=count
+        stream,base=skin_reader
+        def layout(accessor):
+            view=views[accessor["bufferView"]]
+            fmt=struct.Struct("<4"+{5121:"B",5123:"H",5126:"f"}[accessor["componentType"]])
+            return base+view.get("byteOffset",0)+accessor.get("byteOffset",0),view.get("byteStride",fmt.size),fmt
+        jo,js,jf=layout(joint);wo,ws,wf=layout(weight)
+        scale={5121:255.,5123:65535.,5126:1.}[weight["componentType"]]
+        tolerance=max(.001,2/scale) if scale!=1 else .001
+        for start in range(0,count,1024):
+            n=min(1024,count-start)
+            stream.seek(jo+start*js);jr=stream.read((n-1)*js+jf.size)
+            stream.seek(wo+start*ws);wr=stream.read((n-1)*ws+wf.size)
+            if len(jr)!=(n-1)*js+jf.size or len(wr)!=(n-1)*ws+wf.size:return False
+            for i in range(n):
+                indices=jf.unpack_from(jr,i*js);weights=tuple(v/scale for v in wf.unpack_from(wr,i*ws))
+                if any(j>=len(joints) for j in indices) or any(not isfinite(v) or not 0<=v<=1 for v in weights) or abs(sum(weights)-1)>tolerance:return False
+        return True
     linked=set();joint_nodes=set()
     if isinstance(nodes,list) and isinstance(skins,list):
         for node in nodes:
@@ -162,7 +187,13 @@ def _glb_capabilities(data):
                     (weight.get("componentType") in (5121,5123) and weight.get("normalized") is True)))
             if not all(skinned_primitive(p) for p in primitives):continue
             linked.add(node["skin"]);joint_nodes.update(joints)
-    return {"schema_version":1,"mesh_count":len(meshes),"linked_skin_count":len(linked),"joint_node_count":len(joint_nodes),"rig_metadata_present":bool(linked)}
+            if skin_reader is not None:
+                key=(node["mesh"],node["skin"])
+                if key not in weight_checks:weight_checks[key]=all(check_primitive_weights(p,accessors,joints) for p in primitives)
+                all_weights &= weight_checks[key]
+    result={"schema_version":1,"mesh_count":len(meshes),"linked_skin_count":len(linked),"joint_node_count":len(joint_nodes),"rig_metadata_present":bool(linked)}
+    if skin_reader is not None:result.update(skin_weights_valid=bool(linked) and all_weights,skin_weight_vertices_checked=checked_vertices)
+    return result
 
 
 
@@ -202,7 +233,7 @@ def procedural_character_preview(request, output_dir, reference_path):
         image.save(root / (view + ".png"), format="PNG")
 
 
-def _read_character_asset(root, key, max_asset_bytes, *, expected_request=None, hit=True):
+def _read_character_asset(root, key, max_asset_bytes, *, expected_request=None, hit=True,verify_skin_weights=False):
     """Read a verified artifact bundle by canonical identity."""
     if not isinstance(key,str) or not re.fullmatch(r"[0-9a-f]{64}",key):
         raise ValueError("Invalid character cache key")
@@ -236,7 +267,7 @@ def _read_character_asset(root, key, max_asset_bytes, *, expected_request=None, 
         # Legacy entries may predate the self-contained GLB policy. Recheck
         # only the bounded GLB metadata; PNGs retain fingerprint-only reuse.
         if name=="character.glb":
-            capabilities=_check_format(dest/name)
+            capabilities=_check_format(dest/name,verify_skin_weights=verify_skin_weights)
     result={"cache_key":key,"character_id":request["character_id"],"cache_hit":hit,
             "manifest":manifest,"assets":{name:dest/name for name in names}}
     if capabilities is not None:result["glb_capabilities"]=capabilities
@@ -264,7 +295,7 @@ def materialize_character_assets(cache_root, character_id, prompt, seed, *,
                                  dimension="2d", views=_VIEWS, outfit_color=None,
                                  reference_path=None, generator=None,
                                  cache_only=False, max_asset_bytes=_MAX_ASSET_BYTES,
-                                 lease_store=None, lease_owner=None, lease_ttl=60.,require_rig_metadata=False):
+                                 lease_store=None, lease_owner=None, lease_ttl=60.,require_rig_metadata=False,require_skin_weights=False):
     """Return verified assets keyed by exact request and model version.
 
     Generator signature: (request_dict, private_output_dir, local_reference).
@@ -277,6 +308,7 @@ def materialize_character_assets(cache_root, character_id, prompt, seed, *,
     """
     if type(cache_only) is not bool or type(max_asset_bytes) is not int or not 1 <= max_asset_bytes <= _MAX_ASSET_BYTES:
         raise ValueError("Invalid character cache budget")
+    if type(require_skin_weights) is not bool or (require_skin_weights and not require_rig_metadata):raise ValueError("Skin weights require rig metadata policy")
     if type(require_rig_metadata) is not bool or (require_rig_metadata and dimension!="3d"):
         raise ValueError("Invalid required character rig policy")
     if lease_store is not None:
@@ -302,9 +334,10 @@ def materialize_character_assets(cache_root, character_id, prompt, seed, *,
     def check_rig(capabilities):
         if require_rig_metadata and not (capabilities or {}).get("rig_metadata_present"):
             raise ValueError("Character asset rig metadata missing")
+        if require_skin_weights and not (capabilities or {}).get("skin_weights_valid"):raise ValueError("Character skin weights invalid")
 
     def read(hit):
-        result=_read_character_asset(root,key,max_asset_bytes,expected_request=request,hit=hit)
+        result=_read_character_asset(root,key,max_asset_bytes,expected_request=request,hit=hit,verify_skin_weights=require_skin_weights)
         check_rig(result.get("glb_capabilities"))
         return result
 
@@ -340,7 +373,7 @@ def materialize_character_assets(cache_root, character_id, prompt, seed, *,
             for name in names:
                 path = staged / name
                 data = fingerprint_stage_artifact(path, max_bytes=remaining)
-                inspected=_check_format(path)
+                inspected=_check_format(path,verify_skin_weights=require_skin_weights)
                 if name=="character.glb":capabilities=inspected
                 if not verify_stage_artifact(path, data, max_bytes=remaining):
                     raise ValueError("Character asset changed during validation")
@@ -366,7 +399,8 @@ def materialize_character_assets(cache_root, character_id, prompt, seed, *,
         return result
 
 
-def _validate_scene_asset_policy(max_total_asset_bytes,required_dimension,require_rig_metadata):
+def _validate_scene_asset_policy(max_total_asset_bytes,required_dimension,require_rig_metadata,require_skin_weights=False):
+    if type(require_skin_weights) is not bool or (require_skin_weights and not require_rig_metadata):raise ValueError("Skin weights require rig metadata policy")
     if type(max_total_asset_bytes) is not int or not 1<=max_total_asset_bytes<=_MAX_ASSET_BYTES:
         raise ValueError("Invalid character scene byte budget")
     if type(require_rig_metadata) is not bool or (require_rig_metadata and required_dimension=="2d"):
@@ -402,7 +436,7 @@ def _scene_character_rows(scene_contract,bindings):
     return used,rows
 
 
-def _build_scene_character_plan(used,rows,load_bundle,*,max_total_asset_bytes,required_dimension,require_rig_metadata):
+def _build_scene_character_plan(used,rows,load_bundle,*,max_total_asset_bytes,required_dimension,require_rig_metadata,require_skin_weights=False):
     assets={};remaining=max_total_asset_bytes;cache_hits=0
     for cid in sorted(used):
         bundle=load_bundle(cid,remaining)
@@ -415,6 +449,7 @@ def _build_scene_character_plan(used,rows,load_bundle,*,max_total_asset_bytes,re
         capability=bundle.get("glb_capabilities",{})
         if require_rig_metadata and not capability.get("rig_metadata_present"):
             raise ValueError("Character asset rig metadata missing")
+        if require_skin_weights and not capability.get("skin_weights_valid"):raise ValueError("Character skin weights invalid")
         files=manifest["assets"]
         remaining-=sum(data["bytes"] for data in files.values())
         assets[cid]={"cache_key":bundle["cache_key"],"dimension":manifest["request"]["dimension"],"assets":files}
@@ -423,21 +458,22 @@ def _build_scene_character_plan(used,rows,load_bundle,*,max_total_asset_bytes,re
             "scenes":rows,"verified_characters":len(assets),"asset_bytes":max_total_asset_bytes-remaining}
     if required_dimension is not None:result["required_dimension"]=required_dimension
     if require_rig_metadata:result["require_rig_metadata"]=True
+    if require_skin_weights:result["require_skin_weights"]=True
     return result,cache_hits
 
 
 
-def bind_scene_character_assets(cache_root,scene_contract,bindings,*,max_total_asset_bytes=_MAX_ASSET_BYTES,required_dimension=None,require_rig_metadata=False):
+def bind_scene_character_assets(cache_root,scene_contract,bindings,*,max_total_asset_bytes=_MAX_ASSET_BYTES,required_dimension=None,require_rig_metadata=False,require_skin_weights=False):
     """Resolve a storyboard's cast into a JSON-ready, verified asset plan."""
-    _validate_scene_asset_policy(max_total_asset_bytes,required_dimension,require_rig_metadata)
+    _validate_scene_asset_policy(max_total_asset_bytes,required_dimension,require_rig_metadata,require_skin_weights)
     used,rows=_scene_character_rows(scene_contract,bindings)
-    result,_=_build_scene_character_plan(used,rows,lambda cid,budget:_read_character_asset(cache_root,bindings[cid],budget),
-        max_total_asset_bytes=max_total_asset_bytes,required_dimension=required_dimension,require_rig_metadata=require_rig_metadata)
+    result,_=_build_scene_character_plan(used,rows,lambda cid,budget:_read_character_asset(cache_root,bindings[cid],budget,verify_skin_weights=require_skin_weights),
+        max_total_asset_bytes=max_total_asset_bytes,required_dimension=required_dimension,require_rig_metadata=require_rig_metadata,require_skin_weights=require_skin_weights)
     return result
 
 
 def materialize_scene_character_assets(cache_root,scene_contract,requests,*,generators=None,cache_only=False,
-        max_total_asset_bytes=_MAX_ASSET_BYTES,required_dimension=None,require_rig_metadata=False,
+        max_total_asset_bytes=_MAX_ASSET_BYTES,required_dimension=None,require_rig_metadata=False,require_skin_weights=False,
         lease_store=None,lease_owner=None):
     """Generate or reuse one bundle per unique used character and return a portable scene plan.
 
@@ -446,7 +482,7 @@ def materialize_scene_character_assets(cache_root,scene_contract,requests,*,gene
     Already verified bundles are consumed once, not re-read by the binder.
     Valid immutable entries survive a later character failure for safe retry.
     """
-    _validate_scene_asset_policy(max_total_asset_bytes,required_dimension,require_rig_metadata)
+    _validate_scene_asset_policy(max_total_asset_bytes,required_dimension,require_rig_metadata,require_skin_weights)
     used,rows=_scene_character_rows(scene_contract,requests)
     if type(cache_only) is not bool or (generators is not None and (not isinstance(generators,dict) or
             any(not isinstance(k,str) or not callable(v) for k,v in generators.items()))):
@@ -468,8 +504,8 @@ def materialize_scene_character_assets(cache_root,scene_contract,requests,*,gene
     def load(cid,budget):
         r=requests[cid];model=r.get("model_id",_CPU_MODEL)
         return materialize_character_assets(cache_root,cid,**r,generator=generators.get(model),
-                cache_only=cache_only,max_asset_bytes=budget,lease_store=lease_store,lease_owner=lease_owner,require_rig_metadata=require_rig_metadata)
+                cache_only=cache_only,max_asset_bytes=budget,lease_store=lease_store,lease_owner=lease_owner,require_rig_metadata=require_rig_metadata,require_skin_weights=require_skin_weights)
     plan,hits=_build_scene_character_plan(used,rows,load,max_total_asset_bytes=max_total_asset_bytes,
-        required_dimension=required_dimension,require_rig_metadata=require_rig_metadata)
+        required_dimension=required_dimension,require_rig_metadata=require_rig_metadata,require_skin_weights=require_skin_weights)
     plan.update(generated_characters=len(used)-hits,cache_hits=hits)
     return plan

@@ -83,12 +83,15 @@ class SceneCharacterBindingTests(unittest.TestCase):
             if req["seed"]==3:data["accessors"][2]["count"]=2
             if req["seed"]==4:data["bufferViews"][2]["byteOffset"]=60
             raw=json.dumps(data).encode();raw+=b" "*(-len(raw)%4)
-            binary=struct.pack("<9f",0,0,0,1,0,0,0,1,0)+bytes(12)+struct.pack("<12f",*([1,0,0,0]*3))
+            indices=bytes([2]+[0]*11) if req["seed"]==5 else bytes(12)
+            weights=[.5,0,0,0]*3 if req["seed"]==6 else [1,0,0,0]*3
+            binary=struct.pack("<9f",0,0,0,1,0,0,0,1,0)+indices+struct.pack("<12f",*weights)
             payload=struct.pack("<I4s",len(raw),b"JSON")+raw+struct.pack("<I4s",len(binary),b"BIN\0")+binary
             (root/"character.glb").write_bytes(struct.pack("<4sII",b"glTF",2,12+len(payload))+payload)
         with tempfile.TemporaryDirectory() as d:
             opts=dict(dimension="3d",model_id="rig-metadata-fixture",views=["front"],generator=generator)
-            a=c.materialize_character_assets(d,"character_a","explorer",1,**opts,require_rig_metadata=True)
+            a=c.materialize_character_assets(d,"character_a","explorer",1,**opts,require_rig_metadata=True,require_skin_weights=True)
+            self.assertEqual((a["glb_capabilities"]["skin_weights_valid"],a["glb_capabilities"]["skin_weight_vertices_checked"]),(True,3))
             b=c.materialize_character_assets(d,"character_b","mechanic",1,**opts)
             broken=c.materialize_character_assets(d,"character_b","mechanic",2,**opts)
             self.assertEqual(a["glb_capabilities"]["joint_node_count"],1)
@@ -97,9 +100,12 @@ class SceneCharacterBindingTests(unittest.TestCase):
             self.assertFalse(inconsistent["glb_capabilities"]["rig_metadata_present"])
             with self.assertRaisesRegex(ValueError,"rig metadata"):
                 c.materialize_character_assets(d,"character_b","mechanic",4,**opts,require_rig_metadata=True)
+            for seed in (5,6):
+                with self.assertRaisesRegex(ValueError,"skin weights"):
+                    c.materialize_character_assets(d,"character_b","mechanic",seed,**opts,require_rig_metadata=True,require_skin_weights=True)
             bindings={"character_a":a["cache_key"],"character_b":b["cache_key"]}
             with patch.object(c,"_glb_capabilities",wraps=c._glb_capabilities) as check:
-                r=c.bind_scene_character_assets(d,self.contract,bindings,require_rig_metadata=True)
+                r=c.bind_scene_character_assets(d,self.contract,bindings,require_rig_metadata=True,require_skin_weights=True)
                 self.assertEqual(check.call_count,2)
             self.assertTrue(r["characters"]["character_a"]["glb_capabilities"]["rig_metadata_present"])
             with self.assertRaisesRegex(ValueError,"rig metadata"):
