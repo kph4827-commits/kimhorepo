@@ -75,8 +75,19 @@ def _check_image(path, formats,*,pixel_fingerprint=False):
             # Canonical RGBA pixel content, independent of PNG metadata and
             # compression; bounded stripe conversions avoid a full RGBA copy.
             digest=hashlib.sha256(struct.pack("<II",w,h))
+            visible=False
             for y in range(0,h,64):
-                digest.update(image.crop((0,y,w,min(h,y+64))).convert("RGBA").tobytes())
+                stripe=image.crop((0,y,w,min(h,y+64))).convert("RGBA")
+                alpha=stripe.getchannel("A");amin,amax=alpha.getextrema()
+                visible|=amax>0
+                # Invisible RGB values are not visual differences. Keep
+                # partial alpha and visible colors exactly; normalize only
+                # fully transparent pixels using a bounded stripe mask.
+                if amin==0:
+                    if amax==0:stripe=Image.new("RGBA",stripe.size)
+                    else:stripe.paste((0,0,0,0),(0,0,*stripe.size),alpha.point(lambda a:255 if a==0 else 0))
+                digest.update(stripe.tobytes())
+            if not visible:raise ValueError("Character view is fully transparent")
             return (w,h),digest.hexdigest()
     return (w,h)
 

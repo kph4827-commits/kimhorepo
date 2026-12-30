@@ -545,3 +545,23 @@ class SceneCharacterBindingTests(unittest.TestCase):
             self.assertTrue(plan["require_distinct_view_pixels"])
             bind=c.bind_scene_character_assets(root,self.contract,{k:v["cache_key"] for k,v in plan["characters"].items()},require_distinct_view_pixels=True)
             self.assertTrue(bind["require_distinct_view_pixels"])
+
+    def test_distinct_visible_pixels_ignore_hidden_rgb_and_reject_empty_view(self):
+        from pathlib import Path
+        from PIL import Image
+        def generate(req,root,ref):
+            for i,view in enumerate(req["views"]):
+                image=Image.new("RGBA",(16,80),(255*i,0,255*(1-i),0))
+                if req["seed"]!=2:image.paste((20,30,40,255 if req["seed"]==1 else 128+i),(3,10,7,30))
+                image.save(root/(view+".png"))
+        with tempfile.TemporaryDirectory() as d:
+            opts=dict(model_id="local-test",views=["front","side"],generator=generate)
+            first=c.materialize_character_assets(d,"character_a","original",1,**opts)
+            self.assertNotEqual(first["manifest"]["assets"]["front.png"]["sha256"],first["manifest"]["assets"]["side.png"]["sha256"])
+            with self.assertRaisesRegex(ValueError,"Duplicate character view"):
+                c.materialize_character_assets(d,"character_a","original",1,require_distinct_view_pixels=True,cache_only=True,**opts)
+            with self.assertRaisesRegex(ValueError,"fully transparent"):
+                c.materialize_character_assets(d,"character_a","original",2,require_distinct_view_pixels=True,**opts)
+            with self.assertRaisesRegex(ValueError,"Duplicate character view"):
+                c.materialize_character_assets(d,"character_b","original",1,require_distinct_view_pixels=True,**opts)
+            self.assertFalse(c.materialize_character_assets(d,"character_a","original",3,require_distinct_view_pixels=True,**opts)["cache_hit"])
