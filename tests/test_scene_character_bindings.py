@@ -604,3 +604,36 @@ class SceneCharacterBindingTests(unittest.TestCase):
             self.assertEqual(bound["verified_characters"],2)
             with self.assertRaisesRegex(ValueError,"opacity coverage"):
                 c.bind_scene_character_assets(d,self.contract,{"character_a":old["cache_key"],"character_b":ok["cache_key"]},min_view_opacity_milli=500)
+
+    def test_authored_outfit_color_gate_checks_each_view_and_cache(self):
+        from PIL import Image
+        def generate(req,root,ref):
+            for i,view in enumerate(req["views"]):
+                im=Image.new("RGBA",(20,80),(150,20,20,255))
+                alpha=255 if req["seed"]==2 or i==0 else 1
+                im.paste((52,115,151,alpha),(0,0,10,80))
+                im.save(root/(view+".png"))
+        with tempfile.TemporaryDirectory() as d:
+            opts=dict(model_id="local-test",views=["front","side"],generator=generate,outfit_color="#326e99")
+            # Exact same request remains accessible under legacy policy,
+            # but a near-invisible matching color on the side fails strict use.
+            old=c.materialize_character_assets(d,"character_a","original",1,**opts)
+            with self.assertRaisesRegex(ValueError,"outfit color coverage"):
+                c.materialize_character_assets(d,"character_a","original",1,cache_only=True,min_outfit_color_milli=400,**opts)
+            self.assertTrue(old["assets"]["side.png"].is_file())
+            with self.assertRaisesRegex(ValueError,"outfit color coverage"):
+                c.materialize_character_assets(d,"character_b","original",1,min_outfit_color_milli=400,**opts)
+            with patch.object(c,"_check_image",wraps=c._check_image) as inspect:
+                valid=c.materialize_character_assets(d,"character_b","original",2,min_outfit_color_milli=500,min_view_opacity_milli=1000,**opts)
+                self.assertEqual(inspect.call_count,2)
+            self.assertTrue(c.materialize_character_assets(d,"character_b","original",2,min_outfit_color_milli=500,cache_only=True,**opts)["cache_hit"])
+            with self.assertRaisesRegex(ValueError,"authored outfit color"):
+                c.materialize_character_assets(d,"cpu","original",2,min_outfit_color_milli=50)
+            requests={cid:dict(prompt="Original teal explorer",seed=42,outfit_color="#326e99",views=["front","side","back"]) for cid in ("character_a","character_b")}
+            # Actual built-in CPU procedural preview; all three views must match.
+            plan=c.materialize_scene_character_assets(d,self.contract,requests,min_outfit_color_milli=50,require_distinct_view_pixels=True)
+            self.assertEqual(plan["min_outfit_color_milli"],50)
+            ids={cid:e["cache_key"] for cid,e in plan["characters"].items()}
+            self.assertEqual(c.bind_scene_character_assets(d,self.contract,ids,min_outfit_color_milli=50)["verified_characters"],2)
+            with self.assertRaisesRegex(ValueError,"outfit color coverage"):
+                c.bind_scene_character_assets(d,self.contract,ids,min_outfit_color_milli=1000)
