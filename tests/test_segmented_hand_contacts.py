@@ -29,3 +29,14 @@ class SegmentedHandContacts(unittest.TestCase):
         self.assertAlmostEqual(v["contact_frame"],.45)
         self.assertEqual(result["checked_pairs"],2)
         self.assertEqual(len(result["audio_events"]),1)
+
+    def test_contact_pan_uses_world_position_and_clamps(self):
+        from video_engine.arm_ik3d import plan_segmented_contact_effects
+        def rows(x):return [dict(shoulder=[0,0,0],elbow=[0,0,0],hand=[v,0,0],clamped=False) for v in x]
+        c=pack_motion_contract(dict(schema_version=1,fps=24,poses=rows([1,3]),secondary_poses=rows([3,1])))
+        r=plan_segmented_contact_effects(c,[(0,2)],radius=.2,pan_extent=4)
+        self.assertEqual(r["audio_events"][0]["pan_milli"],500)
+        self.assertEqual(r["vfx_events"][0]["position"],[2,0,0])
+        self.assertEqual(plan_segmented_contact_effects(c,[(0,2)],radius=.2,pan_extent=1)["audio_events"][0]["pan_milli"],1000)
+        self.assertNotIn("pan_milli",plan_segmented_contact_effects(c,[(0,2)],radius=.2)["audio_events"][0])
+        with self.assertRaises(ValueError):plan_segmented_contact_effects(c,[(0,2)],pan_extent=0)

@@ -857,7 +857,7 @@ def segmented_hand_contacts(contract,windows,*,radius=.12,max_events=64):
     return {"schema_version":1,"fps":contract["fps"],"frames":total,"checked_pairs":scanned,"events":events}
 
 def plan_segmented_contact_effects(contract,windows,*,radius=.12,max_events=64,duration_frames=3,
-                                   source_id="contact_effect",gain_milli=1000):
+                                   source_id="contact_effect",gain_milli=1000,pan_extent=None):
     """Translate a single swept contact scan into scene-bounded audio/VFX intents.
 
     The audio events match story audio cue schema; VFX retain fractional contact
@@ -865,7 +865,8 @@ def plan_segmented_contact_effects(contract,windows,*,radius=.12,max_events=64,d
     """
     if (type(duration_frames) is not int or not 1<=duration_frames<=24 or
         not isinstance(source_id,str) or not 1<=len(source_id)<=128 or
-        type(gain_milli) is not int or not 0<=gain_milli<=2000):
+        type(gain_milli) is not int or not 0<=gain_milli<=2000 or
+        (pan_extent is not None and (type(pan_extent) not in (int,float) or not isfinite(pan_extent) or pan_extent<=0))):
         raise ValueError("Invalid contact effect options")
     contacts=segmented_hand_contacts(contract,windows,radius=radius,max_events=max_events)
     audio=[];vfx=[]
@@ -875,5 +876,7 @@ def plan_segmented_contact_effects(contract,windows,*,radius=.12,max_events=64,d
         if end<=start:continue
         eid=f"contact-{i}"
         audio.append({"id":eid,"source_id":source_id,"start_frame":start,"end_frame_exclusive":end,"gain_milli":gain_milli})
+        if pan_extent is not None:
+            audio[-1]["pan_milli"]=round(1000*max(-1,min(1,event["position"][0]/pan_extent)))
         vfx.append({"id":eid,"start_frame":start,"end_frame_exclusive":end,"contact_frame":event["frame"],"position":event["position"],"effect":"contact_flash"})
     return {"schema_version":1,"fps":contacts["fps"],"frames":contacts["frames"],"checked_pairs":contacts["checked_pairs"],"audio_events":audio,"vfx_events":vfx}
