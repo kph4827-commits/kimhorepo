@@ -383,8 +383,10 @@ def validate_render_delivery(path,*,width,height,frames,fps,max_dark_fraction=0.
             reasons.extend(f"region_window_motion:{window['start_frame']}:{name}" for name in window["failed_regions"])
     return {"passed":not reasons,"reasons":reasons,"inspection":r}
 
-def inspect_clip_seams(path,boundaries,*,max_change=.08,max_pixels=3840*2160,max_frames=None,region_px=None,stop_after_last_boundary=False,exact_prefilter=False,include_summary=False,context_pairs=0,max_context_ratio=None,max_decoded_rgb_bytes=None):
-    """Measure decoded RGB changes; optional prefix mode does not validate the tail."""
+def inspect_clip_seams(path,boundaries,*,max_change=.08,max_pixels=3840*2160,max_frames=None,region_px=None,stop_after_last_boundary=False,exact_prefilter=False,include_summary=False,context_pairs=0,max_context_ratio=None,max_decoded_rgb_bytes=None,boundary_limits=None):
+    """Measure decoded RGB changes; optional boundary_limits override the absolute
+    limit at authored cuts while reusing the same decode and context pairs.
+    Optional prefix mode does not validate the tail."""
     from math import isfinite
     from itertools import islice
     points=list(islice(boundaries,1001))
@@ -395,6 +397,11 @@ def inspect_clip_seams(path,boundaries,*,max_change=.08,max_pixels=3840*2160,max
     if type(context_pairs) is not int or not 0<=context_pairs<=8:raise ValueError("Invalid seam context count")
     if max_context_ratio is not None and (not context_pairs or type(max_context_ratio) not in (int,float) or not isfinite(max_context_ratio) or max_context_ratio<1):raise ValueError("Invalid seam context ratio limit")
     if type(max_change) not in (int,float) or not isfinite(max_change) or not 0<=max_change<=1:raise ValueError("Invalid seam limit")
+    wanted=set(points)
+    if boundary_limits is not None and (not isinstance(boundary_limits,dict) or len(boundary_limits)>len(wanted) or
+        any(type(k) is not int or k not in wanted or type(v) not in (int,float) or not isfinite(v) or not 0<=v<=1 for k,v in boundary_limits.items())):
+        raise ValueError("Invalid per-boundary seam limits")
+    limits=boundary_limits or {}
     if max_frames is not None and (type(max_frames) is not int or max_frames<1):raise ValueError("Invalid seam frame limit")
     if max_frames is not None and points and points[-1]>=max_frames:raise ValueError("Seam frame limit exceeded")
     if max_decoded_rgb_bytes is not None and (not stop_after_last_boundary or type(max_decoded_rgb_bytes) is not int or max_decoded_rgb_bytes<1):raise ValueError("Decoded RGB budget requires bounded prefix scan")
@@ -405,7 +412,6 @@ def inspect_clip_seams(path,boundaries,*,max_change=.08,max_pixels=3840*2160,max
         l,t,r,b=region_px
         if not 0<=l<r<=w or not 0<=t<b<=h:raise ValueError("Invalid seam region")
         region_px=tuple(region_px)
-    wanted=set(points)
     # Without context, boundary pairs already are the complete measurement set.
     pairs=wanted if not context_pairs else {q for p in points for q in range(max(1,p-context_pairs),p+context_pairs+1)}
     needed=pairs|{p-1 for p in pairs};measurements=[];previous=None;count=0;difference=None;changes={}
@@ -420,7 +426,11 @@ def inspect_clip_seams(path,boundaries,*,max_change=.08,max_pixels=3840*2160,max
                     difference=rgb_difference(current,previous,out=difference)
                     change=float(difference.mean()/255)
                 if context_pairs:changes[i]=change
-                if i in wanted:measurements.append({"frame":i,"change":change,"passed":change<=max_change})
+                if i in wanted:
+                    limit=limits.get(i,max_change)
+                    row={"frame":i,"change":change,"passed":change<=limit}
+                    if boundary_limits is not None:row["limit"]=limit
+                    measurements.append(row)
             previous=current;count=i+1
             if stop_after_last_boundary and i==points[-1]+context_pairs:break
     if len(measurements)!=len(points):raise ValueError("Boundary outside decoded video")
@@ -436,6 +446,7 @@ def inspect_clip_seams(path,boundaries,*,max_change=.08,max_pixels=3840*2160,max
     if include_summary:
         worst=max(measurements,key=lambda row:row["change"],default=None)
         result["summary"]={"limit":max_change,"failed_seams":sum(not m["passed"] for m in measurements),"worst_frame":None if worst is None else worst["frame"],"worst_change":None if worst is None else worst["change"]}
+    if include_summary and boundary_limits is not None:result["summary"]["boundary_overrides"]=len(limits)
     if stop_after_last_boundary:
         result.pop("frames");result.update(frames_examined=count,complete_scan=False)
     if max_decoded_rgb_bytes is not None:result["decoded_rgb_bytes"]=count*w*h*3

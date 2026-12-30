@@ -15,3 +15,16 @@ class ContextGate(unittest.TestCase):
         with patch.object(q,"_metadata",side_effect=AssertionError("unneeded probe")):
             with self.assertRaisesRegex(ValueError,"frame limit exceeded"):q.inspect_clip_seams("x",[5],max_frames=5)
             with self.assertRaises(ValueError):q.inspect_clip_seams("x",[1],max_context_ratio=2)
+
+    def test_authored_cut_limits_share_one_decode(self):
+        imgs=[Image.new("RGB",(4,4),(i,i,i)) for i in (0,10,100,110)]
+        with patch.object(q,"_metadata",return_value=(Path("x"),4,4,"h264")),patch.object(q,"_decode_rgb",side_effect=lambda *a:(f for f in imgs)) as decode:
+            r=q.inspect_clip_seams("x",[1,2,3],max_change=.05,boundary_limits={2:.4},include_summary=True)
+            self.assertTrue(r["passed"])
+            self.assertEqual([row["limit"] for row in r["seams"]],[.05,.4,.05])
+            self.assertEqual(r["summary"]["boundary_overrides"],1)
+            self.assertEqual(decode.call_count,1)
+        with patch.object(q,"_metadata",side_effect=AssertionError("unneeded probe")):
+            for bad in ({4:.5},{True:.5},{2:float("inf")},{2:True}):
+                with self.assertRaisesRegex(ValueError,"per-boundary"):
+                    q.inspect_clip_seams("x",[2],boundary_limits=bad)
