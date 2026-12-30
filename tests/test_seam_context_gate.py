@@ -28,3 +28,19 @@ class ContextGate(unittest.TestCase):
             for bad in ({4:.5},{True:.5},{2:float("inf")},{2:True}):
                 with self.assertRaisesRegex(ValueError,"per-boundary"):
                     q.inspect_clip_seams("x",[2],boundary_limits=bad)
+
+    def test_fused_authored_cuts_share_temporal_decode_and_delivery_gate(self):
+        imgs=[Image.new("RGB",(4,4),(i,i,i)) for i in (80,90,180,190)]
+        with patch.object(q,"_metadata",return_value=(Path("x"),4,4,"h264")),patch.object(q,"_decode_rgb",side_effect=lambda *a:(f for f in imgs)) as decode,patch.object(q,"inspect_frame_timing",return_value={"passed":True}):
+            baseline=q.inspect_mp4("x",seam_boundaries=[1,2,3],max_seam_change=.05)
+            self.assertFalse(baseline["seams"]["passed"])
+            self.assertNotIn("limit",baseline["seams"]["measurements"][0])
+            r=q.validate_render_delivery("x",width=4,height=4,frames=4,fps=24,seam_boundaries=[1,2,3],max_seam_change=.05,seam_boundary_limits={2:.4},max_flicker_candidates=5)
+            self.assertTrue(r["passed"],r["reasons"])
+            self.assertEqual([row["limit"] for row in r["inspection"]["seams"]["measurements"]],[.05,.4,.05])
+            self.assertEqual(decode.call_count,2)
+        with patch.object(q,"_metadata",side_effect=AssertionError("unneeded probe")):
+            for bad in ({4:.5},{True:.5},{2:float("inf")},{2:True}):
+                with self.assertRaisesRegex(ValueError,"per-boundary"):
+                    q.inspect_mp4("x",seam_boundaries=[2],seam_boundary_limits=bad)
+            with self.assertRaisesRegex(ValueError,"per-boundary"):q.inspect_mp4("x",seam_boundary_limits={})
