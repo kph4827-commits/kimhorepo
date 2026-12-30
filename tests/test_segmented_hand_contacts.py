@@ -472,3 +472,22 @@ class SegmentedHandContacts(unittest.TestCase):
         self.assertEqual(result["shots"][0]["camera_bounds"],[[-2,-1,-1],[4,1,1]])
         with self.assertRaisesRegex(ValueError,"coverage"):
             plan_shot_particle_camera_bounds(base,windows,motion_pose_bounds={**pose,"jobs":list(reversed(pose["jobs"]))})
+
+    def test_long_camera_particle_report_matches_split_windows(self):
+        from video_engine.arm_ik3d import summarize_contact_particle_bounds,plan_shot_particle_camera_bounds,merge_particle_camera_bounds
+        def report(a,b):
+            window={"schema_version":1,"fps":24,"start_frame":a,"end_frame_exclusive":b,"particle_frames":[
+                {"schema_version":1,"fps":24,"frame":i,"particles":[{"position":[i/20,0,0],"opacity_milli":500+(i%2)*250}]} for i in range(a,b)]}
+            return summarize_contact_particle_bounds(window,include_opacity_envelopes=True,max_window_frames=48)
+        base={"shot":[[-1,-1,-1],[1,1,1]]}
+        def row(a,b):return {"shot_id":"shot","start_frame":a,"end_frame_exclusive":b,"particle_report":report(a,b)}
+        full=row(0,48)
+        with self.assertRaisesRegex(ValueError,"report"):
+            merge_particle_camera_bounds(base["shot"],[full["particle_report"]])
+        long=plan_shot_particle_camera_bounds(base,[full],max_window_frames=48)
+        short=plan_shot_particle_camera_bounds(base,[row(0,24),row(24,48)])
+        self.assertEqual(long["shots"][0]["camera_bounds"],short["shots"][0]["camera_bounds"])
+        self.assertEqual(long["shots"][0]["active_frames_sum"],48)
+        self.assertEqual((len(long["jobs"]),len(short["jobs"])),(1,2))
+        with self.assertRaises(ValueError):
+            plan_shot_particle_camera_bounds(base,[full])

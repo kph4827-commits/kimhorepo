@@ -1080,7 +1080,7 @@ def summarize_contact_particle_bounds(window,*,padding=0.,include_peak_opacity=F
     return result
 
 
-def merge_particle_camera_bounds(base_bounds,reports,*,spark_radius_fraction=None,tight_spark_bounds=False,use_opacity_envelopes=False):
+def merge_particle_camera_bounds(base_bounds,reports,*,spark_radius_fraction=None,tight_spark_bounds=False,use_opacity_envelopes=False,max_window_frames=24):
     """Union verified particle point bounds with a character box in O(windows).
 
     Separate windows may overlap: returned counts are sums, not unique frames.
@@ -1099,6 +1099,7 @@ def merge_particle_camera_bounds(base_bounds,reports,*,spark_radius_fraction=Non
     if spark_radius_fraction is not None and (type(spark_radius_fraction) not in (int,float) or not isfinite(spark_radius_fraction) or not 0<=spark_radius_fraction<=.2):raise ValueError("Invalid spark radius fraction")
     if type(tight_spark_bounds) is not bool or (tight_spark_bounds and spark_radius_fraction is None):raise ValueError("Tight spark bounds require a radius fraction")
     if type(use_opacity_envelopes) is not bool or (use_opacity_envelopes and not tight_spark_bounds):raise ValueError("Opacity envelopes require tight spark bounds")
+    if type(max_window_frames) is not int or not 1<=max_window_frames<=96:raise ValueError("Invalid particle camera window limit")
     lo,hi=box(base_bounds);pmin=pmax=None;bands={}
     def add_band(band,a,b,opacity):
         if band not in bands:bands[band]=[a.copy(),b.copy(),opacity]
@@ -1111,7 +1112,7 @@ def merge_particle_camera_bounds(base_bounds,reports,*,spark_radius_fraction=Non
     for r in reports:
         if (not isinstance(r,dict) or type(r.get("schema_version")) is not int or r["schema_version"]!=1 or
             type(r.get("visible_particle_rows")) is not int or not 0<=r["visible_particle_rows"]<=24*2048 or
-            type(r.get("active_frames")) is not int or not 0<=r["active_frames"]<=24 or
+            type(r.get("active_frames")) is not int or not 0<=r["active_frames"]<=max_window_frames or
             r["active_frames"]>r["visible_particle_rows"] or (r["visible_particle_rows"]==0)!=(r["active_frames"]==0) or
             (r.get("bounds") is None)!=(r["visible_particle_rows"]==0)):
             raise ValueError("Invalid particle bounds report")
@@ -1192,7 +1193,7 @@ def plan_shot_particle_camera_bounds(base_bounds_by_shot,windows,*,spark_radius_
         if any(a>b for a,b in zip(*value)):raise ValueError("Invalid shot character bounds")
         return [list(row) for row in value]
     def finish():
-        merged=merge_particle_camera_bounds(character_box,reports,spark_radius_fraction=spark_radius_fraction,tight_spark_bounds=True,use_opacity_envelopes=True)
+        merged=merge_particle_camera_bounds(character_box,reports,spark_radius_fraction=spark_radius_fraction,tight_spark_bounds=True,use_opacity_envelopes=True,max_window_frames=max_window_frames)
         shots[-1].update(merged);shots[-1]["end_frame_exclusive"]=cursor
     for index,row in enumerate(windows):
         if not isinstance(row,dict) or not {"shot_id","start_frame","end_frame_exclusive","particle_report"}<=set(row) or set(row)-{"shot_id","start_frame","end_frame_exclusive","particle_report","character_bounds"}:
