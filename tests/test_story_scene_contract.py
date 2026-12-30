@@ -304,3 +304,19 @@ class SceneContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"skin joint channel coverage"):bind({s1:{cid:[skin0]}},{**timing,"clip_skin_joint_channel_nodes":[[skin0]]})
         with self.assertRaisesRegex(ValueError,"fingerprint"):bind({s1:{cid:[skin0]}},{k:v for k,v in timing.items() if k!="asset_sha256"})
 
+    def test_skin_mesh_policy_rejects_mesh_from_other_rig(self):
+        from video_engine.story_scene_contract import build_frame_scene_contract,scene_render_jobs,bind_scene_expression_jobs
+        contract=build_frame_scene_contract(["A"],[Scene(Shot("one",.5),("A",))])
+        cid=contract["characters"][0]["id"];sid=contract["scenes"][0]["id"];jobs=scene_render_jobs(contract,max_frames_per_job=12)
+        asset="a"*64;digest="b"*64
+        skin0={"skin_index":0,"channels":{"rotation":[1]}};skin1={"skin_index":1,"channels":{"rotation":[4]}}
+        timing={"schema_version":1,"clips":[{"start_seconds":0.,"end_seconds":1.}],"unique_time_accessors":1,"time_keys_checked":2,"clip_channel_paths":[["rotation"]],"clip_joint_channel_nodes":[{"rotation":[1,4]}],"clip_channel_nodes":[{"rotation":[1,4]}],"clip_skin_joint_channel_nodes":[[skin0,skin1]],"verified_skin_mesh_nodes":[{"skin_index":0,"mesh_node_ids":[0,2]},{"skin_index":1,"mesh_node_ids":[3]}],"asset_sha256":digest}
+        bindings={sid:{cid:{"asset_key":asset,"animation_offset_frames":0}}}
+        def bind(meshes,t=timing):
+            return bind_scene_expression_jobs(contract,jobs,{cid:{}},{},animation_bindings=bindings,animation_asset_timing={asset:t},required_scene_skin_joint_channels={sid:{cid:[{**skin0,"mesh_node_ids":meshes}]}})
+        self.assertEqual(len(bind([0,2])["animation_jobs"]),1)
+        with self.assertRaisesRegex(ValueError,"Missing required scene skin mesh nodes"):bind([3])
+        with self.assertRaisesRegex(ValueError,"Missing required scene skin mesh nodes"):bind([0],{k:v for k,v in timing.items() if k!="verified_skin_mesh_nodes"})
+        with self.assertRaisesRegex(ValueError,"Invalid verified skin mesh coverage"):bind([0],{**timing,"verified_skin_mesh_nodes":[{"skin_index":0,"mesh_node_ids":[0]},{"skin_index":1,"mesh_node_ids":[0]}]})
+        with self.assertRaisesRegex(ValueError,"skin joint channel binding"):bind([True])
+
