@@ -207,3 +207,21 @@ class GLBPreviewTests(unittest.TestCase):
             self.assertEqual(reports[0]["bounds_min"],reports[1]["bounds_min"])
             self.assertEqual(reports[0]["bounds_max"],reports[1]["bounds_max"])
             self.assertEqual(digest,hashlib.sha256(asset.read_bytes()).hexdigest())
+
+    def test_camera_view_preflight(self):
+        for bad in ("invalid",None,[]):
+            with self.assertRaisesRegex(ValueError,"camera view"):
+                render_glb_character_preview("nonexistent.glb",camera_view=bad)
+
+    @unittest.skipUnless(shutil.which("blender"),"Blender required")
+    def test_fixed_camera_views_differ_and_preserve_bounds(self):
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d);asset=p/"asset.glb";sample(asset)
+            reports=[];pixels=[]
+            for view in ("three_quarter","front","high"):
+                r=render_glb_character_preview(asset,resolution=(64,64),samples=1,output_path=p/(view+".png"),camera_view=view)
+                self.assertEqual(r["camera_view"],view);reports.append(r)
+                with Image.open(p/(view+".png")) as im:pixels.append(im.tobytes())
+            self.assertEqual(len(set(pixels)),3)
+            self.assertTrue(all(r["bounds_min"]==reports[0]["bounds_min"] and r["bounds_max"]==reports[0]["bounds_max"] for r in reports))

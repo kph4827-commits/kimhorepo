@@ -133,7 +133,9 @@ ambient,energies,colors={
 scene.world.color=(ambient,)*3
 camera=bpy.data.objects.new("Asset camera",bpy.data.cameras.new("Asset camera"))
 scene.collection.objects.link(camera)
-camera.location=center+Vector((2.8,-4,2.4))*span
+# One deterministic view vector shared by the initial camera and orbit.
+base=Vector({"three_quarter":(2.8,-4,2.4),"front":(0,-4,.6),"high":(2.8,-4,5)}[settings["camera_view"]])*span
+camera.location=center+base
 camera.rotation_euler=(center-camera.location).to_track_quat("-Z","Y").to_euler()
 camera.data.type="ORTHO"
 w,h=settings["resolution"]
@@ -164,7 +166,6 @@ if pool_size:
     mesh.materials.append(material)
     for i in range(pool_size):
         obj=bpy.data.objects.new("Contact spark "+str(i),mesh);scene.collection.objects.link(obj);particles.append(obj)
-base=Vector((2.8,-4,2.4))*span
 pose_signatures=set();shape_signatures=set();target_signatures={name:set() for name in shape_names}
 rigs=[o for o in scene.objects if o.type=="ARMATURE"]
 for i in range(frames):
@@ -197,7 +198,7 @@ for i in range(frames):
 
 def render_glb_character_preview(asset_path, *, expected_sha256=None, output_path=None,
                                  resolution=(96,96), samples=2, timeout=60,
-                                 max_asset_bytes=64*1024*1024,frames=1,fps=24,orbit_degrees=45,animate=False,animation_offset_frames=0,expression_plan=None,particle_window=None,max_job_raw_rgb_bytes=None,max_job_pixel_samples=None,camera_bounds=None,lighting_preset="studio",material_mode="original"):
+                                 max_asset_bytes=64*1024*1024,frames=1,fps=24,orbit_degrees=45,animate=False,animation_offset_frames=0,expression_plan=None,particle_window=None,max_job_raw_rgb_bytes=None,max_job_pixel_samples=None,camera_bounds=None,lighting_preset="studio",material_mode="original",camera_view="three_quarter"):
     """Import and render one trusted local GLB, without overwriting outputs.
 
     A private snapshot is checked before Blender; external buffers and images
@@ -209,6 +210,7 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
     Particle windows use Blender world coordinates and 128 visible sparks
     per frame at most. This is a bounded preview, not a full untrusted-file sandbox.
     """
+    if not isinstance(camera_view,str) or camera_view not in ("three_quarter","front","high"):raise ValueError("Invalid camera view")
     if not isinstance(material_mode,str) or material_mode not in ("original","clay"):raise ValueError("Invalid material mode")
     if not isinstance(lighting_preset,str) or lighting_preset not in ("studio","soft","dramatic"):raise ValueError("Invalid lighting preset")
     if (not isinstance(resolution,(tuple,list)) or len(resolution)!=2 or
@@ -310,7 +312,7 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
         root=Path(d)
         (root/"character.glb").write_bytes(raw)
         del raw
-        (root/"settings.json").write_text(json.dumps({"resolution":list(resolution),"samples":samples,"frames":frames,"orbit_degrees":orbit_degrees,"fps":fps,"animate":animate,"animation_offset_frames":animation_offset_frames,"expression_tracks":expression_tracks,"particle_frames":particle_frames,"camera_bounds":camera_bounds,"lighting_preset":lighting_preset,"material_mode":material_mode}))
+        (root/"settings.json").write_text(json.dumps({"resolution":list(resolution),"samples":samples,"frames":frames,"orbit_degrees":orbit_degrees,"fps":fps,"animate":animate,"animation_offset_frames":animation_offset_frames,"expression_tracks":expression_tracks,"particle_frames":particle_frames,"camera_bounds":camera_bounds,"lighting_preset":lighting_preset,"material_mode":material_mode,"camera_view":camera_view}))
         script=root/"preview.py";script.write_text(_SCRIPT)
         subprocess.run([exe,"-b","-t","2","--factory-startup","--disable-autoexec","--python-exit-code","1",
                         "--python",str(script),"--",str(root)],capture_output=True,check=True,timeout=timeout)
@@ -326,7 +328,7 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
             png_bytes+=output.stat().st_size
         info=json.loads((root/"report.json").read_text())
         report={"status":"pass","device":"CPU","resolution":list(resolution),"samples":samples,
-                "asset_sha256":digest,"png_bytes":png_bytes,"lighting_preset":lighting_preset,"material_mode":material_mode,**info}
+                "asset_sha256":digest,"png_bytes":png_bytes,"lighting_preset":lighting_preset,"material_mode":material_mode,"camera_view":camera_view,**info}
         output=paths[0]
         if frames>1:
             output=root/"turntable.mp4"
