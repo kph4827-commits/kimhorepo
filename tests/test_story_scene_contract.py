@@ -239,3 +239,17 @@ class SceneContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"Missing verified animation asset fingerprint"):bind({asset:timing})
         result=bind({asset:{**timing,"asset_sha256":"d"*64}})
         self.assertEqual([result["animation_jobs"][j["id"]][cid]["expected_sha256"] for j in jobs],["d"*64]*2)
+
+    def test_required_animation_paths_reject_incomplete_verified_clip(self):
+        from video_engine.story_scene_contract import build_frame_scene_contract,scene_render_jobs,bind_scene_expression_jobs
+        contract=build_frame_scene_contract(["A"],[Scene(Shot("one",1),("A",))])
+        cid=contract["characters"][0]["id"];sid=contract["scenes"][0]["id"]
+        jobs=scene_render_jobs(contract,max_frames_per_job=12);asset="a"*64
+        timing={"schema_version":1,"clips":[{"start_seconds":0.,"end_seconds":1.}],"unique_time_accessors":1,"time_keys_checked":2,"clip_channel_paths":[["rotation","weights"]]}
+        def bind(t,paths):
+            return bind_scene_expression_jobs(contract,jobs,{cid:{}},{},animation_bindings={sid:{cid:{"asset_key":asset,"animation_offset_frames":0}}},animation_asset_timing={asset:t},required_animation_paths=paths)
+        self.assertEqual(len(bind(timing,{asset:["rotation","weights"]})["animation_jobs"]),2)
+        with self.assertRaisesRegex(ValueError,"Missing required animation paths"):bind(timing,{asset:["translation"]})
+        with self.assertRaisesRegex(ValueError,"Unused required animation asset"):bind(timing,{"b"*64:["rotation"]})
+        with self.assertRaisesRegex(ValueError,"Invalid required animation paths"):bind(timing,{asset:["rotation","rotation"]})
+        with self.assertRaisesRegex(ValueError,"Invalid verified animation paths"):bind({**timing,"clip_channel_paths":[["fake"]]}, {asset:["rotation"]})

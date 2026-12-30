@@ -384,7 +384,7 @@ def scene_render_jobs(contract,*,max_frames_per_job=24,min_frames_per_job=1,max_
     return jobs
 
 
-def bind_scene_expression_jobs(contract,jobs,requests,expressions,*,max_track_samples=24576,animation_bindings=None,animation_asset_timing=None,require_animation_fingerprint=False):
+def bind_scene_expression_jobs(contract,jobs,requests,expressions,*,max_track_samples=24576,animation_bindings=None,animation_asset_timing=None,require_animation_fingerprint=False,required_animation_paths=None):
     """Attach per-character shot-local expressions to existing render job IDs.
 
     Compile each used character/shot track once, then slice exact existing
@@ -416,7 +416,15 @@ def bind_scene_expression_jobs(contract,jobs,requests,expressions,*,max_track_sa
     if cursor!=contract["frame_count"] or not set(expressions)<=set(scenes):raise ValueError("Invalid expression scene mapping")
     if type(require_animation_fingerprint) is not bool or (require_animation_fingerprint and animation_asset_timing is None):
         raise ValueError("Animation fingerprint policy requires verified timing")
-    bindings={};verified_lengths={};verified_digests={}
+    if required_animation_paths is not None:
+        if animation_asset_timing is None or not isinstance(required_animation_paths,dict) or not 1<=len(required_animation_paths)<=4096:
+            raise ValueError("Animation path policy requires verified timing")
+        for key,paths in required_animation_paths.items():
+            if (not isinstance(key,str) or len(key)!=64 or any(c not in "0123456789abcdef" for c in key) or
+                not isinstance(paths,(list,tuple)) or not 1<=len(paths)<=4 or
+                any(not isinstance(p,str) or p not in ("translation","rotation","scale","weights") for p in paths) or len(set(paths))!=len(paths)):
+                raise ValueError("Invalid required animation paths")
+    bindings={};verified_lengths={};verified_digests={};verified_paths={}
     if animation_asset_timing is not None:
         from math import isfinite,ceil,floor
         if animation_bindings is None or not isinstance(animation_asset_timing,dict) or not 1<=len(animation_asset_timing)<=4096:
@@ -436,6 +444,12 @@ def bind_scene_expression_jobs(contract,jobs,requests,expressions,*,max_track_sa
             length=floor(b*fps)-ceil(a*fps)+1
             if not 1<=length<=100001:raise ValueError("Invalid derived clip length")
             verified_lengths[key]=length
+            if "clip_channel_paths" in timing:
+                rows=timing["clip_channel_paths"]
+                if (not isinstance(rows,list) or len(rows)!=1 or not isinstance(rows[0],list) or not 1<=len(rows[0])<=4 or
+                    any(not isinstance(p,str) or p not in ("translation","rotation","scale","weights") for p in rows[0]) or len(set(rows[0]))!=len(rows[0])):
+                    raise ValueError("Invalid verified animation paths")
+                verified_paths[key]=set(rows[0])
             if "asset_sha256" in timing:
                 digest=timing["asset_sha256"]
                 if not isinstance(digest,str) or len(digest)!=64 or any(c not in "0123456789abcdef" for c in digest):
@@ -468,6 +482,8 @@ def bind_scene_expression_jobs(contract,jobs,requests,expressions,*,max_track_sa
                     key=row["asset_key"]
                     if key not in verified_lengths:raise ValueError("Missing verified animation asset timing")
                     if require_animation_fingerprint and key not in verified_digests:raise ValueError("Missing verified animation asset fingerprint")
+                    if required_animation_paths is not None and key in required_animation_paths and not set(required_animation_paths[key])<=verified_paths.get(key,set()):
+                        raise ValueError("Missing required animation paths")
                     verified=verified_lengths[key]
                     if length is not None and length!=verified:raise ValueError("Authored clip length differs from verified timing")
                     length=verified
@@ -484,6 +500,9 @@ def bind_scene_expression_jobs(contract,jobs,requests,expressions,*,max_track_sa
                 resolved[cid]={"asset_key":row["asset_key"],"animation_offset_frames":offset}
                 if length is not None:resolved[cid]["clip_frames"]=length
             bindings[sid]=resolved;previous=resolved;previous_frames=n
+    if required_animation_paths is not None:
+        used={row["asset_key"] for rows in bindings.values() for row in rows.values()}
+        if not set(required_animation_paths)<=used:raise ValueError("Unused required animation asset")
     compiled={};samples=0
     for sid,by_character in expressions.items():
         scene=scenes[sid];n=scene["end_frame_exclusive"]-scene["start_frame"]
