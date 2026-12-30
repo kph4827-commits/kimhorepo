@@ -33,3 +33,14 @@ class GLBPreviewTests(unittest.TestCase):
             self.assertEqual((result["status"],result["mesh_objects"],result["vertices"]),("pass",1,4))
             self.assertEqual(result["asset_sha256"],digest)
             self.assertTrue((p/"preview.png").is_file())
+
+    @unittest.skipUnless(shutil.which("blender") and shutil.which("ffmpeg"),"Blender/FFmpeg required")
+    def test_actual_turntable_h264_import_once(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d);asset=p/"asset.glb";sample(asset)
+            result=render_glb_character_preview(asset,output_path=p/"turntable.mp4",resolution=(64,64),samples=1,frames=2,fps=24,orbit_degrees=90)
+            self.assertEqual((result["status"],result["codec"],result["frames"],result["fps"]),("pass","h264",2,24))
+            self.assertEqual(result["mesh_objects"],1);self.assertEqual(result["unique_rgb_frames"],2)
+            self.assertTrue((p/"turntable.mp4").is_file())
+            with self.assertRaisesRegex(ValueError,"output extension"):
+                render_glb_character_preview(asset,frames=2,output_path=p/"wrong.png")

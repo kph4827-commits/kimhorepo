@@ -53,14 +53,22 @@ for i,(direction,energy) in enumerate((((2,-4,5),1000),((-3,-1,2),650),((2,3,4),
     obj=bpy.data.objects.new(light.name,light);scene.collection.objects.link(obj)
     obj.location=center+Vector(direction)*span
     obj.rotation_euler=(center-obj.location).to_track_quat("-Z","Y").to_euler()
-bpy.ops.render.render(write_still=True)
+frames=settings["frames"]
+base=Vector((2.8,-4,2.4))*span
+for i in range(frames):
+    angle=math.radians(settings["orbit_degrees"])*i/max(1,frames-1)
+    x,y,z=base
+    camera.location=center+Vector((x*math.cos(angle)-y*math.sin(angle),x*math.sin(angle)+y*math.cos(angle),z))
+    camera.rotation_euler=(center-camera.location).to_track_quat("-Z","Y").to_euler()
+    scene.render.filepath=str(root/("preview.png" if frames==1 else f"frame_{i:03d}.png"))
+    bpy.ops.render.render(write_still=True)
 (root/"report.json").write_text(json.dumps({"mesh_objects":len(meshes),"vertices":sum(len(o.data.vertices) for o in meshes)}))
 """
 
 
 def render_glb_character_preview(asset_path, *, expected_sha256=None, output_path=None,
                                  resolution=(96,96), samples=2, timeout=60,
-                                 max_asset_bytes=64*1024*1024):
+                                 max_asset_bytes=64*1024*1024,frames=1,fps=24,orbit_degrees=45):
     """Import and render one trusted local GLB, without overwriting outputs.
 
     A private snapshot is checked before Blender; external buffers and images
@@ -71,6 +79,13 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
         type(samples) is not int or not 1<=samples<=16 or type(timeout) is not int or not 1<=timeout<=120 or
         type(max_asset_bytes) is not int or not 20<=max_asset_bytes<=64*1024*1024):
         raise ValueError("Invalid GLB preview budget")
+    if (type(frames) is not int or not 1<=frames<=24 or type(fps) is not int or not 24<=fps<=60 or
+        type(orbit_degrees) not in (int,float) or not 1<=abs(orbit_degrees)<=360 or
+        frames*resolution[0]*resolution[1]*samples>10000000):
+        raise ValueError("Invalid GLB turntable budget")
+    target=Path(output_path) if output_path is not None else None
+    if target is not None and target.suffix.lower()!=(".png" if frames==1 else ".mp4"):
+        raise ValueError("Unexpected GLB preview output extension")
     path=Path(asset_path).resolve(strict=True)
     if not path.is_file() or path.stat().st_size>max_asset_bytes:raise ValueError("Invalid GLB asset size")
     with path.open("rb") as source:raw=source.read(max_asset_bytes+1)
@@ -90,26 +105,38 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
     if not isinstance(accessors,list) or any(not isinstance(a,dict) or type(a.get("count")) is not int or not 1<=a["count"]<=500000 for a in accessors) or sum(a["count"] for a in accessors)>2000000:
         raise ValueError("GLB accessor budget exceeded")
     exe=shutil.which("blender")
-    if exe is None:return {"status":"unavailable"}
+    if exe is None or (frames>1 and (not shutil.which("ffmpeg") or not shutil.which("ffprobe"))):return {"status":"unavailable"}
     with tempfile.TemporaryDirectory() as d:
         root=Path(d)
         (root/"character.glb").write_bytes(raw)
         del raw
-        (root/"settings.json").write_text(json.dumps({"resolution":list(resolution),"samples":samples}))
+        (root/"settings.json").write_text(json.dumps({"resolution":list(resolution),"samples":samples,"frames":frames,"orbit_degrees":orbit_degrees}))
         script=root/"preview.py";script.write_text(_SCRIPT)
         subprocess.run([exe,"-b","-t","2","--factory-startup","--disable-autoexec","--python-exit-code","1",
                         "--python",str(script),"--",str(root)],capture_output=True,check=True,timeout=timeout)
         from PIL import Image
-        output=root/"preview.png"
-        with Image.open(output,formats=["PNG"]) as image:
-            if image.size!=tuple(resolution):raise ValueError("Unexpected GLB preview dimensions")
-            image.load()
-            if all(lo==hi for lo,hi in image.convert("RGB").getextrema()):raise ValueError("Uniform GLB preview")
+        paths=[root/"preview.png"] if frames==1 else [root/f"frame_{i:03d}.png" for i in range(frames)]
+        hashes=set();png_bytes=0
+        for output in paths:
+            with Image.open(output,formats=["PNG"]) as image:
+                if image.size!=tuple(resolution):raise ValueError("Unexpected GLB preview dimensions")
+                image.load()
+                if all(lo==hi for lo,hi in image.convert("RGB").getextrema()):raise ValueError("Uniform GLB preview")
+                hashes.add(hashlib.sha256(image.tobytes()).hexdigest())
+            png_bytes+=output.stat().st_size
         info=json.loads((root/"report.json").read_text())
         report={"status":"pass","device":"CPU","resolution":list(resolution),"samples":samples,
-                "asset_sha256":digest,"png_bytes":output.stat().st_size,**info}
-        if output_path is not None:
-            target=Path(output_path)
-            if target.suffix.lower()!=".png":raise ValueError("Expected PNG output path")
-            report["publication"]=_publish_verified_mp4(output,target)
+                "asset_sha256":digest,"png_bytes":png_bytes,**info}
+        output=paths[0]
+        if frames>1:
+            output=root/"turntable.mp4"
+            subprocess.run(["ffmpeg","-nostdin","-v","error","-threads","2","-framerate",str(fps),"-i",str(root/"frame_%03d.png"),
+                "-c:v","libx264","-threads","2","-pix_fmt","yuv420p","-movflags","+faststart",str(output)],check=True,capture_output=True,timeout=timeout)
+            from fractions import Fraction
+            probe=json.loads(subprocess.check_output(["ffprobe","-v","error","-count_frames","-select_streams","v:0",
+                "-show_entries","stream=codec_name,width,height,avg_frame_rate,nb_read_frames,pix_fmt","-of","json",str(output)],timeout=timeout))["streams"][0]
+            actual=(probe["codec_name"],probe["width"],probe["height"],Fraction(probe["avg_frame_rate"]),int(probe["nb_read_frames"]),probe["pix_fmt"])
+            if actual!=("h264",*resolution,Fraction(fps),frames,"yuv420p"):raise ValueError("Unexpected GLB turntable stream")
+            report.update(frames=frames,fps=fps,orbit_degrees=orbit_degrees,unique_rgb_frames=len(hashes),encoded_bytes=output.stat().st_size,codec="h264")
+        if target is not None:report["publication"]=_publish_verified_mp4(output,target)
         return report
