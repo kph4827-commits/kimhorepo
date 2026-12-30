@@ -60,7 +60,7 @@ class GLBPreviewTests(unittest.TestCase):
             weights=add(struct.pack("<12f",*([1,0,0,0]*3)),"VEC4",5126,3)
             matrix=add(struct.pack("<16f",*(1 if i%5==0 else 0 for i in range(16))),"MAT4",5126,1)
             times=add(struct.pack("<2f",0,0.125),"SCALAR",5126,2,min=[0],max=[.125])
-            shifts=add(struct.pack("<6f",0,0,0,.5,0,0),"VEC3",5126,2)
+            shifts=add(struct.pack("<6f",0,0,0,1.5,0,0),"VEC3",5126,2)
             data={"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0,1]}],
                   "nodes":[{"mesh":0,"skin":0},{"name":"joint"}],
                   "meshes":[{"primitives":[{"attributes":{"POSITION":pos,"JOINTS_0":joints,"WEIGHTS_0":weights}}]}],
@@ -71,7 +71,12 @@ class GLBPreviewTests(unittest.TestCase):
             raw=json.dumps(data).encode();raw+=b" "*(-len(raw)%4)
             body=struct.pack("<I4s",len(raw),b"JSON")+raw+struct.pack("<I4s",len(blob),b"BIN\0")+blob
             asset.write_bytes(struct.pack("<4sII",b"glTF",2,12+len(body))+body)
-            r=render_glb_character_preview(asset,resolution=(64,64),samples=1,frames=3,fps=24,animate=True,orbit_degrees=0,output_path=p/"rig.mp4")
+            r=render_glb_character_preview(asset,resolution=(64,64),samples=1,frames=3,fps=24,animate=True,orbit_degrees=0,animation_offset_frames=1,output_path=p/"rig.mp4")
             self.assertEqual((r["armature_objects"],r["animated_pose_frames"],r["frames"]),(1,3,3))
             self.assertGreaterEqual(r["unique_rgb_frames"],2)
             self.assertTrue(r["animated"])
+            self.assertEqual(r["bounds_scan_frames"],3)
+            self.assertGreater(r["bounds_span"],1.8)
+            self.assertGreater(r["animation_start_frame"],0)
+            with self.assertRaisesRegex(ValueError,"budget"):
+                render_glb_character_preview(asset,animation_offset_frames=1)

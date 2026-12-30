@@ -27,16 +27,28 @@ start=0
 if animated:
     actions=list(bpy.data.actions)
     if not actions:raise ValueError("No imported animation action")
-    start=math.ceil(min(a.frame_range[0] for a in actions))
+    start=math.ceil(min(a.frame_range[0] for a in actions))+settings["animation_offset_frames"]
     stop=math.floor(max(a.frame_range[1] for a in actions))
     if start+settings["frames"]-1>stop:raise ValueError("Animation shorter than requested preview")
     scene.frame_set(start)
 
 meshes=[o for o in bpy.context.scene.objects if o.type=="MESH"]
 if not meshes:raise ValueError("No imported mesh")
-points=[o.matrix_world @ Vector(c) for o in meshes for c in o.bound_box]
-lo=Vector(tuple(min(p[i] for p in points) for i in range(3)))
-hi=Vector(tuple(max(p[i] for p in points) for i in range(3)))
+# Evaluate each requested skeletal pose once for its world-space bounding box.
+# Keep only running extrema, not all vertices or all frame bounds.
+lo=Vector((math.inf,)*3);hi=Vector((-math.inf,)*3)
+bound_frames=settings["frames"] if animated else 1
+if len(meshes)*bound_frames>24000:raise ValueError("Animated bounds budget exceeded")
+for i in range(bound_frames):
+    if animated:scene.frame_set(start+i)
+    deps=bpy.context.evaluated_depsgraph_get()
+    for mesh in meshes:
+        obj=mesh.evaluated_get(deps)
+        for corner in obj.bound_box:
+            p=obj.matrix_world @ Vector(corner)
+            if not all(math.isfinite(v) for v in p):raise ValueError("Invalid imported bounds")
+            for axis in range(3):
+                lo[axis]=min(lo[axis],p[axis]);hi[axis]=max(hi[axis],p[axis])
 center=(lo+hi)/2
 span=max(hi-lo)
 if not math.isfinite(span) or not 0<span<=1e5:raise ValueError("Invalid imported bounds")
@@ -58,7 +70,8 @@ scene.collection.objects.link(camera)
 camera.location=center+Vector((2.8,-4,2.4))*span
 camera.rotation_euler=(center-camera.location).to_track_quat("-Z","Y").to_euler()
 camera.data.type="ORTHO"
-camera.data.ortho_scale=span*2.15
+w,h=settings["resolution"]
+camera.data.ortho_scale=span*2.15*max(w/h,h/w)
 camera.data.clip_end=max(100,span*20)
 scene.camera=camera
 for i,(direction,energy) in enumerate((((2,-4,5),1000),((-3,-1,2),650),((2,3,4),850))):
@@ -82,13 +95,13 @@ for i in range(frames):
     camera.rotation_euler=(center-camera.location).to_track_quat("-Z","Y").to_euler()
     scene.render.filepath=str(root/("preview.png" if frames==1 else f"frame_{i:03d}.png"))
     bpy.ops.render.render(write_still=True)
-(root/"report.json").write_text(json.dumps({"mesh_objects":len(meshes),"vertices":sum(len(o.data.vertices) for o in meshes),"armature_objects":len(rigs),"animated_pose_frames":len(pose_signatures) if rigs else 0}))
+(root/"report.json").write_text(json.dumps({"mesh_objects":len(meshes),"vertices":sum(len(o.data.vertices) for o in meshes),"armature_objects":len(rigs),"animated_pose_frames":len(pose_signatures) if rigs else 0,"bounds_scan_frames":bound_frames,"bounds_span":span,"bounds_min":list(lo),"bounds_max":list(hi),"animation_start_frame":start if animated else None}))
 """
 
 
 def render_glb_character_preview(asset_path, *, expected_sha256=None, output_path=None,
                                  resolution=(96,96), samples=2, timeout=60,
-                                 max_asset_bytes=64*1024*1024,frames=1,fps=24,orbit_degrees=45,animate=False):
+                                 max_asset_bytes=64*1024*1024,frames=1,fps=24,orbit_degrees=45,animate=False,animation_offset_frames=0):
     """Import and render one trusted local GLB, without overwriting outputs.
 
     A private snapshot is checked before Blender; external buffers and images
@@ -101,6 +114,7 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
         raise ValueError("Invalid GLB preview budget")
     if (type(frames) is not int or not 1<=frames<=24 or type(fps) is not int or not 24<=fps<=60 or
         type(animate) is not bool or (animate and frames<2) or
+        type(animation_offset_frames) is not int or not 0<=animation_offset_frames<=100000 or (not animate and animation_offset_frames!=0) or
         type(orbit_degrees) not in (int,float) or not (0 if animate else 1)<=abs(orbit_degrees)<=360 or
         frames*resolution[0]*resolution[1]*samples>10000000):
         raise ValueError("Invalid GLB turntable budget")
@@ -133,7 +147,7 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
         root=Path(d)
         (root/"character.glb").write_bytes(raw)
         del raw
-        (root/"settings.json").write_text(json.dumps({"resolution":list(resolution),"samples":samples,"frames":frames,"orbit_degrees":orbit_degrees,"fps":fps,"animate":animate}))
+        (root/"settings.json").write_text(json.dumps({"resolution":list(resolution),"samples":samples,"frames":frames,"orbit_degrees":orbit_degrees,"fps":fps,"animate":animate,"animation_offset_frames":animation_offset_frames}))
         script=root/"preview.py";script.write_text(_SCRIPT)
         subprocess.run([exe,"-b","-t","2","--factory-startup","--disable-autoexec","--python-exit-code","1",
                         "--python",str(script),"--",str(root)],capture_output=True,check=True,timeout=timeout)
