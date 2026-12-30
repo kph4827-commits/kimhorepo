@@ -105,6 +105,16 @@ class SceneCharacterBindingTests(unittest.TestCase):
             opts=dict(dimension="3d",model_id="rig-metadata-fixture",views=["front"],generator=generator)
             a=c.materialize_character_assets(d,"character_a","explorer",1,**opts,require_rig_metadata=True,require_skin_weights=True)
             self.assertEqual((a["glb_capabilities"]["skin_weights_valid"],a["glb_capabilities"]["skin_weight_vertices_checked"]),(True,3))
+            selected=[{"skin_index":0,"mesh_node_ids":[0]}]
+            self.assertEqual(a["glb_capabilities"]["verified_skin_mesh_nodes"],selected)
+            self.assertNotIn("animation_timing",a["glb_capabilities"])
+            hit=c.materialize_character_assets(d,"character_a","explorer",1,**opts,require_rig_metadata=True,require_skin_weights=True,required_skin_mesh_nodes=selected)
+            self.assertTrue(hit["cache_hit"]);self.assertEqual(hit["cache_key"],a["cache_key"])
+            wrong=[{"skin_index":0,"mesh_node_ids":[1]}]
+            with self.assertRaisesRegex(ValueError,"required skin meshes missing"):
+                c.materialize_character_assets(d,"character_a","explorer",13,**opts,require_rig_metadata=True,require_skin_weights=True,required_skin_mesh_nodes=wrong)
+            with self.assertRaises(FileNotFoundError):
+                c.materialize_character_assets(d,"character_a","explorer",13,**opts,cache_only=True,require_rig_metadata=True,require_skin_weights=True)
             b=c.materialize_character_assets(d,"character_b","mechanic",1,**opts)
             broken=c.materialize_character_assets(d,"character_b","mechanic",2,**opts)
             self.assertEqual(a["glb_capabilities"]["joint_node_count"],1)
@@ -127,8 +137,15 @@ class SceneCharacterBindingTests(unittest.TestCase):
                     c.materialize_character_assets(d,"character_b","mechanic",seed,**opts,require_rig_metadata=True,require_skin_weights=True)
             bindings={"character_a":a["cache_key"],"character_b":b["cache_key"]}
             with patch.object(c,"_glb_capabilities",wraps=c._glb_capabilities) as check:
-                r=c.bind_scene_character_assets(d,self.contract,bindings,require_rig_metadata=True,require_skin_weights=True)
+                r=c.bind_scene_character_assets(d,self.contract,bindings,require_rig_metadata=True,require_skin_weights=True,required_skin_mesh_nodes={"character_a":selected})
                 self.assertEqual(check.call_count,2)
+            self.assertEqual(r["characters"]["character_a"]["selected_skin_mesh_nodes"],selected)
+            with self.assertRaisesRegex(ValueError,"required skin meshes missing"):
+                c.bind_scene_character_assets(d,self.contract,bindings,require_rig_metadata=True,require_skin_weights=True,required_skin_mesh_nodes={"character_a":wrong})
+            requests={cid:{"prompt":prompt,"seed":1,"dimension":"3d","model_id":"rig-metadata-fixture","views":["front"]} for cid,prompt in [("character_a","explorer"),("character_b","mechanic")]}
+            plan=c.materialize_scene_character_assets(d,self.contract,requests,cache_only=True,require_rig_metadata=True,require_skin_weights=True,required_skin_mesh_nodes={"character_b":selected})
+            self.assertEqual(plan["cache_hits"],2)
+            self.assertEqual(plan["characters"]["character_b"]["selected_skin_mesh_nodes"],selected)
             self.assertTrue(r["characters"]["character_a"]["glb_capabilities"]["rig_metadata_present"])
             with self.assertRaisesRegex(ValueError,"rig metadata"):
                 c.bind_scene_character_assets(d,self.contract,{**bindings,"character_b":broken["cache_key"]},require_rig_metadata=True)

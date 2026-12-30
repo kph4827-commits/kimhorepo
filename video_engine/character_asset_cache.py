@@ -385,6 +385,16 @@ def _glb_capabilities(data,*,skin_reader=None,morph_reader=None):
     result={"schema_version":1,"mesh_count":len(meshes),"linked_skin_count":len(linked),"joint_node_count":len(joint_nodes),"rig_metadata_present":bool(linked),"rig_node_hierarchy_valid":hierarchy_valid,"morph_mesh_count":morph_meshes,"morph_target_names":sorted(morph_names)}
     if morph_reader is not None:result.update(morph_payload_valid=bool(morph_meshes),morph_accessors_checked=len(target_payloads),morph_vertices_checked=sum(accessors[i]["count"] for i in target_payloads),base_position_accessors_checked=len(base_payloads),base_position_vertices_checked=sum(accessors[i]["count"] for i in base_payloads),base_shading_accessors_checked=len(base_shading_payloads),base_shading_vertices_checked=sum(accessors[i]["count"] for i in base_shading_payloads),unique_payload_accessors_checked=len(checked_morphs),base_shading_pairs_checked=len(checked_shading_pairs),base_shading_pair_vertices_checked=checked_shading_vertices,morph_payload_bytes_read=payload_bytes_read)
     if skin_reader is not None:result.update(skin_weights_valid=bool(linked) and all_weights,skin_weight_vertices_checked=checked_vertices,bind_matrices_checked=checked_matrices)
+    verified_skin_mesh_nodes=[]
+    if skin_reader is not None:
+        if linked and all_weights:
+            if len(linked)>4096:raise ValueError("Character linked skin count budget exceeded")
+            mesh_links=0
+            for skin_index in sorted(linked):
+                mesh_ids=skin_mesh_nodes[skin_index];mesh_links+=len(mesh_ids)
+                if len(mesh_ids)>4096 or mesh_links>16384:raise ValueError("Character skin mesh membership budget exceeded")
+                verified_skin_mesh_nodes.append({"skin_index":skin_index,"mesh_node_ids":mesh_ids})
+        result["verified_skin_mesh_nodes"]=verified_skin_mesh_nodes
     reader=morph_reader if morph_reader is not None else skin_reader
     if reader is not None and "animations" in data:
         # Time ranges only, not animation output/pose certification. Reuse
@@ -462,14 +472,11 @@ def _glb_capabilities(data,*,skin_reader=None,morph_reader=None):
             scan_values+=width*count
             if fresh:output_cache.add(oi);output_values+=width*count
             if rotate:rotation_checks.add(mode)
-        joint_skins={};skin_assignments=0;verified_skin_mesh_nodes=[]
-        if skin_reader is not None and linked and all_weights:
-            if len(linked)>4096:raise ValueError("Character linked skin count budget exceeded")
-            links=0;mesh_links=0
-            for skin_index in sorted(linked):
-                mesh_ids=skin_mesh_nodes[skin_index];mesh_links+=len(mesh_ids)
-                if len(mesh_ids)>4096 or mesh_links>16384:raise ValueError("Character skin mesh membership budget exceeded")
-                verified_skin_mesh_nodes.append({"skin_index":skin_index,"mesh_node_ids":mesh_ids})
+        joint_skins={};skin_assignments=0
+        if verified_skin_mesh_nodes:
+            links=0
+            for membership in verified_skin_mesh_nodes:
+                skin_index=membership["skin_index"]
                 joints=skins[skin_index]["joints"];links+=len(joints)
                 if links>250000:raise ValueError("Character joint skin membership budget exceeded")
                 for node in joints:joint_skins.setdefault(node,[]).append(skin_index)
@@ -617,12 +624,23 @@ def _generation_lease(store,owner,key,ttl):
         except LeaseLost:pass
 
 
+def _validate_skin_selection(rows,require_skin_weights):
+    if rows is None:return
+    if not require_skin_weights or not isinstance(rows,list) or not 1<=len(rows)<=4096 or any(not isinstance(r,dict) or set(r)!={"skin_index","mesh_node_ids"} or type(r["skin_index"]) is not int or not 0<=r["skin_index"]<=1000000 or not isinstance(r["mesh_node_ids"],(list,tuple)) or not 1<=len(r["mesh_node_ids"])<=4096 or any(type(i) is not int or not 0<=i<100000 for i in r["mesh_node_ids"]) or len(set(r["mesh_node_ids"]))!=len(r["mesh_node_ids"]) for r in rows) or len({r["skin_index"] for r in rows})!=len(rows):raise ValueError("Invalid required skin mesh selection")
+    nodes=[i for r in rows for i in r["mesh_node_ids"]]
+    if len(nodes)>16384 or len(set(nodes))!=len(nodes):raise ValueError("Invalid required skin mesh selection")
+
+def _check_skin_selection(capabilities,rows):
+    if rows is None:return
+    available={r["skin_index"]:set(r["mesh_node_ids"]) for r in (capabilities or {}).get("verified_skin_mesh_nodes",[])}
+    if any(not set(r["mesh_node_ids"])<=available.get(r["skin_index"],set()) for r in rows):raise ValueError("Character asset required skin meshes missing")
+
 def materialize_character_assets(cache_root, character_id, prompt, seed, *,
                                  model_id=_CPU_MODEL, model_version="1",
                                  dimension="2d", views=_VIEWS, outfit_color=None,
                                  reference_path=None, expected_reference_fingerprint=None, required_morph_targets=None, generator=None,
                                  cache_only=False, max_asset_bytes=_MAX_ASSET_BYTES,
-                                 lease_store=None, lease_owner=None, lease_ttl=60.,require_rig_metadata=False,require_skin_weights=False):
+                                 lease_store=None, lease_owner=None, lease_ttl=60.,require_rig_metadata=False,require_skin_weights=False,required_skin_mesh_nodes=None):
     """Return verified assets keyed by exact request and model version.
 
     Generator signature: (request_dict, private_output_dir, local_reference).
@@ -633,6 +651,7 @@ def materialize_character_assets(cache_root, character_id, prompt, seed, *,
     and lease_owner prevent duplicate active generation. LeaseBusy is retryable;
     cache hits do not acquire a lease. Not a distributed PC/mobile lock.
     """
+    _validate_skin_selection(required_skin_mesh_nodes,require_skin_weights)
     if required_morph_targets is not None and (dimension!="3d" or not isinstance(required_morph_targets,(tuple,list)) or not 1<=len(required_morph_targets)<=32 or any(not isinstance(n,str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}",n) for n in required_morph_targets) or len(set(required_morph_targets))!=len(required_morph_targets)):
         raise ValueError("Invalid required morph target policy")
     if type(cache_only) is not bool or type(max_asset_bytes) is not int or not 1 <= max_asset_bytes <= _MAX_ASSET_BYTES:
@@ -668,6 +687,7 @@ def materialize_character_assets(cache_root, character_id, prompt, seed, *,
         if require_rig_metadata and not (capabilities or {}).get("rig_metadata_present"):
             raise ValueError("Character asset rig metadata missing")
         if require_skin_weights and not (capabilities or {}).get("skin_weights_valid"):raise ValueError("Character skin weights invalid")
+        _check_skin_selection(capabilities,required_skin_mesh_nodes)
         if required_morph_targets is not None and not set(required_morph_targets)<=set((capabilities or {}).get("morph_target_names",[])):
             raise ValueError("Character asset required morph targets missing")
 
@@ -772,7 +792,13 @@ def _scene_character_rows(scene_contract,bindings):
     return used,rows
 
 
-def _build_scene_character_plan(used,rows,load_bundle,*,max_total_asset_bytes,required_dimension,require_rig_metadata,require_skin_weights=False):
+def _validate_scene_skin_selections(used,policy,require_skin_weights):
+    if policy is None:return {}
+    if not isinstance(policy,dict) or not policy or not set(policy)<=used or any(rows is None for rows in policy.values()):raise ValueError("Invalid scene skin mesh selections")
+    for rows in policy.values():_validate_skin_selection(rows,require_skin_weights)
+    return policy
+
+def _build_scene_character_plan(used,rows,load_bundle,*,max_total_asset_bytes,required_dimension,require_rig_metadata,require_skin_weights=False,skin_selections=None):
     assets={};remaining=max_total_asset_bytes;cache_hits=0
     for cid in sorted(used):
         bundle=load_bundle(cid,remaining)
@@ -786,10 +812,12 @@ def _build_scene_character_plan(used,rows,load_bundle,*,max_total_asset_bytes,re
         if require_rig_metadata and not capability.get("rig_metadata_present"):
             raise ValueError("Character asset rig metadata missing")
         if require_skin_weights and not capability.get("skin_weights_valid"):raise ValueError("Character skin weights invalid")
+        selection=(skin_selections or {}).get(cid);_check_skin_selection(capability,selection)
         files=manifest["assets"]
         remaining-=sum(data["bytes"] for data in files.values())
         assets[cid]={"cache_key":bundle["cache_key"],"dimension":manifest["request"]["dimension"],"assets":files}
         if require_rig_metadata or capability.get("morph_target_names"):assets[cid]["glb_capabilities"]=capability
+        if selection is not None:assets[cid]["selected_skin_mesh_nodes"]=[{"skin_index":r["skin_index"],"mesh_node_ids":list(r["mesh_node_ids"])} for r in selection]
     result={"schema_version":1,"type":"kimho_scene_character_assets","characters":assets,
             "scenes":rows,"verified_characters":len(assets),"asset_bytes":max_total_asset_bytes-remaining}
     if required_dimension is not None:result["required_dimension"]=required_dimension
@@ -799,18 +827,19 @@ def _build_scene_character_plan(used,rows,load_bundle,*,max_total_asset_bytes,re
 
 
 
-def bind_scene_character_assets(cache_root,scene_contract,bindings,*,max_total_asset_bytes=_MAX_ASSET_BYTES,required_dimension=None,require_rig_metadata=False,require_skin_weights=False):
+def bind_scene_character_assets(cache_root,scene_contract,bindings,*,max_total_asset_bytes=_MAX_ASSET_BYTES,required_dimension=None,require_rig_metadata=False,require_skin_weights=False,required_skin_mesh_nodes=None):
     """Resolve a storyboard's cast into a JSON-ready, verified asset plan."""
     _validate_scene_asset_policy(max_total_asset_bytes,required_dimension,require_rig_metadata,require_skin_weights)
     used,rows=_scene_character_rows(scene_contract,bindings)
+    selections=_validate_scene_skin_selections(used,required_skin_mesh_nodes,require_skin_weights)
     result,_=_build_scene_character_plan(used,rows,lambda cid,budget:_read_character_asset(cache_root,bindings[cid],budget,verify_skin_weights=require_skin_weights),
-        max_total_asset_bytes=max_total_asset_bytes,required_dimension=required_dimension,require_rig_metadata=require_rig_metadata,require_skin_weights=require_skin_weights)
+        max_total_asset_bytes=max_total_asset_bytes,required_dimension=required_dimension,require_rig_metadata=require_rig_metadata,require_skin_weights=require_skin_weights,skin_selections=selections)
     return result
 
 
 def materialize_scene_character_assets(cache_root,scene_contract,requests,*,generators=None,cache_only=False,
         max_total_asset_bytes=_MAX_ASSET_BYTES,required_dimension=None,require_rig_metadata=False,require_skin_weights=False,
-        lease_store=None,lease_owner=None):
+        lease_store=None,lease_owner=None,required_skin_mesh_nodes=None):
     """Generate or reuse one bundle per unique used character and return a portable scene plan.
 
     requests maps declared IDs to prompt/seed and optional model settings.
@@ -820,6 +849,7 @@ def materialize_scene_character_assets(cache_root,scene_contract,requests,*,gene
     """
     _validate_scene_asset_policy(max_total_asset_bytes,required_dimension,require_rig_metadata,require_skin_weights)
     used,rows=_scene_character_rows(scene_contract,requests)
+    selections=_validate_scene_skin_selections(used,required_skin_mesh_nodes,require_skin_weights)
     if type(cache_only) is not bool or (generators is not None and (not isinstance(generators,dict) or
             any(not isinstance(k,str) or not callable(v) for k,v in generators.items()))):
         raise ValueError("Invalid scene generation settings")
@@ -844,8 +874,8 @@ def materialize_scene_character_assets(cache_root,scene_contract,requests,*,gene
     def load(cid,budget):
         r=requests[cid];model=r.get("model_id",_CPU_MODEL)
         return materialize_character_assets(cache_root,cid,**r,generator=generators.get(model),
-                cache_only=cache_only,max_asset_bytes=budget,lease_store=lease_store,lease_owner=lease_owner,require_rig_metadata=require_rig_metadata,require_skin_weights=require_skin_weights)
+                cache_only=cache_only,max_asset_bytes=budget,lease_store=lease_store,lease_owner=lease_owner,require_rig_metadata=require_rig_metadata,require_skin_weights=require_skin_weights,required_skin_mesh_nodes=selections.get(cid))
     plan,hits=_build_scene_character_plan(used,rows,load,max_total_asset_bytes=max_total_asset_bytes,
-        required_dimension=required_dimension,require_rig_metadata=require_rig_metadata,require_skin_weights=require_skin_weights)
+        required_dimension=required_dimension,require_rig_metadata=require_rig_metadata,require_skin_weights=require_skin_weights,skin_selections=selections)
     plan.update(generated_characters=len(used)-hits,cache_hits=hits)
     return plan
