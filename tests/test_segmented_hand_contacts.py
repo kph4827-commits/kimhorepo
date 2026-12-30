@@ -366,3 +366,22 @@ class SegmentedHandContacts(unittest.TestCase):
         self.assertEqual(base["a"],[[-1,-1,-1],[1,1,1]])
         self.assertEqual([j["shot_index"] for j in plan["jobs"]],[0,0])
         with self.assertRaises(ValueError):plan_shot_particle_camera_bounds(base,[{**windows[0],"character_bounds":[[2,0,0],[1,0,0]]}])
+
+    def test_packed_pose_bounds_match_expanded_and_cover_both_arms(self):
+        from video_engine.arm_ik3d import summarize_motion_job_pose_bounds,plan_shot_particle_camera_bounds
+        def pose(x):return {"shoulder":[0,0,0],"elbow":[x/2,0,1],"hand":[x,0,2],"clamped":False}
+        motion={"schema_version":1,"fps":24,"poses":[pose(x) for x in (1,2,3,4)],"secondary_poses":[pose(x) for x in (-1,-2,-3,-4)]}
+        windows=[(0,2),(2,4)]
+        packed=pack_motion_contract(motion)
+        out=summarize_motion_job_pose_bounds(packed,windows,padding=.25)
+        self.assertEqual(out,summarize_motion_job_pose_bounds(motion,windows,padding=.25))
+        self.assertEqual(out["pose_rows_checked"],8)
+        self.assertEqual(out["jobs"][1]["character_bounds"],[[-4.25,-.25,-.25],[4.25,.25,2.25]])
+        empty={"schema_version":1,"bounds":None,"visible_particle_rows":0,"active_frames":0}
+        shot=plan_shot_particle_camera_bounds({"a":[[-1,-1,-1],[1,1,1]]},[{**j,"shot_id":"a","particle_report":empty} for j in out["jobs"]])
+        self.assertEqual(shot["shots"][0]["camera_bounds"],[[-4.25,-1,-1],[4.25,1,2.25]])
+        with self.assertRaisesRegex(ValueError,"FPS"):summarize_motion_job_pose_bounds({**packed,"fps":True},windows)
+        long={**motion,"poses":[pose(1)]*25,"secondary_poses":[pose(-1)]*25}
+        with self.assertRaisesRegex(ValueError,"job frame limit"):summarize_motion_job_pose_bounds(long,[(0,25)])
+        packed["secondary_rows"][3][0]=float("nan")
+        with self.assertRaisesRegex(ValueError,"Invalid 3D vector"):summarize_motion_job_pose_bounds(packed,windows)

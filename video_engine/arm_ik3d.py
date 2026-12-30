@@ -1189,3 +1189,38 @@ def plan_shot_particle_camera_bounds(base_bounds_by_shot,windows,*,spark_radius_
     finish()
     if seen!=set(base_bounds_by_shot):raise ValueError("Unused shot camera bounds")
     return {"schema_version":1,"frames":cursor,"shots":shots,"jobs":jobs}
+
+
+def summarize_motion_job_pose_bounds(contract,windows,*,padding=0.):
+    """Compute per-job shoulder/elbow/hand AABBs in one pose-row scan.
+
+    Packed rows are validated without expanding joint dictionaries. Windows
+    must cover the timeline contiguously; bounds describe motion guides, not
+    evaluated skin geometry. Include a conservative character box separately.
+    """
+    if type(padding) not in (int,float) or not isfinite(padding) or not 0<=padding<=100:raise ValueError("Invalid pose bounds padding")
+    if not isinstance(contract,dict) or type(contract.get("fps")) is not int or not 24<=contract["fps"]<=60:raise ValueError("Invalid pose bounds FPS")
+    results=[];checked=0
+    for start,end,part in _segmented_motion_parts(contract,windows):
+        if end-start>24:raise ValueError("Pose bounds job frame limit exceeded")
+        lo=[float("inf")]*3;hi=[-float("inf")]*3
+        packed=part.get("format")=="packed_pose_v1"
+        for key in (("pose_rows","secondary_rows") if packed else ("poses","secondary_poses")):
+            for row in part.get(key,[]):
+                if packed:
+                    _decode_packed_pose(row,materialize=False)
+                    for k in range(9):
+                        i=k%3;v=row[k];lo[i]=min(lo[i],v);hi[i]=max(hi[i],v)
+                    checked+=1;continue
+                else:
+                    if not isinstance(row,dict) or set(row)!={"shoulder","elbow","hand","clamped"} or type(row["clamped"]) is not bool:raise ValueError("Invalid pose fields")
+                    points=(row[j] for j in ("shoulder","elbow","hand"))
+                for point in points:
+                    if not isinstance(point,(list,tuple)):raise ValueError("Invalid 3D vector")
+                    _validate_xyz(point)
+                    for i,v in enumerate(point):lo[i]=min(lo[i],v);hi[i]=max(hi[i],v)
+                checked+=1
+        box=[[v-padding for v in lo],[v+padding for v in hi]]
+        for row in box:_validate_xyz(row)
+        results.append({"start_frame":start,"end_frame_exclusive":end,"character_bounds":box})
+    return {"schema_version":1,"jobs":results,"pose_rows_checked":checked}
