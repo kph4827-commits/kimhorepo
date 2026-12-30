@@ -268,44 +268,53 @@ def _glb_capabilities(data,*,skin_reader=None,morph_reader=None):
     # morph accessor metadata. No semantic facial-expression claim.
     morph_names=set();morph_meshes=0
     checked_morphs=set();nonunit_vectors=set();checked_morph_vertices=0;target_payloads=set();base_payloads=set();base_shading_payloads=set()
-    checked_shading_pairs=set();checked_shading_vertices=0
+    checked_shading_pairs=set();checked_shading_vertices=0;payload_bytes_read=0
+    def payload_layout(a,width):
+        stream,base=morph_reader;v=views[a["bufferView"]]
+        return base+v.get("byteOffset",0)+a.get("byteOffset",0),v.get("byteStride",width)
+    def payload_chunk(layout,width,offset,n):
+        nonlocal payload_bytes_read
+        stream,_=morph_reader;start,stride=layout;size=(n-1)*stride+width
+        stream.seek(start+offset*stride);raw=stream.read(size);payload_bytes_read+=len(raw)
+        if len(raw)!=size:raise ValueError("Truncated character morph payload")
+        return raw
+    def check_vector(i,row):
+        if not all(map(isfinite,row)):raise ValueError("Non-finite character morph payload")
+        if len(row)==4 and abs(abs(row[3])-1)>1e-6:raise ValueError("Invalid character tangent handedness")
+        if i not in nonunit_vectors and abs(row[0]*row[0]+row[1]*row[1]+row[2]*row[2]-1)>1e-3:
+            nonunit_vectors.add(i)
     def check_shading_pair(ni,ti):
-        nonlocal checked_shading_vertices
+        nonlocal checked_shading_vertices,checked_morph_vertices
         if (ni,ti) in checked_shading_pairs:return
         na,ta=accessors[ni],accessors[ti];count=na["count"]
         if checked_shading_vertices+count>2000000:raise ValueError("Character shading pair budget exceeded")
-        stream,base=morph_reader
-        def layout(a,width):
-            v=views[a["bufferView"]]
-            return base+v.get("byteOffset",0)+a.get("byteOffset",0),v.get("byteStride",width)
-        no,ns=layout(na,12);to,ts=layout(ta,16)
+        fresh={ni,ti}-checked_morphs
+        if checked_morph_vertices+len(fresh)*count>2000000:raise ValueError("Character morph payload budget exceeded")
+        nl=payload_layout(na,12);tl=payload_layout(ta,16)
+        nf=struct.Struct("<3f");tf=struct.Struct("<4f")
+        if ni in nonunit_vectors or ti in nonunit_vectors:raise ValueError("Non-unit character base shading vector")
         for offset in range(0,count,1024):
-            n=min(1024,count-offset);nsize=(n-1)*ns+12;tsize=(n-1)*ts+16
-            stream.seek(no+offset*ns);nr=stream.read(nsize)
-            stream.seek(to+offset*ts);tr=stream.read(tsize)
-            if len(nr)!=nsize or len(tr)!=tsize:raise ValueError("Truncated character shading pair")
+            n=min(1024,count-offset)
+            nr=payload_chunk(nl,12,offset,n);tr=payload_chunk(tl,16,offset,n)
             for j in range(n):
-                normal=struct.unpack_from("<3f",nr,j*ns);tangent=struct.unpack_from("<3f",tr,j*ts)
+                normal=nf.unpack_from(nr,j*nl[1]);tangent=tf.unpack_from(tr,j*tl[1])
+                if ni in fresh:check_vector(ni,normal)
+                if ti in fresh:check_vector(ti,tangent)
+                if ni in nonunit_vectors or ti in nonunit_vectors:raise ValueError("Non-unit character base shading vector")
                 if abs(sum(a*b for a,b in zip(normal,tangent)))>1e-3:raise ValueError("Non-orthogonal character shading vectors")
+        checked_morphs.update(fresh);checked_morph_vertices+=len(fresh)*count
         checked_shading_pairs.add((ni,ti));checked_shading_vertices+=count
     def check_morph_payload(i,a):
         nonlocal checked_morph_vertices
         if i in checked_morphs:return
         count=a["count"]
         if checked_morph_vertices+count>2000000:raise ValueError("Character morph payload budget exceeded")
-        stream,base=morph_reader;view=views[a["bufferView"]]
         fmt=struct.Struct("<4f" if a["type"]=="VEC4" else "<3f");width=fmt.size
-        start=base+view.get("byteOffset",0)+a.get("byteOffset",0);stride=view.get("byteStride",width)
+        layout=payload_layout(a,width);stride=layout[1]
         for offset in range(0,count,1024):
-            n=min(1024,count-offset);size=(n-1)*stride+width
-            stream.seek(start+offset*stride);raw=stream.read(size)
-            if len(raw)!=size:raise ValueError("Truncated character morph payload")
+            n=min(1024,count-offset);raw=payload_chunk(layout,width,offset,n)
             rows=fmt.iter_unpack(raw) if stride==width else (fmt.unpack_from(raw,k*stride) for k in range(n))
-            for row in rows:
-                if not all(map(isfinite,row)):raise ValueError("Non-finite character morph payload")
-                if width==16 and abs(abs(row[3])-1)>1e-6:raise ValueError("Invalid character tangent handedness")
-                if i not in nonunit_vectors and abs(row[0]*row[0]+row[1]*row[1]+row[2]*row[2]-1)>1e-3:
-                    nonunit_vectors.add(i)
+            for row in rows:check_vector(i,row)
         checked_morphs.add(i);checked_morph_vertices+=count
     accessors=data.get("accessors",[])
     if isinstance(accessors,list) and isinstance(nodes,list):
@@ -348,10 +357,17 @@ def _glb_capabilities(data,*,skin_reader=None,morph_reader=None):
                             if (not isinstance(a,dict) or type(a.get("count")) is not int or a["count"]!=count or
                                 a.get("type")!=kind or a.get("componentType")!=5126 or not fits(a)):
                                 raise ValueError("Invalid character base shading accessor")
-                            base_shading_payloads.add(i);check_morph_payload(i,a)
-                            if i in nonunit_vectors:raise ValueError("Non-unit character base shading vector")
+                            base_shading_payloads.add(i)
                         attrs=primitive["attributes"]
-                        if "NORMAL" in attrs and "TANGENT" in attrs:check_shading_pair(attrs["NORMAL"],attrs["TANGENT"])
+                        if "NORMAL" in attrs and "TANGENT" in attrs:
+                            # One bounded paired read validates finite/unit/handedness
+                            # and orthogonality, with shared accessors accounted once.
+                            check_shading_pair(attrs["NORMAL"],attrs["TANGENT"])
+                        else:
+                            for semantic in ("NORMAL","TANGENT"):
+                                if semantic in attrs:
+                                    i=attrs[semantic];check_morph_payload(i,accessors[i])
+                                    if i in nonunit_vectors:raise ValueError("Non-unit character base shading vector")
                         for target in primitive["targets"]:
                             # glTF morph POSITION/NORMAL/TANGENT deltas are
                             # dense float VEC3 even when base tangents are VEC4.
@@ -366,7 +382,7 @@ def _glb_capabilities(data,*,skin_reader=None,morph_reader=None):
                                 target_payloads.add(i);check_morph_payload(i,a)
                 morph_meshes+=1;morph_names.update(names)
     result={"schema_version":1,"mesh_count":len(meshes),"linked_skin_count":len(linked),"joint_node_count":len(joint_nodes),"rig_metadata_present":bool(linked),"rig_node_hierarchy_valid":hierarchy_valid,"morph_mesh_count":morph_meshes,"morph_target_names":sorted(morph_names)}
-    if morph_reader is not None:result.update(morph_payload_valid=bool(morph_meshes),morph_accessors_checked=len(target_payloads),morph_vertices_checked=sum(accessors[i]["count"] for i in target_payloads),base_position_accessors_checked=len(base_payloads),base_position_vertices_checked=sum(accessors[i]["count"] for i in base_payloads),base_shading_accessors_checked=len(base_shading_payloads),base_shading_vertices_checked=sum(accessors[i]["count"] for i in base_shading_payloads),unique_payload_accessors_checked=len(checked_morphs),base_shading_pairs_checked=len(checked_shading_pairs),base_shading_pair_vertices_checked=checked_shading_vertices)
+    if morph_reader is not None:result.update(morph_payload_valid=bool(morph_meshes),morph_accessors_checked=len(target_payloads),morph_vertices_checked=sum(accessors[i]["count"] for i in target_payloads),base_position_accessors_checked=len(base_payloads),base_position_vertices_checked=sum(accessors[i]["count"] for i in base_payloads),base_shading_accessors_checked=len(base_shading_payloads),base_shading_vertices_checked=sum(accessors[i]["count"] for i in base_shading_payloads),unique_payload_accessors_checked=len(checked_morphs),base_shading_pairs_checked=len(checked_shading_pairs),base_shading_pair_vertices_checked=checked_shading_vertices,morph_payload_bytes_read=payload_bytes_read)
     if skin_reader is not None:result.update(skin_weights_valid=bool(linked) and all_weights,skin_weight_vertices_checked=checked_vertices,bind_matrices_checked=checked_matrices)
     return result
 

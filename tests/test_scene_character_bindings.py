@@ -290,9 +290,12 @@ class SceneCharacterBindingTests(unittest.TestCase):
             self.assertEqual(good["glb_capabilities"]["unique_payload_accessors_checked"],4)
             self.assertEqual(good["glb_capabilities"]["base_shading_pairs_checked"],1)
             self.assertEqual(good["glb_capabilities"]["base_shading_pair_vertices_checked"],3)
+            # 36 position + 36 delta + 36 normals + 48 tangents: no duplicate shading read.
+            self.assertEqual(good["glb_capabilities"]["morph_payload_bytes_read"],156)
             repeat=c.materialize_character_assets(d,"character_a","original",18,**opts,required_morph_targets=["Smile"])
             self.assertEqual(repeat["glb_capabilities"]["base_shading_pairs_checked"],1)
             self.assertEqual(repeat["glb_capabilities"]["base_shading_pair_vertices_checked"],3)
+            self.assertEqual(repeat["glb_capabilities"]["morph_payload_bytes_read"],156)
             for seed,message in ((11,"Non-finite"),(12,"tangent handedness"),(13,"base shading accessor"),(14,"Non-unit"),(15,"Non-unit"),(16,"Non-unit"),(17,"Non-orthogonal")):
                 with self.assertRaisesRegex(ValueError,message):
                     c.materialize_character_assets(d,"character_a","original",seed,**opts,required_morph_targets=["Smile"])
