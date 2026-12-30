@@ -36,6 +36,19 @@ if animated:
 
 meshes=[o for o in bpy.context.scene.objects if o.type=="MESH"]
 if not meshes:raise ValueError("No imported mesh")
+# A diagnostic neutral material uses one shared shader, without altering
+# the asset file or the later contact-spark emission material.
+if settings["material_mode"]=="clay":
+    clay=bpy.data.materials.new("Preview clay")
+    clay.diffuse_color=(.55,.55,.55,1)
+    clay.use_nodes=True
+    bsdf=clay.node_tree.nodes.get("Principled BSDF")
+    bsdf.inputs["Base Color"].default_value=(.55,.55,.55,1)
+    bsdf.inputs["Roughness"].default_value=.82
+    for mesh in {o.data for o in meshes}:
+        if not mesh.materials:mesh.materials.append(clay)
+        else:
+            for i in range(len(mesh.materials)):mesh.materials[i]=clay
 shape_meshes=[o for o in meshes if o.data.shape_keys is not None and len(o.data.shape_keys.key_blocks)>1]
 shape_keys=[k for o in shape_meshes for k in o.data.shape_keys.key_blocks if k!=o.data.shape_keys.reference_key]
 if len(shape_keys)>4096:raise ValueError("Morph target preview budget exceeded")
@@ -184,7 +197,7 @@ for i in range(frames):
 
 def render_glb_character_preview(asset_path, *, expected_sha256=None, output_path=None,
                                  resolution=(96,96), samples=2, timeout=60,
-                                 max_asset_bytes=64*1024*1024,frames=1,fps=24,orbit_degrees=45,animate=False,animation_offset_frames=0,expression_plan=None,particle_window=None,max_job_raw_rgb_bytes=None,max_job_pixel_samples=None,camera_bounds=None,lighting_preset="studio"):
+                                 max_asset_bytes=64*1024*1024,frames=1,fps=24,orbit_degrees=45,animate=False,animation_offset_frames=0,expression_plan=None,particle_window=None,max_job_raw_rgb_bytes=None,max_job_pixel_samples=None,camera_bounds=None,lighting_preset="studio",material_mode="original"):
     """Import and render one trusted local GLB, without overwriting outputs.
 
     A private snapshot is checked before Blender; external buffers and images
@@ -196,6 +209,7 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
     Particle windows use Blender world coordinates and 128 visible sparks
     per frame at most. This is a bounded preview, not a full untrusted-file sandbox.
     """
+    if not isinstance(material_mode,str) or material_mode not in ("original","clay"):raise ValueError("Invalid material mode")
     if not isinstance(lighting_preset,str) or lighting_preset not in ("studio","soft","dramatic"):raise ValueError("Invalid lighting preset")
     if (not isinstance(resolution,(tuple,list)) or len(resolution)!=2 or
         any(type(n) is not int or not 64<=n<=1920 or n%2 for n in resolution) or resolution[0]*resolution[1]>1920*1080 or
@@ -296,7 +310,7 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
         root=Path(d)
         (root/"character.glb").write_bytes(raw)
         del raw
-        (root/"settings.json").write_text(json.dumps({"resolution":list(resolution),"samples":samples,"frames":frames,"orbit_degrees":orbit_degrees,"fps":fps,"animate":animate,"animation_offset_frames":animation_offset_frames,"expression_tracks":expression_tracks,"particle_frames":particle_frames,"camera_bounds":camera_bounds,"lighting_preset":lighting_preset}))
+        (root/"settings.json").write_text(json.dumps({"resolution":list(resolution),"samples":samples,"frames":frames,"orbit_degrees":orbit_degrees,"fps":fps,"animate":animate,"animation_offset_frames":animation_offset_frames,"expression_tracks":expression_tracks,"particle_frames":particle_frames,"camera_bounds":camera_bounds,"lighting_preset":lighting_preset,"material_mode":material_mode}))
         script=root/"preview.py";script.write_text(_SCRIPT)
         subprocess.run([exe,"-b","-t","2","--factory-startup","--disable-autoexec","--python-exit-code","1",
                         "--python",str(script),"--",str(root)],capture_output=True,check=True,timeout=timeout)
@@ -312,7 +326,7 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
             png_bytes+=output.stat().st_size
         info=json.loads((root/"report.json").read_text())
         report={"status":"pass","device":"CPU","resolution":list(resolution),"samples":samples,
-                "asset_sha256":digest,"png_bytes":png_bytes,"lighting_preset":lighting_preset,**info}
+                "asset_sha256":digest,"png_bytes":png_bytes,"lighting_preset":lighting_preset,"material_mode":material_mode,**info}
         output=paths[0]
         if frames>1:
             output=root/"turntable.mp4"

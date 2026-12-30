@@ -2,7 +2,7 @@ import hashlib,json,shutil,struct,tempfile,unittest
 from pathlib import Path
 from video_engine.glb_preview import render_glb_character_preview
 
-def sample(path,external=False):
+def sample(path,external=False,colored=False):
     points=struct.pack("<12f",-.7,0,-.5,.7,0,-.5,0,1,0,0,0,.7)
     idx=struct.pack("<12H",0,1,2,0,3,1,1,3,2,0,2,3)
     binary=points+idx
@@ -12,6 +12,9 @@ def sample(path,external=False):
           "accessors":[{"bufferView":0,"componentType":5126,"count":4,"type":"VEC3","min":[-.7,0,-.5],"max":[.7,1,.7]},
                        {"bufferView":1,"componentType":5123,"count":12,"type":"SCALAR"}]}
     if external:data["buffers"][0]["uri"]="elsewhere.bin"
+    if colored:
+        data["materials"]=[{"pbrMetallicRoughness":{"baseColorFactor":[.9,.03,.03,1],"metallicFactor":0}}]
+        data["meshes"][0]["primitives"][0]["material"]=0
     raw=json.dumps(data).encode();raw+=b" "*(-len(raw)%4)
     payload=struct.pack("<I4s",len(raw),b"JSON")+raw+struct.pack("<I4s",len(binary),b"BIN\0")+binary
     path.write_bytes(struct.pack("<4sII",b"glTF",2,12+len(payload))+payload)
@@ -182,3 +185,25 @@ class GLBPreviewTests(unittest.TestCase):
                 with Image.open(p/(name+".png")) as im:pixels.append(im.tobytes())
             self.assertEqual(len(set(pixels)),3)
             self.assertTrue(all(r["bounds_min"]==reports[0]["bounds_min"] and r["bounds_max"]==reports[0]["bounds_max"] for r in reports))
+
+    def test_material_mode_preflight(self):
+        for bad in ("unsupported",None,[]):
+            with self.assertRaisesRegex(ValueError,"material mode"):
+                render_glb_character_preview("nonexistent.glb",material_mode=bad)
+
+    @unittest.skipUnless(shutil.which("blender"),"Blender required")
+    def test_clay_preview_preserves_source_and_framing(self):
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d);asset=p/"asset.glb";sample(asset,colored=True)
+            digest=hashlib.sha256(asset.read_bytes()).hexdigest()
+            reports=[];pixels=[]
+            for mode in ("original","clay"):
+                r=render_glb_character_preview(asset,resolution=(64,64),samples=1,output_path=p/(mode+".png"),material_mode=mode)
+                reports.append(r)
+                self.assertEqual(r["material_mode"],mode)
+                with Image.open(p/(mode+".png")) as im:pixels.append(im.tobytes())
+            self.assertNotEqual(*pixels)
+            self.assertEqual(reports[0]["bounds_min"],reports[1]["bounds_min"])
+            self.assertEqual(reports[0]["bounds_max"],reports[1]["bounds_max"])
+            self.assertEqual(digest,hashlib.sha256(asset.read_bytes()).hexdigest())
