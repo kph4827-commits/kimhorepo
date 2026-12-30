@@ -740,3 +740,41 @@ class StaticFrameReuseTests(unittest.TestCase):
         for invalid in (True,float("inf"),1e6):
             with self.assertRaisesRegex(ValueError,"ground plane"):
                 render_glb_character_preview("missing.glb",ground_plane_z=invalid)
+
+    def test_alpha_png_denoise_keeps_silhouette_and_rejects_fake_alpha(self):
+        from PIL import Image,ImageDraw
+        from video_engine.glb_preview import _validate_preview_pngs
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"alpha.png"
+            im=Image.new("RGBA",(32,32),(0,0,0,0));draw=ImageDraw.Draw(im)
+            draw.rectangle((7,7,24,24),fill=(120,40,60,255))
+            im.putpixel((7,7),(210,80,90,127));im.putpixel((15,15),(255,255,255,255));im.save(p)
+            _validate_preview_pngs([p],im.size,denoise=True,transparent_background=True)
+            with Image.open(p) as clean:
+                self.assertEqual(clean.mode,"RGBA")
+                self.assertEqual(clean.getchannel("A").tobytes(),im.getchannel("A").tobytes())
+                self.assertEqual(clean.getpixel((7,7)),im.getpixel((7,7)))
+                self.assertEqual(clean.getpixel((8,7)),im.getpixel((8,7)))
+                self.assertEqual(clean.getpixel((15,15)),(120,40,60,255))
+            for image in (Image.new("RGB",im.size),Image.new("RGBA",im.size,(0,0,0,0)),Image.new("RGBA",im.size,(30,60,90,255))):
+                image.save(p)
+                with self.assertRaisesRegex(ValueError,"transparent"):
+                    _validate_preview_pngs([p],im.size,transparent_background=True)
+
+    def test_transparent_png_preflight(self):
+        for opts in ({"transparent_background":1},{"transparent_background":True,"frames":2},{"transparent_background":True,"ground_plane_z":0}):
+            with self.assertRaisesRegex(ValueError,"Transparent preview"):
+                render_glb_character_preview("missing.glb",**opts)
+
+    @unittest.skipUnless(shutil.which("blender"),"Blender required")
+    def test_actual_transparent_character_png(self):
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);asset=root/"asset.glb";sample(asset,colored=True)
+            out=root/"alpha.png"
+            r=render_glb_character_preview(asset,output_path=out,resolution=(64,64),samples=2,transparent_background=True,denoise=True)
+            self.assertEqual(r["status"],"pass");self.assertTrue(r["transparent_background"])
+            with Image.open(out) as image:
+                self.assertEqual(image.mode,"RGBA")
+                self.assertEqual(image.getchannel("A").getextrema(),(0,255))
+                self.assertGreater(sum(image.getchannel("A").histogram()[1:]),100)

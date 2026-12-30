@@ -14,6 +14,7 @@ from .blender_smoke import _publish_verified_mp4
 from .render_budgeted import _available_cpu_count
 
 GLB_CHARACTER_PREVIEW_CONTRACT_VERSION=2
+GLB_CHARACTER_PREVIEW_ALPHA_PNG_VERSION=1
 _SPARK_RADIUS_FRACTION=.04
 _CAMERA_VIEWS={"three_quarter":(2.8,-4,2.4),"front":(0,-4,.6),"high":(2.8,-4,5),"side":(4,0,.6),"back":(0,4,.6)}
 
@@ -170,7 +171,8 @@ scene.cycles.samples=settings["samples"]
 scene.render.resolution_x,scene.render.resolution_y=settings["resolution"]
 scene.render.resolution_percentage=100
 scene.render.image_settings.file_format="PNG"
-scene.render.image_settings.color_mode="RGB"
+scene.render.film_transparent=settings["transparent_background"]
+scene.render.image_settings.color_mode="RGBA" if settings["transparent_background"] else "RGB"
 scene.render.filepath=str(root/"preview.png")
 scene.world=bpy.data.worlds.new("Studio")
 # Presets reuse the same three lights and the same camera/geometry budget.
@@ -355,7 +357,7 @@ def _snapshot_glb(path, snapshot, max_asset_bytes, expected_sha256):
     return data,fingerprint
 
 
-def _validate_preview_pngs(paths,resolution,*,reuse_static_frames=False,denoise=False):
+def _validate_preview_pngs(paths,resolution,*,reuse_static_frames=False,denoise=False,transparent_background=False):
     """Validate every emitted image; reuse validation only for immutable private hardlinks."""
     from PIL import Image,ImageFilter
     hashes=set();png_bytes=0;checked=0;validated={}
@@ -372,8 +374,20 @@ def _validate_preview_pngs(paths,resolution,*,reuse_static_frames=False,denoise=
                 image.load()
                 rgb=image if image.mode=="RGB" else image.convert("RGB")
                 filtered=rgb.filter(ImageFilter.MedianFilter(3)) if denoise else None
-                checked_rgb=filtered if filtered is not None else rgb
-                if all(lo==hi for lo,hi in checked_rgb.getextrema()):raise ValueError("Uniform GLB preview")
+                if transparent_background:
+                    if image.mode!="RGBA":raise ValueError("Expected transparent RGBA preview")
+                    alpha=image.getchannel("A")
+                    lo,hi=alpha.getextrema()
+                    if lo!=0 or hi==0:raise ValueError("Missing transparent background or visible character")
+                    if filtered is not None:
+                        # Never bleed transparent black into an antialiased
+                        # silhouette: filter only fully opaque neighborhoods.
+                        mask=alpha.filter(ImageFilter.MinFilter(3)).point([0]*255+[255])
+                        filtered=Image.composite(filtered,rgb,mask)
+                        filtered.putalpha(alpha)
+                else:
+                    checked_rgb=filtered if filtered is not None else rgb
+                    if all(lo==hi for lo,hi in checked_rgb.getextrema()):raise ValueError("Uniform GLB preview")
                 digest=hashlib.sha256((filtered if filtered is not None else image).tobytes()).hexdigest()
             if filtered is not None:
                 # The worker has exited; updating the private inode applies
@@ -389,7 +403,7 @@ def _validate_preview_pngs(paths,resolution,*,reuse_static_frames=False,denoise=
 
 def render_glb_character_preview(asset_path, *, expected_sha256=None, output_path=None,
                                  resolution=(96,96), samples=2, timeout=60,
-                                 max_asset_bytes=64*1024*1024,frames=1,fps=24,orbit_degrees=45,animate=False,animation_offset_frames=0,expression_plan=None,particle_window=None,max_job_raw_rgb_bytes=None,max_job_pixel_samples=None,camera_bounds=None,lighting_preset="studio",material_mode="original",camera_view="three_quarter",camera_target_offset=(0.,0.,0.),camera_target_track=None,camera_min_margin=None,verify_fixed_camera_bounds=False,include_particle_camera_bounds=False,camera_fit_margin=None,camera_ortho_scale=None,orbit_frame_offset=0,orbit_total_frames=None,orbit_easing="linear",max_orbit_step_degrees=None,max_preview_frames=24,reuse_static_frames=False,denoise=False,ground_plane_z=None):
+                                 max_asset_bytes=64*1024*1024,frames=1,fps=24,orbit_degrees=45,animate=False,animation_offset_frames=0,expression_plan=None,particle_window=None,max_job_raw_rgb_bytes=None,max_job_pixel_samples=None,camera_bounds=None,lighting_preset="studio",material_mode="original",camera_view="three_quarter",camera_target_offset=(0.,0.,0.),camera_target_track=None,camera_min_margin=None,verify_fixed_camera_bounds=False,include_particle_camera_bounds=False,camera_fit_margin=None,camera_ortho_scale=None,orbit_frame_offset=0,orbit_total_frames=None,orbit_easing="linear",max_orbit_step_degrees=None,max_preview_frames=24,reuse_static_frames=False,denoise=False,ground_plane_z=None,transparent_background=False):
     """Import and render one trusted local GLB, without overwriting outputs.
 
     A private snapshot is checked before Blender; external buffers and images
@@ -415,12 +429,16 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
     Opt-in reuse_static_frames only for static assets without animation,
     expressions or particle windows: identical camera states anywhere in the same bounded job
     reuse the rendered PNG, preserving the requested timeline and cadence.
+    Opt-in transparent_background emits one RGBA PNG (no ground or MP4);
+    denoising leaves original alpha and silhouette edge pixels intact.
     Optional ground_plane_z adds a neutral shadow-catching stage at an explicit
     world Z without altering the asset camera bounds or mesh counts.
     Particle windows use Blender world coordinates and 128 visible sparks
     per frame at most. This is a bounded preview, not a full untrusted-file sandbox.
     """
     if type(denoise) is not bool:raise ValueError("Invalid preview denoising setting")
+    if type(transparent_background) is not bool or (transparent_background and (frames!=1 or ground_plane_z is not None)):
+        raise ValueError("Transparent preview requires one PNG and no ground plane")
     if ground_plane_z is not None and (type(ground_plane_z) not in (int,float) or not math.isfinite(ground_plane_z) or abs(ground_plane_z)>1e5):raise ValueError("Invalid ground plane Z")
     if type(reuse_static_frames) is not bool or (reuse_static_frames and (animate or expression_plan is not None or particle_window is not None)):
         raise ValueError("Static frame reuse requires a static asset without expression or particle tracks")
@@ -542,15 +560,15 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
         exe=shutil.which("blender")
         if exe is None or (frames>1 and (not shutil.which("ffmpeg") or not shutil.which("ffprobe"))):return {"status":"unavailable"}
         worker_threads=min(2,_available_cpu_count())
-        (root/"settings.json").write_text(json.dumps({"resolution":list(resolution),"samples":samples,"frames":frames,"orbit_degrees":orbit_degrees,"orbit_angles":orbit_angles,"fps":fps,"animate":animate,"animation_offset_frames":animation_offset_frames,"expression_tracks":expression_tracks,"particle_frames":particle_frames,"camera_bounds":camera_bounds,"lighting_preset":lighting_preset,"material_mode":material_mode,"camera_view":camera_view,"camera_direction":_CAMERA_VIEWS[camera_view],"camera_target_offset":list(camera_target_offset),"camera_target_track":camera_target_track,"camera_min_margin":camera_min_margin,"camera_fit_margin":camera_fit_margin,"camera_ortho_scale":camera_ortho_scale,"verify_fixed_camera_bounds":verify_fixed_camera_bounds,"spark_radius_fraction":_SPARK_RADIUS_FRACTION,"particle_envelope":list(particle_envelopes.values()),"reuse_static_frames":reuse_static_frames,"ground_plane_z":ground_plane_z}))
+        (root/"settings.json").write_text(json.dumps({"resolution":list(resolution),"samples":samples,"frames":frames,"orbit_degrees":orbit_degrees,"orbit_angles":orbit_angles,"fps":fps,"animate":animate,"animation_offset_frames":animation_offset_frames,"expression_tracks":expression_tracks,"particle_frames":particle_frames,"camera_bounds":camera_bounds,"lighting_preset":lighting_preset,"material_mode":material_mode,"camera_view":camera_view,"camera_direction":_CAMERA_VIEWS[camera_view],"camera_target_offset":list(camera_target_offset),"camera_target_track":camera_target_track,"camera_min_margin":camera_min_margin,"camera_fit_margin":camera_fit_margin,"camera_ortho_scale":camera_ortho_scale,"verify_fixed_camera_bounds":verify_fixed_camera_bounds,"spark_radius_fraction":_SPARK_RADIUS_FRACTION,"particle_envelope":list(particle_envelopes.values()),"reuse_static_frames":reuse_static_frames,"ground_plane_z":ground_plane_z,"transparent_background":transparent_background}))
         script=root/"preview.py";script.write_text(_SCRIPT)
         subprocess.run([exe,"-b","-t",str(worker_threads),"--factory-startup","--disable-autoexec","--python-exit-code","1",
                         "--python",str(script),"--",str(root)],capture_output=True,check=True,timeout=timeout)
         paths=[root/"preview.png"] if frames==1 else [root/f"frame_{i:03d}.png" for i in range(frames)]
-        hashes,png_bytes,checked=_validate_preview_pngs(paths,resolution,reuse_static_frames=reuse_static_frames,denoise=denoise)
+        hashes,png_bytes,checked=_validate_preview_pngs(paths,resolution,reuse_static_frames=reuse_static_frames,denoise=denoise,transparent_background=transparent_background)
         info=json.loads((root/"report.json").read_text())
         info["particle_bounds_rows_verified"]=verified_particles
-        report={"status":"pass","device":"CPU","worker_threads":worker_threads,"resolution":list(resolution),"samples":samples,"denoise":denoise,"denoise_method":"cpu_median_3x3" if denoise else None,"ground_plane_z":ground_plane_z,
+        report={"status":"pass","device":"CPU","worker_threads":worker_threads,"resolution":list(resolution),"samples":samples,"denoise":denoise,"denoise_method":"cpu_median_3x3" if denoise else None,"ground_plane_z":ground_plane_z,"transparent_background":transparent_background,
                 "asset_sha256":digest,"png_bytes":png_bytes,"validated_png_files":checked,"lighting_preset":lighting_preset,"material_mode":material_mode,"camera_view":camera_view,"camera_target_offset":list(camera_target_offset),"orbit_frame_offset":orbit_frame_offset,"orbit_total_frames":frames if orbit_total_frames is None else orbit_total_frames,"orbit_angles_degrees":orbit_angles,"orbit_easing":orbit_easing,"orbit_peak_step_degrees":_glb_orbit_peak_step(orbit_degrees,frames if orbit_total_frames is None else orbit_total_frames,orbit_easing),**info}
         output=paths[0]
         if frames>1:
