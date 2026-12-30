@@ -337,7 +337,7 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
     timeline across split render jobs rather than restarting its angle.
     Explicit max_preview_frames (up to 96) permits longer low-resolution jobs
     when both workload budgets are supplied; the absolute pixel-sample and
-    timeout caps remain in effect. Shared-scale job planning still caps at 24.
+    timeout caps remain in effect. Shared-scale planning needs the same opt-in.
     Particle windows use Blender world coordinates and 128 visible sparks
     per frame at most. This is a bounded preview, not a full untrusted-file sandbox.
     """
@@ -494,13 +494,16 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
         return report
 
 
-def plan_fixed_shot_camera_scale(camera_bounds, jobs, *, resolution=(96,96), margin=.1):
+def plan_fixed_shot_camera_scale(camera_bounds, jobs, *, resolution=(96,96), margin=.1,max_preview_frames=24):
     """Fit one explicit orthographic scale before rendering any fixed-bound jobs.
 
     Each job contains frames, camera_view, orbit_degrees, and optionally a
     normalized camera_target_track or camera_target_offset and shared
     orbit_frame_offset/orbit_total_frames. AABB support
     projections use center/half-extents rather than eight corner transforms.
+    Explicit max_preview_frames (up to 96) matches long preview opt-in;
+    the prior total planning cap of 24576 frames is retained. Consecutive
+    identical camera states reuse their exact support projections.
     The renderer's actual coverage verification remains the final guard.
     """
     if (not isinstance(camera_bounds,(list,tuple)) or len(camera_bounds)!=2 or
@@ -512,6 +515,7 @@ def plan_fixed_shot_camera_scale(camera_bounds, jobs, *, resolution=(96,96), mar
     if not isinstance(resolution,(list,tuple)) or len(resolution)!=2 or any(type(v) is not int or not 64<=v<=1920 or v%2 for v in resolution) or resolution[0]*resolution[1]>1920*1080 or type(margin) not in (int,float) or not math.isfinite(margin) or not 0<=margin<=.25:
         raise ValueError("Invalid fixed shot camera profile")
     if not isinstance(jobs,(list,tuple)) or not 1<=len(jobs)<=1024:raise ValueError("Invalid fixed shot camera jobs")
+    if type(max_preview_frames) is not int or not 1<=max_preview_frames<=96:raise ValueError("Invalid fixed shot frame limit")
     half=[(b-a)/2 for a,b in zip(lo,hi)]
     w,h=resolution;aspect=max(w,h);width=w/aspect;height=h/aspect
     choices={"three_quarter":(2.8,-4,2.4),"front":(0,-4,.6),"high":(2.8,-4,5)}
@@ -520,25 +524,32 @@ def plan_fixed_shot_camera_scale(camera_bounds, jobs, *, resolution=(96,96), mar
     def support(axis,target):
         return sum(abs(a)*e for a,e in zip(axis,half))+abs(sum(a*b for a,b in zip(axis,target)))
     peak=0.;worst_job=worst_frame=0;frame_count=0;job_scales=[]
+    last_state=None;last_needed=None;computed=0
     for j,job in enumerate(jobs):
         if not isinstance(job,dict) or not {"frames","camera_view","orbit_degrees"}<=set(job) or set(job)-{"frames","camera_view","orbit_degrees","camera_target_track","camera_target_offset","orbit_frame_offset","orbit_total_frames","orbit_easing","max_orbit_step_degrees"}:
             raise ValueError("Invalid fixed shot camera job")
         frames,view,orbit=(job[k] for k in ("frames","camera_view","orbit_degrees"))
         offset=job.get("camera_target_offset",(0.,0.,0.));track=job.get("camera_target_track")
-        if type(frames) is not int or not 1<=frames<=24 or not isinstance(view,str) or view not in choices or type(orbit) not in (int,float) or not math.isfinite(orbit) or abs(orbit)>360 or not valid_offset(offset) or (track is not None and (not isinstance(track,(list,tuple)) or len(track)!=frames or any(not valid_offset(t) for t in track) or any(offset))):
+        if type(frames) is not int or not 1<=frames<=max_preview_frames or not isinstance(view,str) or view not in choices or type(orbit) not in (int,float) or not math.isfinite(orbit) or abs(orbit)>360 or not valid_offset(offset) or (track is not None and (not isinstance(track,(list,tuple)) or len(track)!=frames or any(not valid_offset(t) for t in track) or any(offset))):
             raise ValueError("Invalid fixed shot camera job")
-        angles=_glb_orbit_angles(frames,orbit,job.get("orbit_frame_offset",0),job.get("orbit_total_frames"),job.get("orbit_easing","linear"),job.get("max_orbit_step_degrees"))
+        if frame_count+frames>24576:raise ValueError("Fixed shot total frame budget exceeded")
+        angles=_glb_orbit_angles(frames,orbit,job.get("orbit_frame_offset",0),job.get("orbit_total_frames"),job.get("orbit_easing","linear"),job.get("max_orbit_step_degrees"),frame_limit=max_preview_frames)
         bx,by,bz=choices[view];r=math.hypot(bx,by);length=math.hypot(r,bz);job_peak=0.
         for i in range(frames):
-            angle=math.radians(angles[i])
-            x=bx*math.cos(angle)-by*math.sin(angle);y=bx*math.sin(angle)+by*math.cos(angle)
-            right=(-y/r,x/r,0.);back=(x/length,y/length,bz/length)
-            up=(-back[2]*right[1],back[2]*right[0],back[0]*right[1]-back[1]*right[0])
-            target=tuple(v*span for v in (track[i] if track is not None else offset))
-            needed=2*max(support(right,target)/width,support(up,target)/height)/(1-2*margin)
+            raw_target=tuple(track[i] if track is not None else offset)
+            state=(view,angles[i],raw_target)
+            if state==last_state:needed=last_needed
+            else:
+                angle=math.radians(angles[i])
+                x=bx*math.cos(angle)-by*math.sin(angle);y=bx*math.sin(angle)+by*math.cos(angle)
+                right=(-y/r,x/r,0.);back=(x/length,y/length,bz/length)
+                up=(-back[2]*right[1],back[2]*right[0],back[0]*right[1]-back[1]*right[0])
+                target=tuple(v*span for v in raw_target)
+                needed=2*max(support(right,target)/width,support(up,target)/height)/(1-2*margin)
+                last_state,last_needed=state,needed;computed+=1
             job_peak=max(job_peak,needed)
             if needed>peak:peak=needed;worst_job=j;worst_frame=i
         job_scales.append(job_peak);frame_count+=frames
     scale=peak*1.0001
     if not 1e-6<=scale<=1e7:raise ValueError("Fixed shot camera scale outside supported range")
-    return {"schema_version":1,"camera_ortho_scale":scale,"job_required_scales":job_scales,"frames_checked":frame_count,"axis_projections":2*frame_count,"worst_job":worst_job,"worst_frame":worst_frame,"margin":margin}
+    return {"schema_version":1,"camera_ortho_scale":scale,"job_required_scales":job_scales,"frames_checked":frame_count,"axis_projections":2*frame_count,"computed_axis_projections":2*computed,"worst_job":worst_job,"worst_frame":worst_frame,"margin":margin}

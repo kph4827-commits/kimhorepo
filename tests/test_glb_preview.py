@@ -566,3 +566,33 @@ class LongPreviewTests(unittest.TestCase):
             self.assertEqual((r["orbit_angles_degrees"][0],r["orbit_angles_degrees"][-1]),(0,90))
             self.assertEqual(sum("--python-exit-code" in c.args[0] for c in runs.call_args_list),1)
             self.assertGreater(r["unique_rgb_frames"],1)
+
+class LongCameraPlannerTests(unittest.TestCase):
+    def test_long_fixed_state_reuses_projections_and_cap(self):
+        from video_engine.glb_preview import plan_fixed_shot_camera_scale as plan
+        b=[[-1,-1,-1],[1,1,1]]
+        job={"frames":96,"camera_view":"front","orbit_degrees":0}
+        result=plan(b,[job],max_preview_frames=96)
+        split=plan(b,[{**job,"frames":24}]*4)
+        self.assertEqual(result["camera_ortho_scale"],split["camera_ortho_scale"])
+        self.assertEqual((result["frames_checked"],result["axis_projections"],result["computed_axis_projections"]),(96,192,2))
+        self.assertEqual((result["worst_job"],result["worst_frame"]),(0,0))
+        with self.assertRaisesRegex(ValueError,"camera job"):plan(b,[job])
+        with self.assertRaisesRegex(ValueError,"frame limit"):plan(b,[job],max_preview_frames=97)
+        with self.assertRaisesRegex(ValueError,"total frame budget"):plan(b,[job]*257,max_preview_frames=96)
+
+    @unittest.skipUnless(shutil.which("blender") and shutil.which("ffmpeg"),"Blender/FFmpeg required")
+    def test_long_orbit_plan_matches_split_and_actual_coverage(self):
+        from video_engine.glb_preview import plan_fixed_shot_camera_scale as plan
+        b=[[-1,-1,-1],[1,1,1]]
+        job={"frames":25,"camera_view":"three_quarter","orbit_degrees":90}
+        whole=plan(b,[job],max_preview_frames=25,resolution=(64,64),margin=.1)
+        split=plan(b,[{**job,"frames":12,"orbit_frame_offset":0,"orbit_total_frames":25},{**job,"frames":13,"orbit_frame_offset":12,"orbit_total_frames":25}],resolution=(64,64),margin=.1)
+        self.assertAlmostEqual(whole["camera_ortho_scale"],split["camera_ortho_scale"],places=10)
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d);asset=p/"asset.glb";sample(asset)
+            r=render_glb_character_preview(asset,resolution=(64,64),frames=25,samples=1,max_preview_frames=25,orbit_degrees=90,
+                camera_bounds=b,camera_ortho_scale=whole["camera_ortho_scale"],camera_min_margin=.1,
+                max_job_raw_rgb_bytes=25*64*64*3,max_job_pixel_samples=25*64*64,timeout=120)
+            self.assertEqual(r["frames"],25)
+            self.assertGreaterEqual(r["camera_coverage"]["min_margin"],.1)
