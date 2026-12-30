@@ -537,3 +537,20 @@ class SceneContractTests(unittest.TestCase):
         self.assertEqual(legacy[2:],balanced[2:])
         with self.assertRaisesRegex(ValueError,"balanced"):
             scene_render_jobs(contract,balance_job_frames=1)
+
+    def test_long_render_jobs_preserve_scene_audio_review(self):
+        from video_engine.story_scene_contract import summarize_scene_job_timeline,scene_review_windows,plan_scene_audio_cues,scene_audio_windows
+        jobs=lambda intervals:[dict(scene_id=s,start_frame=a,end_frame_exclusive=b,frames=b-a,fps=24) for s,a,b in intervals]
+        long=jobs([("a",0,48),("b",48,72)])
+        split=jobs([("a",0,24),("a",24,48),("b",48,72)])
+        opts=dict(max_job_frames=48)
+        with self.assertRaisesRegex(ValueError,"timeline job bounds"):scene_review_windows(long)
+        self.assertEqual(scene_review_windows(long,**opts),scene_review_windows(split))
+        cues=[{"id":"cue","start_frame":20,"end_frame_exclusive":52}]
+        plan=plan_scene_audio_cues(long,cues,**opts)
+        self.assertEqual(plan,plan_scene_audio_cues(split,cues))
+        self.assertEqual(scene_audio_windows(long,plan,**opts),scene_audio_windows(split,plan))
+        self.assertEqual(summarize_scene_job_timeline(long,**opts)["scene_cut_boundaries"],[48])
+        for bad in (True,1,97):
+            with self.assertRaisesRegex(ValueError,"timeline budget"):scene_review_windows(long,max_job_frames=bad)
+        print("Jobs: 3 -> 2, identical scene and audio sample windows")

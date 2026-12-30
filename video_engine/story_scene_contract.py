@@ -664,10 +664,10 @@ def bind_scene_expression_jobs(contract,jobs,requests,expressions,*,max_track_sa
     return result
 
 _SCALAR_TYPES=(str,int,float,bool,type(None))
-def summarize_scene_job_timeline(jobs,*,max_jobs=32,max_total_frames=768):
+def summarize_scene_job_timeline(jobs,*,max_jobs=32,max_total_frames=768,max_job_frames=24):
     """Validate an ordered render timeline and identify continuation vs scene cuts."""
     from itertools import islice
-    if type(max_jobs) is not int or not 1<=max_jobs<=32 or type(max_total_frames) is not int or not 2<=max_total_frames<=100000:raise ValueError("Invalid timeline budget")
+    if type(max_jobs) is not int or not 1<=max_jobs<=32 or type(max_total_frames) is not int or not 2<=max_total_frames<=100000 or type(max_job_frames) is not int or not 2<=max_job_frames<=96:raise ValueError("Invalid timeline budget")
     rows=list(islice(jobs,max_jobs+1))
     if not 1<=len(rows)<=max_jobs:raise ValueError("Invalid timeline job count")
     fps=None;cursor=0;previous=None;lengths=[];boundaries=[];continuations=[];cuts=[]
@@ -675,7 +675,7 @@ def summarize_scene_job_timeline(jobs,*,max_jobs=32,max_total_frames=768):
         if not isinstance(job,dict):raise ValueError("Invalid timeline job")
         a,b,n,rate=(job.get(k) for k in ("start_frame","end_frame_exclusive","frames","fps"))
         scene=job.get("scene_id")
-        if any(type(v) is not int for v in (a,b,n,rate)) or a!=cursor or b-a!=n or not 2<=n<=24 or not 24<=rate<=60 or not isinstance(scene,str) or not scene:raise ValueError("Invalid timeline job bounds")
+        if any(type(v) is not int for v in (a,b,n,rate)) or a!=cursor or b-a!=n or not 2<=n<=max_job_frames or not 24<=rate<=60 or not isinstance(scene,str) or not scene:raise ValueError("Invalid timeline job bounds")
         if fps is None:fps=rate
         if rate!=fps:raise ValueError("Timeline FPS mismatch")
         if b>max_total_frames:raise ValueError("Timeline frame budget exceeded")
@@ -783,7 +783,7 @@ def _cue_mix_stats(cues,*,scene_window=None):
     return result
 
 
-def plan_scene_audio_cues(jobs,events,*,sample_rate=48000,max_events=1024,max_total_frames=768,max_overlap=None,include_mix_stats=False,scene_gain_milli=None,reject_cross_scene_cues=False):
+def plan_scene_audio_cues(jobs,events,*,sample_rate=48000,max_events=1024,max_total_frames=768,max_overlap=None,include_mix_stats=False,scene_gain_milli=None,reject_cross_scene_cues=False,max_job_frames=24):
     """Map bounded global frame intervals to integer sample intervals.
 
     Half-up rounding at each boundary avoids accumulated rounding drift.
@@ -795,7 +795,7 @@ def plan_scene_audio_cues(jobs,events,*,sample_rate=48000,max_events=1024,max_to
     if type(reject_cross_scene_cues) is not bool:raise ValueError("Invalid cross-scene policy")
     policies=scene_gain_milli is not None or reject_cross_scene_cues
     if policies:jobs=list(islice(jobs,33))
-    timeline=summarize_scene_job_timeline(jobs,max_total_frames=max_total_frames)
+    timeline=summarize_scene_job_timeline(jobs,max_total_frames=max_total_frames,max_job_frames=max_job_frames)
     if scene_gain_milli is not None and (not isinstance(scene_gain_milli,dict) or not set(scene_gain_milli)<={j["scene_id"] for j in jobs} or any(type(v) is not int or not 0<=v<=2000 for v in scene_gain_milli.values())):raise ValueError("Invalid scene gain policy")
     if policies:
         from bisect import bisect_right
@@ -839,7 +839,7 @@ def plan_scene_audio_cues(jobs,events,*,sample_rate=48000,max_events=1024,max_to
     return result
 
 
-def scene_audio_windows(jobs,plan,*,max_total_frames=768,include_mix_stats=False,scene_mix_limits=None,include_longest_silence=False):
+def scene_audio_windows(jobs,plan,*,max_total_frames=768,include_mix_stats=False,scene_mix_limits=None,include_longest_silence=False,max_job_frames=24):
     """Index cue intersections by contiguous scene for bounded audio review.
 
     Sample windows are exact; source positions retain their absolute offsets.
@@ -848,7 +848,7 @@ def scene_audio_windows(jobs,plan,*,max_total_frames=768,include_mix_stats=False
     if type(include_mix_stats) is not bool or type(include_longest_silence) is not bool or not isinstance(plan,dict):raise ValueError("Invalid audio plan")
     rate=plan.get("sample_rate");cues=plan.get("cues")
     if not isinstance(cues,list) or len(cues)>1024:raise ValueError("Invalid audio plan")
-    review=scene_review_windows(jobs,max_total_frames=max_total_frames,sample_rate=rate)
+    review=scene_review_windows(jobs,max_total_frames=max_total_frames,sample_rate=rate,max_job_frames=max_job_frames)
     if plan.get("fps")!=review["fps"] or plan.get("frames")!=review["frames"]:raise ValueError("Audio plan timeline mismatch")
     total=review["total_samples"]
     if scene_mix_limits is not None:
@@ -896,11 +896,11 @@ def scene_audio_windows(jobs,plan,*,max_total_frames=768,include_mix_stats=False
     return result
 
 
-def scene_review_windows(jobs,*,max_total_frames=768,sample_rate=48000):
+def scene_review_windows(jobs,*,max_total_frames=768,sample_rate=48000,max_job_frames=24):
     """Canonical contiguous scene windows for motion and audio verification."""
     from itertools import islice
     if type(sample_rate) is not int or not 8000<=sample_rate<=48000:raise ValueError("Invalid sample rate")
-    jobs=list(islice(jobs,33));timeline=summarize_scene_job_timeline(jobs,max_total_frames=max_total_frames)
+    jobs=list(islice(jobs,33));timeline=summarize_scene_job_timeline(jobs,max_total_frames=max_total_frames,max_job_frames=max_job_frames)
     fps=timeline["fps"];cuts=timeline["scene_cut_boundaries"]
     ids={j["start_frame"]:j["scene_id"] for j in jobs}
     def sample(f):return (f*sample_rate+fps//2)//fps
