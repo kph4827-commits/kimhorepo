@@ -69,3 +69,20 @@ class BatchSamples(unittest.TestCase):
         self.assertEqual(report["rendered_frames"],2)
         self.assertAlmostEqual(report["orbit_first_degrees"],expected["angles"][0])
         self.assertAlmostEqual(report["orbit_last_degrees"],expected["angles"][1])
+
+    def test_per_clip_appearance_and_encoded_cpu_sample(self):
+        import shutil
+        from video_engine.blender_smoke import render_blender_motion_smoke
+        a=dict(shoulder=[.6,0,1.65],elbow=[.7,0,1.15],hand=[1.,0,.9])
+        m=dict(schema_version=1,fps=24,poses=[a,a])
+        clips=[dict(motion=m,lighting="studio",surface_style="matte_ceramic",light_energy_scale=1.1,edge_bevel=.02)]
+        kw=dict(resolution=(64,64),target_samples=1,max_rendered_pixel_samples=4096,reuse_static_frames=True,include_job_options=True)
+        job=recommend_motion_batch_samples(clips,**kw)["job_options"][0]
+        self.assertEqual((job["lighting"],job["surface_style"],job["light_energy_scale"]),("studio","matte_ceramic",1.1))
+        with self.assertRaisesRegex(ValueError,"light energy"):
+            recommend_motion_batch_samples([dict(clips[0],light_energy_scale=2)],**kw)
+        if not shutil.which("blender") or not shutil.which("ffmpeg"):self.skipTest("Blender or FFmpeg unavailable")
+        report=render_blender_motion_smoke(motion=m,encode=True,**job)
+        self.assertEqual((report["status"],report["encoded"]["codec"],report["encoded"]["frames"]),("pass","h264",2))
+        self.assertEqual(report["encoded"]["fps"],24)
+        self.assertEqual(report["rendered_frames"],1)

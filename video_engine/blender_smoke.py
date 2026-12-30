@@ -313,6 +313,14 @@ def plan_preview_resources(*,frames=4,resolution=(96,96),png_cache_frames=2,max_
     return {"raw_rgb_frame_bytes":per,"raw_rgb_total_bytes":total,"png_cache_frames":png_cache_frames,"png_cache_capacity_bytes":per*png_cache_frames,"pixel_samples":pixel_samples}
 
 
+def _validate_render_appearance(*,lighting="neutral",surface_style="default",edge_bevel=0.,light_energy_scale=1.,light_size_scale=1.):
+    if lighting not in ("neutral","dramatic","studio","moonlight"):raise ValueError("Invalid camera or lighting preset")
+    if type(light_size_scale) not in (int,float) or not math.isfinite(light_size_scale) or not .5<=light_size_scale<=2:raise ValueError("Invalid light size scale")
+    if type(light_energy_scale) not in (int,float) or not math.isfinite(light_energy_scale) or not .5<=light_energy_scale<=1.5:raise ValueError("Invalid light energy scale")
+    if type(edge_bevel) not in (int,float) or not math.isfinite(edge_bevel) or not 0<=edge_bevel<=.1:raise ValueError("Invalid edge bevel")
+    if surface_style not in ("default","metallic","matte_ceramic"):raise ValueError("Invalid surface style")
+
+
 def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion=None,output_path=None,resolution=(96,96),samples=2,camera="wide",lighting="neutral",persistent_data=False,png_compression=15,reuse_static_frames=False,reuse_repeated_frames=False,min_motion_change=.001,max_rendered_frames=None,denoise=False,denoise_edge_threshold=None,crf=None,encode_preset=None,noise_threshold=None,max_bounces=None,max_output_bytes=None,max_motion_input_bytes=None,max_unique_geometries=None,max_unique_png_bytes=None,render_threads=2,encode_threads=2,png_cache_frames=2,max_png_cache_bytes=None,orbit_degrees=45,orbit_frame_offset=0,orbit_total_frames=None,orbit_easing="linear",max_orbit_step_degrees=None,max_raw_rgb_bytes=None,max_pixel_samples=None,max_rendered_pixel_samples=None,surface_style="default",edge_bevel=0.,bilateral_sigma=None,bilateral_stripe_rows=64,camera_scale=1.0,postprocess_png_compression=None,camera_shift=(0.,0.),exposure_ev=0.,light_energy_scale=1.,light_size_scale=1.):
     """Bounded CPU animation test of an original asset, not full-quality output."""
     if type(frames) is not int or not 2<=frames<=24 or type(fps) is not int or not 24<=fps<=60:
@@ -338,15 +346,12 @@ def render_blender_motion_smoke(*,frames=4,fps=24,timeout=90,encode=False,motion
     if bilateral_sigma is not None and (type(bilateral_sigma) not in (int,float) or not math.isfinite(bilateral_sigma) or not 1<=bilateral_sigma<=80 or denoise):raise ValueError("Invalid bilateral denoise setting")
     if postprocess_png_compression is not None and (type(postprocess_png_compression) is not int or not 0<=postprocess_png_compression<=9 or (not denoise and bilateral_sigma is None)):raise ValueError("Invalid postprocess PNG compression")
     if denoise_edge_threshold is not None and (not denoise or type(denoise_edge_threshold) is not int or not 0<=denoise_edge_threshold<=255):raise ValueError("Invalid denoise edge threshold")
-    if camera not in ("wide","medium","close","tracking","low_angle","duel_tracking","high_angle","side_profile","orbit") or lighting not in ("neutral","dramatic","studio","moonlight"):
+    if camera not in ("wide","medium","close","tracking","low_angle","duel_tracking","high_angle","side_profile","orbit"):
         raise ValueError("Invalid camera or lighting preset")
-    if type(light_size_scale) not in (int,float) or not math.isfinite(light_size_scale) or not .5<=light_size_scale<=2:raise ValueError("Invalid light size scale")
-    if type(light_energy_scale) not in (int,float) or not math.isfinite(light_energy_scale) or not .5<=light_energy_scale<=1.5:raise ValueError("Invalid light energy scale")
+    _validate_render_appearance(lighting=lighting,surface_style=surface_style,edge_bevel=edge_bevel,light_energy_scale=light_energy_scale,light_size_scale=light_size_scale)
     if type(exposure_ev) not in (int,float) or not math.isfinite(exposure_ev) or abs(exposure_ev)>2:raise ValueError("Invalid exposure EV")
     if not isinstance(camera_shift,(tuple,list)) or len(camera_shift)!=2 or any(type(v) not in (int,float) or not math.isfinite(v) or abs(v)>.15 for v in camera_shift):raise ValueError("Invalid camera shift")
     if type(camera_scale) not in (int,float) or not math.isfinite(camera_scale) or not .75<=camera_scale<=1.5:raise ValueError("Invalid camera scale")
-    if type(edge_bevel) not in (int,float) or not math.isfinite(edge_bevel) or not 0<=edge_bevel<=.1:raise ValueError("Invalid edge bevel")
-    if surface_style not in ("default","metallic","matte_ceramic"):raise ValueError("Invalid surface style")
     if camera in ("tracking","duel_tracking") and motion is None:raise ValueError("Tracking requires joint motion")
     if camera=="duel_tracking" and (not isinstance(motion,dict) or motion.get("secondary_poses") is None):raise ValueError("Duel tracking requires secondary motion")
     if type(orbit_degrees) not in (int,float) or not math.isfinite(orbit_degrees) or not 1<=abs(orbit_degrees)<=180 or (camera!="orbit" and orbit_degrees!=45):raise ValueError("Invalid orbit sweep")
@@ -593,7 +598,7 @@ def recommend_motion_batch_samples(clips,*,resolution=(96,96),target_samples=8,m
     if not isinstance(resolution,(tuple,list)) or len(resolution)!=2 or any(type(v) is not int or not 64<=v<=1920 or v%2 for v in resolution) or resolution[0]*resolution[1]>1920*1080:raise ValueError("Invalid resolution")
     rows=list(islice(clips,33))
     if not 1<=len(rows)<=32:raise ValueError("Invalid batch clip count")
-    rendered=[];output=0;outputs=[];priorities=[];orbit_options=[]
+    rendered=[];output=0;outputs=[];priorities=[];orbit_options=[];appearance_options=[]
     for clip in rows:
         if not isinstance(clip,dict) or not isinstance(clip.get("motion"),dict):raise ValueError("Invalid render clip")
         m=clip["motion"];camera=clip.get("camera","wide")
@@ -605,6 +610,8 @@ def recommend_motion_batch_samples(clips,*,resolution=(96,96),target_samples=8,m
         if orbit and camera!="orbit":raise ValueError("Orbit settings require orbit camera")
         if camera=="orbit":plan_orbit_camera(frames=n,**orbit)
         orbit_options.append(orbit)
+        appearance={k:clip[k] for k in ("lighting","surface_style","edge_bevel","light_energy_scale","light_size_scale") if k in clip}
+        _validate_render_appearance(**appearance);appearance_options.append(appearance)
         p=plan_render_geometry(frames=n,fps=m.get("fps"),motion=m,reuse_static_frames=static,reuse_repeated_frames=reuse_repeated_frames and static)
         rendered.append(p["planned_rendered_frames"]);output+=n;outputs.append(n)
         if prioritize_clips:
@@ -631,11 +638,11 @@ def recommend_motion_batch_samples(clips,*,resolution=(96,96),target_samples=8,m
         # Caller passes each original motion separately. These are renderer
         # kwargs, not a claim that GPU work has already been executed.
         result["job_options"]=[]
-        for clip,n,draws,samples,orbit in zip(rows,outputs,rendered,counts,orbit_options):
+        for clip,n,draws,samples,orbit,appearance in zip(rows,outputs,rendered,counts,orbit_options,appearance_options):
             camera=clip.get("camera","wide");static=reuse_static_frames and camera!="orbit"
             result["job_options"].append({"frames":n,"fps":clip["motion"]["fps"],
                 "resolution":list(resolution),"camera":camera,"samples":samples,
                 "reuse_static_frames":static,"reuse_repeated_frames":reuse_repeated_frames and static,
-                "max_rendered_frames":draws,"max_rendered_pixel_samples":draws*pixels*samples,**orbit})
+                "max_rendered_frames":draws,"max_rendered_pixel_samples":draws*pixels*samples,**orbit,**appearance})
     return result
 
