@@ -667,4 +667,17 @@ class SceneCharacterBindingTests(unittest.TestCase):
                 c.materialize_local_glb_character(asset_path=asset,view_profile="changed",expected_asset_fingerprint={**fp,"bytes":True},**{k:v for k,v in opts.items() if k!="expected_asset_fingerprint"})
             asset.unlink()
             self.assertTrue(c.materialize_local_glb_character(cache_only=True,**opts)["cache_hit"])
+            bad={**opts,"expected_asset_fingerprint":{**fp,"bytes":fp["bytes"]+4}}
+            with self.assertRaises(FileNotFoundError):c.materialize_local_glb_character(cache_only=True,**bad)
+            # Even a coordinated cache asset + manifest rewrite must not
+            # satisfy the caller's original source identity.
+            glb=first["assets"]["character.glb"]
+            replacement=bytearray(glb.read_bytes());replacement[-1]^=1
+            glb.write_bytes(replacement)
+            manifest_path=glb.parent/"manifest.json"
+            manifest=json.loads(manifest_path.read_text())
+            manifest["assets"]["character.glb"]=fingerprint_stage_artifact(glb)
+            manifest_path.write_text(json.dumps(manifest))
+            with self.assertRaisesRegex(ValueError,"Cached local asset fingerprint"):
+                c.materialize_local_glb_character(cache_only=True,**opts)
             print("Offline cache render calls: 3 first use -> 0 reuse")

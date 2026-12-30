@@ -900,7 +900,9 @@ def materialize_local_glb_character(cache_root,character_id,prompt,seed,*,asset_
         for view in request["views"]:
             render_view(staged,view,root/(view+".png"),fp["sha256"])
         if not verify_stage_artifact(staged,fp,max_bytes=max_asset_bytes):raise ValueError("Local character snapshot changed during rendering")
-    return materialize_character_assets(cache_root,character_id,prompt,seed,model_id="kimho-local-glb",model_version="1:"+fp["sha256"]+":"+view_profile,dimension="3d",views=views,generator=generate,cache_only=cache_only,max_asset_bytes=max_asset_bytes,**validation)
+    result=materialize_character_assets(cache_root,character_id,prompt,seed,model_id="kimho-local-glb",model_version="1:"+fp["sha256"]+":"+str(fp["bytes"])+":"+view_profile,dimension="3d",views=views,generator=generate,cache_only=cache_only,max_asset_bytes=max_asset_bytes,**validation)
+    if result["manifest"]["assets"]["character.glb"]!=fp:raise ValueError("Cached local asset fingerprint mismatch")
+    return result
 
 
 def _validate_scene_asset_policy(max_total_asset_bytes,required_dimension,require_rig_metadata,require_skin_weights=False):
