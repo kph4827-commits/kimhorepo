@@ -53,6 +53,25 @@ class GLBPreviewTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"output extension"):
                 render_glb_character_preview(asset,frames=2,output_path=p/"wrong.png")
 
+    @unittest.skipUnless(shutil.which("blender") and shutil.which("ffmpeg"),"Blender/FFmpeg required")
+    def test_single_cpu_turntable_avoids_rgb_copy(self):
+        from unittest.mock import patch
+        from PIL import Image
+        import subprocess
+        with tempfile.TemporaryDirectory() as d:
+            asset=Path(d)/"asset.glb";sample(asset)
+            output=Path(d)/"preview.mp4"
+            with patch("video_engine.glb_preview._available_cpu_count",return_value=1) as count, patch("video_engine.glb_preview.subprocess.run",wraps=subprocess.run) as runs, patch.object(Image.Image,"convert",side_effect=AssertionError("RGB copy")):
+                report=render_glb_character_preview(asset,output_path=output,resolution=(64,64),samples=1,frames=2,orbit_degrees=90)
+            count.assert_called_once_with()
+            commands=[call.args[0] for call in runs.call_args_list]
+            blender=next(cmd for cmd in commands if "--python-exit-code" in cmd)
+            encoder=next(cmd for cmd in commands if "-c:v" in cmd)
+            self.assertEqual(blender[blender.index("-t")+1],"1")
+            self.assertEqual([encoder[i+1] for i,v in enumerate(encoder) if v=="-threads"],["1","1"])
+            self.assertEqual((report["worker_threads"],report["unique_rgb_frames"],report["codec"]),(1,2,"h264"))
+            self.assertTrue(output.is_file())
+
     def test_actual_animated_rig_fixed_camera(self):
         # A self-authored triangular skinned mesh and one moving joint.
         with tempfile.TemporaryDirectory() as d:

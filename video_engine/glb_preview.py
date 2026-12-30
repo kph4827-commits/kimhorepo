@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 
 from .blender_smoke import _publish_verified_mp4
+from .render_budgeted import _available_cpu_count
 
 _SPARK_RADIUS_FRACTION=.04
 
@@ -423,13 +424,14 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
         raise ValueError("GLB accessor budget exceeded")
     exe=shutil.which("blender")
     if exe is None or (frames>1 and (not shutil.which("ffmpeg") or not shutil.which("ffprobe"))):return {"status":"unavailable"}
+    worker_threads=min(2,_available_cpu_count())
     with tempfile.TemporaryDirectory() as d:
         root=Path(d)
         (root/"character.glb").write_bytes(raw)
         del raw
         (root/"settings.json").write_text(json.dumps({"resolution":list(resolution),"samples":samples,"frames":frames,"orbit_degrees":orbit_degrees,"orbit_angles":orbit_angles,"fps":fps,"animate":animate,"animation_offset_frames":animation_offset_frames,"expression_tracks":expression_tracks,"particle_frames":particle_frames,"camera_bounds":camera_bounds,"lighting_preset":lighting_preset,"material_mode":material_mode,"camera_view":camera_view,"camera_target_offset":list(camera_target_offset),"camera_target_track":camera_target_track,"camera_min_margin":camera_min_margin,"camera_fit_margin":camera_fit_margin,"camera_ortho_scale":camera_ortho_scale,"verify_fixed_camera_bounds":verify_fixed_camera_bounds,"spark_radius_fraction":_SPARK_RADIUS_FRACTION,"particle_envelope":list(particle_envelopes.values())}))
         script=root/"preview.py";script.write_text(_SCRIPT)
-        subprocess.run([exe,"-b","-t","2","--factory-startup","--disable-autoexec","--python-exit-code","1",
+        subprocess.run([exe,"-b","-t",str(worker_threads),"--factory-startup","--disable-autoexec","--python-exit-code","1",
                         "--python",str(script),"--",str(root)],capture_output=True,check=True,timeout=timeout)
         from PIL import Image
         paths=[root/"preview.png"] if frames==1 else [root/f"frame_{i:03d}.png" for i in range(frames)]
@@ -438,18 +440,20 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
             with Image.open(output,formats=["PNG"]) as image:
                 if image.size!=tuple(resolution):raise ValueError("Unexpected GLB preview dimensions")
                 image.load()
-                if all(lo==hi for lo,hi in image.convert("RGB").getextrema()):raise ValueError("Uniform GLB preview")
+                rgb=image if image.mode=="RGB" else image.convert("RGB")
+                if all(lo==hi for lo,hi in rgb.getextrema()):raise ValueError("Uniform GLB preview")
                 hashes.add(hashlib.sha256(image.tobytes()).hexdigest())
+                del rgb
             png_bytes+=output.stat().st_size
         info=json.loads((root/"report.json").read_text())
         info["particle_bounds_rows_verified"]=verified_particles
-        report={"status":"pass","device":"CPU","resolution":list(resolution),"samples":samples,
+        report={"status":"pass","device":"CPU","worker_threads":worker_threads,"resolution":list(resolution),"samples":samples,
                 "asset_sha256":digest,"png_bytes":png_bytes,"lighting_preset":lighting_preset,"material_mode":material_mode,"camera_view":camera_view,"camera_target_offset":list(camera_target_offset),"orbit_frame_offset":orbit_frame_offset,"orbit_total_frames":frames if orbit_total_frames is None else orbit_total_frames,"orbit_angles_degrees":orbit_angles,"orbit_easing":orbit_easing,"orbit_peak_step_degrees":_glb_orbit_peak_step(orbit_degrees,frames if orbit_total_frames is None else orbit_total_frames,orbit_easing),**info}
         output=paths[0]
         if frames>1:
             output=root/"turntable.mp4"
-            subprocess.run(["ffmpeg","-nostdin","-v","error","-threads","2","-framerate",str(fps),"-i",str(root/"frame_%03d.png"),
-                "-c:v","libx264","-threads","2","-pix_fmt","yuv420p","-movflags","+faststart",str(output)],check=True,capture_output=True,timeout=timeout)
+            subprocess.run(["ffmpeg","-nostdin","-v","error","-threads",str(worker_threads),"-framerate",str(fps),"-i",str(root/"frame_%03d.png"),
+                "-c:v","libx264","-threads",str(worker_threads),"-pix_fmt","yuv420p","-movflags","+faststart",str(output)],check=True,capture_output=True,timeout=timeout)
             from fractions import Fraction
             probe=json.loads(subprocess.check_output(["ffprobe","-v","error","-count_frames","-select_streams","v:0",
                 "-show_entries","stream=codec_name,width,height,avg_frame_rate,nb_read_frames,pix_fmt","-of","json",str(output)],timeout=timeout))["streams"][0]
