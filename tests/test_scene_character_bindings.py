@@ -317,7 +317,7 @@ class SceneCharacterBindingTests(unittest.TestCase):
             raw=Count(struct.pack("<6f",times[0],0,times[1],0,times[2],0)+struct.pack("<9f",*values))
             return _glb_capabilities(data,morph_reader=(raw,0)),raw.calls
         r,calls=check([.125,.25,.5])
-        self.assertEqual(r["animation_timing"],{"schema_version":1,"clips":[{"start_seconds":.125,"end_seconds":.5}]*2,"unique_time_accessors":1,"time_keys_checked":3,"unique_output_accessors":1,"output_values_checked":9,"output_scalar_values_read":9,"rotation_quaternions_checked":0})
+        self.assertEqual(r["animation_timing"],{"schema_version":1,"clips":[{"start_seconds":.125,"end_seconds":.5}]*2,"unique_time_accessors":1,"time_keys_checked":3,"unique_output_accessors":1,"output_values_checked":9,"output_scalar_values_read":9,"rotation_quaternions_checked":0,"clip_channel_paths":[["translation"],["translation"]],"clip_channel_counts":[2,1]})
         self.assertEqual(calls,2) # one input chunk and one output chunk across three channels
         self.assertNotIn("animation_timing",_glb_capabilities(data))
         for times in ([0,0,.5],[0,.5,.25],[-.1,.25,.5],[0,float("nan"),.5]):
@@ -332,6 +332,9 @@ class SceneCharacterBindingTests(unittest.TestCase):
         data["animations"][0]["channels"][0]["target"]["node"]=99
         with self.assertRaisesRegex(ValueError,"animation target"):check([0,.25,.5])
         data["animations"][0]["channels"][0]["target"]["node"]=0
+        data["animations"][0]["channels"][1]["target"]["node"]=0
+        with self.assertRaisesRegex(ValueError,"Duplicate character animation target"):check([0,.25,.5])
+        data["animations"][0]["channels"][1]["target"]["node"]=1
         data["accessors"][0]["componentType"]=5123
         with self.assertRaisesRegex(ValueError,"animation time accessor"):check([0,.25,.5])
 

@@ -391,7 +391,7 @@ def _glb_capabilities(data,*,skin_reader=None,morph_reader=None):
         animations=data["animations"];accessors=data.get("accessors",[])
         if not isinstance(animations,list) or not 1<=len(animations)<=128 or not isinstance(accessors,list):
             raise ValueError("Invalid character animation metadata")
-        stream,base=reader;time_cache={};output_cache=set();rotation_checks=set();clip_ranges=[];checked_keys=0;output_values=0;scan_values=0;quaternions_checked=0;channel_total=0;sampler_total=0
+        stream,base=reader;time_cache={};output_cache=set();rotation_checks=set();clip_ranges=[];clip_paths=[];clip_channel_counts=[];checked_keys=0;output_values=0;scan_values=0;quaternions_checked=0;channel_total=0;sampler_total=0
         def time_range(i):
             nonlocal checked_keys
             if i in time_cache:return time_cache[i]
@@ -468,10 +468,17 @@ def _glb_capabilities(data,*,skin_reader=None,morph_reader=None):
                 raise ValueError("Invalid character animation metadata")
             sampler_total+=len(samplers);channel_total+=len(channels)
             if sampler_total>4096 or channel_total>4096:raise ValueError("Character animation channel budget exceeded")
-            used=set()
+            used=set();targets=set();paths=set()
             for channel in channels:
                 if not isinstance(channel,dict) or not index(channel.get("sampler"),samplers):raise ValueError("Invalid character animation channel")
-                used.add(channel["sampler"])
+                target=channel.get("target")
+                if (not isinstance(target,dict) or not isinstance(nodes,list) or not index(target.get("node"),nodes) or
+                    target.get("path") not in ("translation","rotation","scale","weights")):
+                    raise ValueError("Invalid character animation target")
+                pair=(target["node"],target["path"])
+                if pair in targets:raise ValueError("Duplicate character animation target")
+                targets.add(pair);paths.add(pair[1]);used.add(channel["sampler"])
+            clip_paths.append(sorted(paths));clip_channel_counts.append(len(targets))
             spans=[]
             for j in sorted(used):
                 sampler=samplers[j]
@@ -479,7 +486,7 @@ def _glb_capabilities(data,*,skin_reader=None,morph_reader=None):
                 spans.append(time_range(sampler["input"]))
             for channel in channels:check_output(channel,samplers[channel["sampler"]])
             clip_ranges.append({"start_seconds":min(a for a,b in spans),"end_seconds":max(b for a,b in spans)})
-        result["animation_timing"]={"schema_version":1,"clips":clip_ranges,"unique_time_accessors":len(time_cache),"time_keys_checked":checked_keys,"unique_output_accessors":len(output_cache),"output_values_checked":output_values,"output_scalar_values_read":scan_values,"rotation_quaternions_checked":quaternions_checked}
+        result["animation_timing"]={"schema_version":1,"clips":clip_ranges,"unique_time_accessors":len(time_cache),"time_keys_checked":checked_keys,"unique_output_accessors":len(output_cache),"output_values_checked":output_values,"output_scalar_values_read":scan_values,"rotation_quaternions_checked":quaternions_checked,"clip_channel_paths":clip_paths,"clip_channel_counts":clip_channel_counts}
     return result
 
 
