@@ -22,3 +22,16 @@ class ImpactTests(unittest.TestCase):
     def test_bad_values(self):
         with self.assertRaises(ValueError): Impact(0,0,0,duration=0)
         with self.assertRaises(ValueError): Impact(0,float("nan"),0)
+
+    def test_roi_matches_full_frame_and_reduces_layer_area(self):
+        from unittest.mock import patch
+        from video_engine import impact_vfx as v
+        base=Image.new("RGBA",(640,360),(25,80,150,180))
+        events=[Impact(.1,320.25,160.75,22,.5,seed=17),Impact(.1,320,165,25,.5,seed=8),Impact(.1,2,2,20,.5)]
+        roi=v._impact_roi(events[0],base.size)
+        self.assertLess((roi[2]-roi[0])*(roi[3]-roi[1]),640*360//10)
+        for t in (.1,.23,.35,.59,.6):
+            actual=impact_overlay(base,t,events)
+            with patch.object(v,"_impact_roi",side_effect=lambda e,size:(0,0,*size)):
+                full=impact_overlay(base,t,events)
+            self.assertEqual(actual.tobytes(),full.tobytes())

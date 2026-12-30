@@ -1,6 +1,6 @@
 """Seeded, time-indexed impact overlay for original animated combat scenes."""
 from dataclasses import dataclass
-from math import cos, sin, tau, isfinite
+from math import cos, sin, tau, isfinite, floor, ceil
 import random
 from PIL import Image, ImageDraw
 
@@ -24,6 +24,19 @@ class Impact:
             raise ValueError("Invalid spark count")
 
 
+def _impact_roi(event, size):
+    # Conservative envelope includes ballistic displacement, gravity and stroke.
+    extent=1.85*event.radius+4
+    if not isfinite(extent):
+        return (0,0,*size)
+    box=(floor(event.x-extent),floor(event.y-extent),
+         ceil(event.x+extent)+1,ceil(event.y+extent)+1)
+    if 0<=box[0]<box[2]<=size[0] and 0<=box[1]<box[3]<=size[1]:
+        return box
+    # Keep legacy full-frame rasterization for effects crossing an edge.
+    return (0,0,*size)
+
+
 def impact_overlay(frame, t, events):
     """Composite active rings and ballistic sparks; deterministic at any t."""
     if not isfinite(t):
@@ -37,9 +50,12 @@ def impact_overlay(frame, t, events):
         fade = (1-p)**2
         r = event.radius*(.12+.88*p)
         x,y = event.x,event.y
-        layer = Image.new("RGBA",base.size)
+        left,top,right,bottom = _impact_roi(event,base.size)
+        layer = Image.new("RGBA",(right-left,bottom-top))
         draw = ImageDraw.Draw(layer)
-        draw.ellipse((x-r,y-r,x+r,y+r),outline=(255,218,115,round(230*fade)),
+        def local(pt):
+            return (int(pt[0])-left,int(pt[1])-top)
+        draw.ellipse((local((x-r,y-r)),local((x+r,y+r))),outline=(255,218,115,round(230*fade)),
                      width=max(1,round(5*(1-p))))
         rng = random.Random(event.seed)
         for _ in range(event.sparks):
@@ -49,9 +65,9 @@ def impact_overlay(frame, t, events):
             end = (x+cos(a)*distance,y+sin(a)*distance+event.radius*.24*p*p)
             start = (x+cos(a)*max(0,distance-event.radius*.18),
                      y+sin(a)*max(0,distance-event.radius*.18)+event.radius*.24*p*p)
-            draw.line((start,end),fill=(255,151,70,round(255*fade)),
+            draw.line((local(start),local(end)),fill=(255,151,70,round(255*fade)),
                       width=rng.randint(1,3))
-        base = Image.alpha_composite(base,layer)
+        base.alpha_composite(layer,dest=(left,top))
     return base
 
 
