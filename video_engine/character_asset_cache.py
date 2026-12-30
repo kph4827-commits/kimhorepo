@@ -155,24 +155,49 @@ def _glb_capabilities(data,*,skin_reader=None):
                 chain.add(j);j=parent.get(j)
             if not hierarchy_valid:break
             done.update(chain)
-    descendants={}
+    # One traversal labels every subtree; ancestry is O(1) per joint, rather
+    # than retaining a descendant set for every distinct skin skeleton.
+    enter={};leave={}
+    if hierarchy_valid:
+        clock=0
+        for root in range(len(nodes)):
+            if root in parent:continue
+            stack=[(root,False)]
+            while stack:
+                j,exit_node=stack.pop()
+                if exit_node:leave[j]=clock;continue
+                enter[j]=clock;clock+=1
+                stack.append((j,True))
+                stack.extend((child,False) for child in reversed(nodes[j].get("children",[])))
+    matrix_checks={};checked_matrices=0
+    def check_matrices(i,a):
+        nonlocal checked_matrices
+        if i in matrix_checks:return matrix_checks[i]
+        if checked_matrices+a["count"]>100000:return False
+        checked_matrices+=a["count"]
+        stream,base=skin_reader;view=views[a["bufferView"]]
+        start=base+view.get("byteOffset",0)+a.get("byteOffset",0)
+        stride=view.get("byteStride",64);valid=True
+        for offset in range(0,a["count"],1024):
+            n=min(1024,a["count"]-offset)
+            stream.seek(start+offset*stride);raw=stream.read((n-1)*stride+64)
+            if len(raw)!=(n-1)*stride+64 or any(not all(isfinite(v) for v in struct.unpack_from("<16f",raw,k*stride)) for k in range(n)):
+                valid=False;break
+        matrix_checks[i]=valid
+        return valid
     def skin_hierarchy(skin,joints,accessors):
         if not hierarchy_valid:return False
         if "skeleton" in skin:
             root=skin["skeleton"]
             if not index(root,nodes):return False
-            if root not in descendants:
-                seen=set();stack=[root]
-                while stack:
-                    j=stack.pop();seen.add(j);stack.extend(nodes[j].get("children",[]))
-                descendants[root]=seen
-            if not set(joints)<=descendants[root]:return False
+            if any(not enter[root]<=enter[j]<leave[root] for j in joints):return False
         if "inverseBindMatrices" in skin:
             i=skin["inverseBindMatrices"]
             if not index(i,accessors):return False
             a=accessors[i]
             if (not isinstance(a,dict) or type(a.get("count")) is not int or a["count"]!=len(joints) or
                 a.get("type")!="MAT4" or a.get("componentType")!=5126 or not fits(a)):return False
+            if skin_reader is not None and not check_matrices(i,a):return False
         return True
     checked_vertices=0;weight_checks={};all_weights=True
     def check_primitive_weights(primitive,accessors,joints):
@@ -228,7 +253,7 @@ def _glb_capabilities(data,*,skin_reader=None):
                 if key not in weight_checks:weight_checks[key]=all(check_primitive_weights(p,accessors,joints) for p in primitives)
                 all_weights &= weight_checks[key]
     result={"schema_version":1,"mesh_count":len(meshes),"linked_skin_count":len(linked),"joint_node_count":len(joint_nodes),"rig_metadata_present":bool(linked),"rig_node_hierarchy_valid":hierarchy_valid}
-    if skin_reader is not None:result.update(skin_weights_valid=bool(linked) and all_weights,skin_weight_vertices_checked=checked_vertices)
+    if skin_reader is not None:result.update(skin_weights_valid=bool(linked) and all_weights,skin_weight_vertices_checked=checked_vertices,bind_matrices_checked=checked_matrices)
     return result
 
 
