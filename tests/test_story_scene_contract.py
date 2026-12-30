@@ -32,3 +32,15 @@ class SceneContractTests(unittest.TestCase):
         self.assertNotEqual(first[a]["seed"],build_character_generation_requests(contract,designs,project_seed=43)[a]["seed"])
         with self.assertRaisesRegex(ValueError,"Missing or unexpected"):
             build_character_generation_requests(contract,{a:designs[a]})
+
+    def test_structured_design_prompt_is_canonical(self):
+        from video_engine.story_scene_contract import build_character_generation_requests
+        contract=build_scene_contract(["A"],[Scene(Shot("one",1),("A",))])
+        cid=contract["characters"][0]["id"]
+        design={"prompt":"Original wanderer","outfit":"indigo coat","appearance":"silver hair","body_type":"tall","expression":"calm","palette":"cool blue"}
+        first=build_character_generation_requests(contract,{cid:design},project_seed=5)
+        second=build_character_generation_requests(contract,{cid:dict(reversed(list(design.items())))},project_seed=5)
+        self.assertEqual(first,second)
+        self.assertEqual(first[cid]["prompt"],"Original wanderer; Appearance: silver hair; Body type: tall; Outfit: indigo coat; Expression: calm; Palette: cool blue")
+        with self.assertRaisesRegex(ValueError,"descriptor"):
+            build_character_generation_requests(contract,{cid:{**design,"outfit":""}})

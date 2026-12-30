@@ -60,9 +60,19 @@ def build_character_generation_requests(contract,designs,*,project_seed=0):
     result={}
     for cid in sorted(used):
         design=designs[cid]
-        if not isinstance(design,dict) or design.keys()-{"prompt","model_id","model_version","dimension","views","outfit_color"}:raise ValueError("Invalid character design")
+        if not isinstance(design,dict) or design.keys()-{"prompt","model_id","model_version","dimension","views","outfit_color","appearance","body_type","outfit","expression","palette"}:raise ValueError("Invalid character design")
         prompt=design.get("prompt")
         if not isinstance(prompt,str) or not 1<=len(prompt.strip())<=2048:raise ValueError("Invalid character design prompt")
+        # Canonical order keeps the prompt/cache identity independent of input
+        # mapping order; authored descriptors remain explicit, not invented.
+        parts=[prompt.strip()]
+        for key,label in (("appearance","Appearance"),("body_type","Body type"),("outfit","Outfit"),("expression","Expression"),("palette","Palette")):
+            if key in design:
+                v=design[key]
+                if not isinstance(v,str) or not 1<=len(v.strip())<=256:raise ValueError("Invalid character design descriptor")
+                parts.append(f"{label}: {v.strip()}")
+        prompt="; ".join(parts)
+        if len(prompt)>2048:raise ValueError("Character design prompt exceeds budget")
         model=design.get("model_id","kimho-procedural-preview");version=design.get("model_version","1");dimension=design.get("dimension","2d")
         if any(not isinstance(v,str) or not 1<=len(v.strip())<=128 for v in (model,version)) or dimension not in ("2d","3d") or (model=="kimho-procedural-preview" and (dimension!="2d" or version!="1")):raise ValueError("Invalid character design backend")
         views=design.get("views",["front","side","back"]);color=design.get("outfit_color")
