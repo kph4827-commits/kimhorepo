@@ -717,7 +717,7 @@ def compare_audio_waveform(path,reference_path,*,sample_rate,total_samples,chann
 
 
 
-def compare_scene_audio_waveform(path,reference_path,review,*,scene_limits=None,channels=1,**settings):
+def compare_scene_audio_waveform(path,reference_path,review,*,scene_limits=None,channels=1,av_tolerance_ms=None,**settings):
     """Consume story scene_review_windows metadata, without re-decoding scenes.
 
     Scene ID thresholds use the same waveform segment limit keys. Repeated IDs
@@ -740,7 +740,16 @@ def compare_scene_audio_waveform(path,reference_path,review,*,scene_limits=None,
     limits=[(scene_limits or {}).get(sid,{}) for sid in ids]
     if any(k in settings for k in ("sample_rate","total_samples","segment_windows","segment_limits")):
         raise ValueError("Scene audio review owns its window settings")
+    alignment=None
+    if av_tolerance_ms is not None:
+        from math import isfinite
+        if type(av_tolerance_ms) not in (int,float) or not isfinite(av_tolerance_ms) or av_tolerance_ms<0:
+            raise ValueError("Invalid scene A/V tolerance")
+        alignment=inspect_av_alignment(path,tolerance_ms=av_tolerance_ms,require_audio=True)
     result=compare_audio_waveform(path,reference_path,sample_rate=rate,total_samples=total,channels=channels,
                                   segment_windows=pairs,segment_limits=limits,**settings)
     for row,sid in zip(result["segments"],ids):row["scene_id"]=sid
+    if alignment is not None:
+        result["av_alignment"]=alignment
+        result["passed"]=result["passed"] and alignment["passed"]
     return result

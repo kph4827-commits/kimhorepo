@@ -92,3 +92,21 @@ class SegmentLimits(unittest.TestCase):
             self.assertEqual(r["metric_scan_sample_frames"],4000)
             with self.assertRaisesRegex(ValueError,"scene audio limit"):
                 compare_scene_audio_waveform(encoded,ref,review,scene_limits={"unknown":{}})
+
+    def test_scene_waveform_mux_alignment_gate(self):
+        import math,subprocess
+        from unittest.mock import patch
+        from video_engine import decoded_quality as q
+        with tempfile.TemporaryDirectory() as d:
+            ref=Path(d)/"ref.wav";encoded=Path(d)/"mux.mp4"
+            values=[int(3000*math.sin(i*2*math.pi*440/16000)) for i in range(4000)]
+            with wave.open(str(ref),"wb") as w:
+                w.setnchannels(1);w.setsampwidth(2);w.setframerate(16000);w.writeframes(struct.pack("<4000h",*values))
+            subprocess.run(["ffmpeg","-nostdin","-v","error","-f","lavfi","-i","color=c=blue:s=64x64:r=24:d=0.25","-i",str(ref),"-c:v","libx264","-c:a","aac","-b:a","64k",str(encoded)],check=True)
+            review={"sample_rate":16000,"total_samples":4000,"windows":[{"scene_id":"a","start_sample":0,"end_sample_exclusive":4000}]}
+            r=q.compare_scene_audio_waveform(encoded,ref,review,av_tolerance_ms=30,min_similarity=.8)
+            self.assertTrue(r["passed"]);self.assertTrue(r["av_alignment"]["measurable"])
+            self.assertEqual(r["decoded_streams"],2)
+            with patch.object(q,"inspect_av_alignment",return_value={"passed":False}):
+                self.assertFalse(q.compare_scene_audio_waveform(encoded,ref,review,av_tolerance_ms=30)["passed"])
+            with self.assertRaises(ValueError):q.compare_scene_audio_waveform(encoded,ref,review,av_tolerance_ms=-1)
