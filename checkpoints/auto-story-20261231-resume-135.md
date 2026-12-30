@@ -1,0 +1,8 @@
+# story checkpoint — 2026-12-31 KST
+
+- Base: e8b8abfeed04c1841295067ab200820c8f9167cd9ca422619c99dcc086f5bc05
+- Changes: video_engine/story_scene_contract.py, tests/test_story_scene_contract.py; Compile versioned local GLB character requests from authored story designs.
+- Test: `PYTHONPATH=tests:. python -m unittest -v test_story_scene_contract.SceneContractTests.test_local_glb_design_request_and_offline_identity test_story_scene_contract.SceneContractTests.test_generation_requests_stable_for_reordered_scenes test_story_scene_contract.SceneContractTests.test_reference_fingerprint_binding_is_canonical_and_explicit test_story_scene_contract.SceneContractTests.test_local_reference_mapping_requires_adapter_and_keeps_contract test_story_scene_contract.SceneContractTests.test_design_face_hair_eyes_and_required_morph_targets`
+- Exit 0; 5 passed, 0 failed, 0 skipped; 0.003s. compileall/py_compile exit 0.
+- Canonical original prompt/seed stays stable from online to offline local GLB request; optional path separated from exact fingerprint/profile. Local adapter must be explicit model kimho-local-glb, dimension 3d, version 1; rejects mixed reference path/backend. Shared 5-role integration (recovery/tests/integration/verify_local_glb_scene_rig.py) passed actual local GLB rig and morph animation, offline reuse and final assembly, 11.878s, following two protective ground-policy rejects fixed by conservative floor. Count integration once under recovery. Next: integrate user-owned complex rig, longer cinematic motion and authored character consistency; no trained inference.
+- No full unrelated suite/GPU/1080p or PC/mobile working tree verification. No paid backend.

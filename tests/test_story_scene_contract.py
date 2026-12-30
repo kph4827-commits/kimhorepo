@@ -588,3 +588,20 @@ class SceneContractTests(unittest.TestCase):
             self.assertEqual((r["status"],r["rendered_frames"],r["attempts"][0]["reused_jobs"]),("passed",48,1))
             self.assertEqual(calls,[jobs[0]["id"]])
             self.assertEqual(Path(artifacts[jobs[0]["id"]]["path"]).read_bytes(),b"old0")
+
+    def test_local_glb_design_request_and_offline_identity(self):
+        from video_engine.story_scene_contract import build_character_generation_requests
+        contract=build_scene_contract(["A"],[Scene(Shot("one",1),("A",)),Scene(Shot("two",1),("A",))])
+        cid=contract["characters"][0]["id"];fp={"schema_version":1,"bytes":123,"sha256":"a"*64}
+        design={cid:{"prompt":"Original armor","model_id":"kimho-local-glb","dimension":"3d","views":["front","back"]}}
+        local={"fingerprint":fp,"view_profile":"cpu96_s1_v1","asset_path":"assets/armor.glb"}
+        online=build_character_generation_requests(contract,design,local_glb_assets={cid:local})
+        offline=build_character_generation_requests(contract,design,local_glb_assets={cid:{k:v for k,v in local.items() if k!="asset_path"}})
+        self.assertEqual(online[cid]["seed"],offline[cid]["seed"])
+        self.assertEqual(online[cid]["local_glb"]["fingerprint"],fp)
+        self.assertIsNot(online[cid]["local_glb"]["fingerprint"],fp)
+        self.assertEqual({k:v for k,v in online[cid]["local_glb"].items() if k!="asset_path"},offline[cid]["local_glb"])
+        for invalid in ({**local,"view_profile":""},{**local,"asset_path":"file.png"},{**local,"fingerprint":{**fp,"bytes":True}}):
+            with self.assertRaisesRegex(ValueError,"local GLB"):build_character_generation_requests(contract,design,local_glb_assets={cid:invalid})
+        with self.assertRaisesRegex(ValueError,"local GLB design backend"):build_character_generation_requests(contract,design)
+        with self.assertRaisesRegex(ValueError,"local GLB design backend"):build_character_generation_requests(contract,design,local_glb_assets={cid:local},reference_paths={cid:"ref.png"})

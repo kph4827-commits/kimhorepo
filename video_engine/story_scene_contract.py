@@ -95,11 +95,13 @@ def replay_scene_fact_trace(contract,*,scene_ids=None,fact_keys=None,max_snapsho
     return {"schema_version":1,"type":"kimho_scene_fact_states","scenes_checked":len(seen),"snapshot_entries":copied,"scenes":snapshots}
 
 
-def build_character_generation_requests(contract,designs,*,project_seed=0,reference_paths=None,reference_fingerprints=None):
+def build_character_generation_requests(contract,designs,*,project_seed=0,reference_paths=None,reference_fingerprints=None,local_glb_assets=None):
     """Return portable per-ID character requests for the materialization adapter.
 
     All used characters must have an authored original design prompt. Stable
     seed derives from project seed and character ID, not scene or list order.
+    Local GLB version-1 adapter metadata can identify an authorized existing
+    asset by fingerprint/profile, with an optional local path for materialization.
     No images/models are generated or downloaded here.
     """
     import re
@@ -129,6 +131,13 @@ def build_character_generation_requests(contract,designs,*,project_seed=0,refere
     for fp in fingerprints.values():
         if not isinstance(fp,dict) or set(fp)!={"schema_version","bytes","sha256"} or type(fp["schema_version"]) is not int or fp["schema_version"]!=1 or type(fp["bytes"]) is not int or not 1<=fp["bytes"]<=16*1024*1024 or not isinstance(fp["sha256"],str) or not re.fullmatch(r"[0-9a-f]{64}",fp["sha256"]):
             raise ValueError("Invalid character reference fingerprint")
+    local_glb_assets={} if local_glb_assets is None else local_glb_assets
+    if not isinstance(local_glb_assets,dict) or local_glb_assets.keys()-used:raise ValueError("Invalid local GLB asset mapping")
+    for local in local_glb_assets.values():
+        if not isinstance(local,dict) or not {"fingerprint","view_profile"}<=local.keys() or local.keys()-{"fingerprint","view_profile","asset_path"}:raise ValueError("Invalid local GLB request")
+        fp=local["fingerprint"];profile=local["view_profile"];path=local.get("asset_path")
+        if (not isinstance(fp,dict) or set(fp)!={"schema_version","bytes","sha256"} or type(fp["schema_version"]) is not int or fp["schema_version"]!=1 or type(fp["bytes"]) is not int or not 1<=fp["bytes"]<=64*1024*1024 or not isinstance(fp["sha256"],str) or not re.fullmatch(r"[0-9a-f]{64}",fp["sha256"]) or not isinstance(profile,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,40}",profile)):raise ValueError("Invalid local GLB identity")
+        if "asset_path" in local and (not isinstance(path,str) or not 1<=len(path)<=4096 or "\0" in path or not path.lower().endswith(".glb")):raise ValueError("Invalid local GLB path")
     result={}
     for cid in sorted(used):
         design=designs[cid]
@@ -162,6 +171,11 @@ def build_character_generation_requests(contract,designs,*,project_seed=0,refere
             if dimension!="3d" or not isinstance(targets,(tuple,list)) or not 1<=len(targets)<=32 or any(not isinstance(n,str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}",n) for n in targets) or len(set(targets))!=len(targets):
                 raise ValueError("Invalid required morph target design")
             result[cid]["required_morph_targets"]=sorted(targets)
+        if model=="kimho-local-glb":
+            if dimension!="3d" or version!="1" or cid not in local_glb_assets or cid in references:raise ValueError("Invalid local GLB design backend")
+            local=local_glb_assets[cid]
+            result[cid]["local_glb"]={**local,"fingerprint":dict(local["fingerprint"])}
+        elif cid in local_glb_assets:raise ValueError("Local GLB design requires local backend")
         if cid in references:
             if model=="kimho-procedural-preview":raise ValueError("Reference image requires a compatible adapter")
             result[cid]["reference_path"]=references[cid]
