@@ -212,3 +212,30 @@ class SceneContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"differs from verified"):bind({**row,"clip_frames":26},{asset:timing})
         with self.assertRaisesRegex(ValueError,"Missing verified"):bind(row,{"b"*64:timing})
         with self.assertRaisesRegex(ValueError,"single-clip"):bind(row,{asset:{**timing,"clips":timing["clips"]*2}})
+
+    def test_asset_fingerprint_propagates_to_each_derived_job(self):
+        from video_engine.story_scene_contract import build_frame_scene_contract,scene_render_jobs,bind_scene_expression_jobs
+        contract=build_frame_scene_contract(["A"],[Scene(Shot("one",1),("A",))])
+        cid=contract["characters"][0]["id"];sid=contract["scenes"][0]["id"]
+        jobs=scene_render_jobs(contract,max_frames_per_job=12);asset="a"*64
+        timing={"schema_version":1,"clips":[{"start_seconds":0.,"end_seconds":1.}],"unique_time_accessors":1,"time_keys_checked":2,"asset_sha256":"c"*64}
+        def bind(t):
+            return bind_scene_expression_jobs(contract,jobs,{cid:{}},{},animation_bindings={sid:{cid:{"asset_key":asset,"animation_offset_frames":0}}},animation_asset_timing={asset:t})
+        result=bind(timing)
+        self.assertEqual([result["animation_jobs"][j["id"]][cid]["expected_sha256"] for j in jobs],["c"*64]*2)
+        with self.assertRaisesRegex(ValueError,"asset fingerprint"):bind({**timing,"asset_sha256":"invalid"})
+        timing.pop("asset_sha256")
+        self.assertNotIn("expected_sha256",bind(timing)["animation_jobs"][jobs[0]["id"]][cid])
+
+    def test_required_animation_fingerprint_prevents_unbound_asset_job(self):
+        from video_engine.story_scene_contract import build_frame_scene_contract,scene_render_jobs,bind_scene_expression_jobs
+        contract=build_frame_scene_contract(["A"],[Scene(Shot("one",1),("A",))])
+        cid=contract["characters"][0]["id"];sid=contract["scenes"][0]["id"]
+        jobs=scene_render_jobs(contract,max_frames_per_job=12);asset="a"*64
+        timing={"schema_version":1,"clips":[{"start_seconds":0.,"end_seconds":1.}],"unique_time_accessors":1,"time_keys_checked":2}
+        def bind(t):
+            return bind_scene_expression_jobs(contract,jobs,{cid:{}},{},animation_bindings={sid:{cid:{"asset_key":asset,"animation_offset_frames":0}}},animation_asset_timing=t,require_animation_fingerprint=True)
+        with self.assertRaisesRegex(ValueError,"policy requires"):bind(None)
+        with self.assertRaisesRegex(ValueError,"Missing verified animation asset fingerprint"):bind({asset:timing})
+        result=bind({asset:{**timing,"asset_sha256":"d"*64}})
+        self.assertEqual([result["animation_jobs"][j["id"]][cid]["expected_sha256"] for j in jobs],["d"*64]*2)

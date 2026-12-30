@@ -384,7 +384,7 @@ def scene_render_jobs(contract,*,max_frames_per_job=24,min_frames_per_job=1,max_
     return jobs
 
 
-def bind_scene_expression_jobs(contract,jobs,requests,expressions,*,max_track_samples=24576,animation_bindings=None,animation_asset_timing=None):
+def bind_scene_expression_jobs(contract,jobs,requests,expressions,*,max_track_samples=24576,animation_bindings=None,animation_asset_timing=None,require_animation_fingerprint=False):
     """Attach per-character shot-local expressions to existing render job IDs.
 
     Compile each used character/shot track once, then slice exact existing
@@ -394,7 +394,8 @@ def bind_scene_expression_jobs(contract,jobs,requests,expressions,*,max_track_sa
     animation start; job-local offsets are derived without copying the tracks.
     Optional clip_frames rejects shot overruns before compiling expressions.
     continue_previous derives offsets from an adjacent matching character asset.
-    Optional verified asset timing map derives clip lengths once per asset at scene fps.
+    Optional verified asset timing map derives clip lengths once per asset at scene fps;
+    available asset fingerprints are forwarded to the renderer for identity checks.
     """
     if (not isinstance(contract,dict) or type(contract.get("schema_version")) is not int or contract["schema_version"]!=1 or
         type(contract.get("fps")) is not int or not 24<=contract["fps"]<=60 or
@@ -413,7 +414,9 @@ def bind_scene_expression_jobs(contract,jobs,requests,expressions,*,max_track_sa
             raise ValueError("Invalid expression scene timeline")
         scenes[scene["id"]]=scene;cursor=scene["end_frame_exclusive"]
     if cursor!=contract["frame_count"] or not set(expressions)<=set(scenes):raise ValueError("Invalid expression scene mapping")
-    bindings={};verified_lengths={}
+    if type(require_animation_fingerprint) is not bool or (require_animation_fingerprint and animation_asset_timing is None):
+        raise ValueError("Animation fingerprint policy requires verified timing")
+    bindings={};verified_lengths={};verified_digests={}
     if animation_asset_timing is not None:
         from math import isfinite,ceil,floor
         if animation_bindings is None or not isinstance(animation_asset_timing,dict) or not 1<=len(animation_asset_timing)<=4096:
@@ -433,6 +436,11 @@ def bind_scene_expression_jobs(contract,jobs,requests,expressions,*,max_track_sa
             length=floor(b*fps)-ceil(a*fps)+1
             if not 1<=length<=100001:raise ValueError("Invalid derived clip length")
             verified_lengths[key]=length
+            if "asset_sha256" in timing:
+                digest=timing["asset_sha256"]
+                if not isinstance(digest,str) or len(digest)!=64 or any(c not in "0123456789abcdef" for c in digest):
+                    raise ValueError("Invalid verified asset fingerprint")
+                verified_digests[key]=digest
     if animation_bindings is not None:
         if not isinstance(animation_bindings,dict) or not set(animation_bindings)<=set(scenes):
             raise ValueError("Invalid animation scene mapping")
@@ -459,6 +467,7 @@ def bind_scene_expression_jobs(contract,jobs,requests,expressions,*,max_track_sa
                 if animation_asset_timing is not None:
                     key=row["asset_key"]
                     if key not in verified_lengths:raise ValueError("Missing verified animation asset timing")
+                    if require_animation_fingerprint and key not in verified_digests:raise ValueError("Missing verified animation asset fingerprint")
                     verified=verified_lengths[key]
                     if length is not None and length!=verified:raise ValueError("Authored clip length differs from verified timing")
                     length=verified
@@ -501,6 +510,8 @@ def bind_scene_expression_jobs(contract,jobs,requests,expressions,*,max_track_sa
         if sid in bindings:
             if not 2<=n<=24:raise ValueError("Animation render job outside preview frame limit")
             animation_jobs[jid]={cid:{"asset_key":row["asset_key"],"animation_offset_frames":row["animation_offset_frames"]+local_a} for cid,row in bindings[sid].items()}
+            for row in animation_jobs[jid].values():
+                if row["asset_key"] in verified_digests:row["expected_sha256"]=verified_digests[row["asset_key"]]
         if sid in compiled:
             if n>24:raise ValueError("Expression render job exceeds preview frame limit")
             mapped[jid]={"scene_id":sid,"start_frame":a,"end_frame_exclusive":b,"characters":{
