@@ -34,20 +34,25 @@ def fingerprint_stage_artifact(path,*,max_bytes=512*1024*1024):
     return _read_stage_artifact(path,max_bytes=max_bytes)
 
 
-def snapshot_verified_stage_artifact(path,manifest,destination,*,max_bytes=512*1024*1024):
+def snapshot_verified_stage_artifact(path,manifest,destination,*,max_bytes=512*1024*1024,reuse_existing=False):
     """Copy verified content into a new immutable-by-convention snapshot.
 
     Hash and copy in one source pass. Publish with no replacement only after
     exact manifest and source identity checks. Caller owns the private directory.
+    Opt-in resume may reuse an exact existing snapshot without reading the
+    original source; an invalid existing snapshot is never replaced.
     """
     import tempfile
+    if type(reuse_existing) is not bool:raise ValueError("Invalid snapshot reuse policy")
     if (not isinstance(manifest,dict) or set(manifest)!={"schema_version","bytes","sha256"} or
         type(manifest["schema_version"]) is not int or manifest["schema_version"]!=1 or
         type(max_bytes) is not int or type(manifest["bytes"]) is not int or not 0<manifest["bytes"]<=max_bytes or
         not isinstance(manifest["sha256"],str) or len(manifest["sha256"])!=64 or any(c not in "0123456789abcdef" for c in manifest["sha256"])):
         raise ValueError("Invalid snapshot manifest")
     destination=Path(destination)
-    if destination.exists() or destination.is_symlink():raise FileExistsError(destination)
+    if destination.exists() or destination.is_symlink():
+        if reuse_existing and verify_stage_artifact(destination,manifest,max_bytes=max_bytes):return dict(manifest)
+        raise FileExistsError(destination)
     source=Path(path)
     info=source.lstat()
     if not stat.S_ISREG(info.st_mode) or info.st_size!=manifest["bytes"]:raise ValueError("Snapshot source does not match manifest")
@@ -56,7 +61,9 @@ def snapshot_verified_stage_artifact(path,manifest,destination,*,max_bytes=512*1
         with candidate.open("xb") as out:
             actual=_read_stage_artifact(source,max_bytes=max_bytes,output=out)
         if actual!=manifest:raise ValueError("Snapshot source does not match manifest")
-        os.link(candidate,destination)
+        try:os.link(candidate,destination)
+        except FileExistsError:
+            if not reuse_existing or not verify_stage_artifact(destination,manifest,max_bytes=max_bytes):raise
     return actual
 
 
