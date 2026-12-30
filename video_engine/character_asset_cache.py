@@ -10,6 +10,8 @@ import re
 import struct
 import tempfile
 from copy import deepcopy
+from contextlib import contextmanager
+from math import isfinite
 from pathlib import Path
 
 from .stage_artifact import fingerprint_stage_artifact, stage_cache_key, verify_stage_artifact
@@ -226,20 +228,48 @@ def _read_character_asset(root, key, max_asset_bytes, *, expected_request=None, 
     return result
 
 
+@contextmanager
+def _generation_lease(store,owner,key,ttl):
+    """Optional shared-local SQLite lease: collisions fail fast for retry."""
+    if store is None:
+        yield None
+        return
+    from .work_lease import LeaseHeartbeat,LeaseLost
+    lease=store.acquire("character-assets:"+key,owner,ttl)
+    try:
+        with LeaseHeartbeat(store,lease,ttl) as heartbeat:
+            yield heartbeat
+    finally:
+        try:store.release(lease)
+        except LeaseLost:pass
+
+
 def materialize_character_assets(cache_root, character_id, prompt, seed, *,
                                  model_id=_CPU_MODEL, model_version="1",
                                  dimension="2d", views=_VIEWS, outfit_color=None,
                                  reference_path=None, generator=None,
-                                 cache_only=False, max_asset_bytes=_MAX_ASSET_BYTES):
+                                 cache_only=False, max_asset_bytes=_MAX_ASSET_BYTES,
+                                 lease_store=None, lease_owner=None, lease_ttl=60.):
     """Return verified assets keyed by exact request and model version.
 
     Generator signature: (request_dict, private_output_dir, local_reference).
     It must write the requested PNG views and optional GLB file. The reference
     fingerprint contributes to the key; source changes during generation abort
     publication. The trusted cache root is shared by PC/mobile jobs.
+    When workers share the same local LeaseStore and cache root, lease_store
+    and lease_owner prevent duplicate active generation. LeaseBusy is retryable;
+    cache hits do not acquire a lease. Not a distributed PC/mobile lock.
     """
     if type(cache_only) is not bool or type(max_asset_bytes) is not int or not 1 <= max_asset_bytes <= _MAX_ASSET_BYTES:
         raise ValueError("Invalid character cache budget")
+    if lease_store is not None:
+        from .work_lease import LeaseStore
+        if (not isinstance(lease_store,LeaseStore) or not isinstance(lease_owner,str) or
+                not 1<=len(lease_owner.strip())<=128 or type(lease_ttl) not in (int,float) or
+                not isfinite(lease_ttl) or not 1<=lease_ttl<=3600):
+            raise ValueError("Invalid character generation lease")
+    elif lease_owner is not None or lease_ttl!=60.:
+        raise ValueError("Character lease settings require a store")
     reference = Path(reference_path) if reference_path is not None else None
     fp = fingerprint_stage_artifact(reference, max_bytes=16*1024*1024) if reference is not None else None
     request = _request(character_id, prompt, seed, model_id=model_id, model_version=model_version,
@@ -259,48 +289,57 @@ def materialize_character_assets(cache_root, character_id, prompt, seed, *,
         return read(True)
     if cache_only:
         raise FileNotFoundError("Verified character cache entry not found")
-    if generator is None:
-        if model_id != _CPU_MODEL:
-            raise ValueError("Requested character generation backend unavailable")
-        generator = procedural_character_preview
-    if not callable(generator):
-        raise ValueError("Invalid character generation backend")
-    if reference is not None:
-        _check_image(reference, ["PNG", "JPEG", "WEBP"])
-        if fingerprint_stage_artifact(reference, max_bytes=16*1024*1024) != fp:
-            raise ValueError("Character reference changed before generation")
-    root.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=root) as tmp:
-        staged = Path(tmp) / "entry"
-        staged.mkdir()
-        generator(deepcopy(request), staged, reference)
-        if reference is not None and fingerprint_stage_artifact(reference, max_bytes=16*1024*1024) != fp:
-            raise ValueError("Character reference changed during generation")
-        if set(p.name for p in staged.iterdir()) != set(names):
-            raise ValueError("Character generator returned unexpected asset set")
-        fingerprints = {};capabilities=None
-        remaining = max_asset_bytes
-        for name in names:
-            path = staged / name
-            data = fingerprint_stage_artifact(path, max_bytes=remaining)
-            inspected=_check_format(path)
-            if name=="character.glb":capabilities=inspected
-            if not verify_stage_artifact(path, data, max_bytes=remaining):
-                raise ValueError("Character asset changed during validation")
-            fingerprints[name] = data
-            remaining -= data["bytes"]
-        manifest = {"schema_version": 1, "cache_key": key, "request": request, "assets": fingerprints}
-        (staged / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
-        try:
-            os.rename(staged, dest)
-        except OSError:
-            if dest.exists() or dest.is_symlink():
-                return read(True)
-            raise
-    result={"cache_key": key, "character_id": character_id, "cache_hit": False,
-            "manifest": manifest, "assets": {name: dest/name for name in names}}
-    if capabilities is not None:result["glb_capabilities"]=capabilities
-    return result
+    with _generation_lease(lease_store,lease_owner,key,lease_ttl) as heartbeat:
+        # Another worker may have published between initial lookup and claim.
+        if dest.exists() or dest.is_symlink():
+            return read(True)
+        if generator is None:
+            if model_id != _CPU_MODEL:
+                raise ValueError("Requested character generation backend unavailable")
+            generator = procedural_character_preview
+        if not callable(generator):
+            raise ValueError("Invalid character generation backend")
+        if reference is not None:
+            _check_image(reference, ["PNG", "JPEG", "WEBP"])
+            if fingerprint_stage_artifact(reference, max_bytes=16*1024*1024) != fp:
+                raise ValueError("Character reference changed before generation")
+        root.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=root) as tmp:
+            staged = Path(tmp) / "entry"
+            staged.mkdir()
+            generator(deepcopy(request), staged, reference)
+            if reference is not None and fingerprint_stage_artifact(reference, max_bytes=16*1024*1024) != fp:
+                raise ValueError("Character reference changed during generation")
+            if set(p.name for p in staged.iterdir()) != set(names):
+                raise ValueError("Character generator returned unexpected asset set")
+            fingerprints = {};capabilities=None
+            remaining = max_asset_bytes
+            for name in names:
+                path = staged / name
+                data = fingerprint_stage_artifact(path, max_bytes=remaining)
+                inspected=_check_format(path)
+                if name=="character.glb":capabilities=inspected
+                if not verify_stage_artifact(path, data, max_bytes=remaining):
+                    raise ValueError("Character asset changed during validation")
+                fingerprints[name] = data
+                remaining -= data["bytes"]
+            manifest = {"schema_version": 1, "cache_key": key, "request": request, "assets": fingerprints}
+            (staged / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+            if heartbeat is not None:
+                heartbeat.check()
+                # Reconfirm active lease immediately before the immutable publish.
+                # The directory rename remains the no-overwrite publication guard.
+                lease_store.renew(heartbeat.lease,lease_ttl)
+            try:
+                os.rename(staged, dest)
+            except OSError:
+                if dest.exists() or dest.is_symlink():
+                    return read(True)
+                raise
+        result={"cache_key": key, "character_id": character_id, "cache_hit": False,
+                "manifest": manifest, "assets": {name: dest/name for name in names}}
+        if capabilities is not None:result["glb_capabilities"]=capabilities
+        return result
 
 
 def bind_scene_character_assets(cache_root,scene_contract,bindings,*,max_total_asset_bytes=_MAX_ASSET_BYTES,required_dimension=None,require_rig_metadata=False):

@@ -121,3 +121,59 @@ class CharacterCacheTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"self-contained"):
                 materialize_character_assets(d,"hero","original character",7,**opts,cache_only=True)
             self.assertTrue(old["assets"]["character.glb"].is_file())
+
+
+    def test_shared_local_lease_avoids_duplicate_generation(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+        from unittest.mock import patch
+        from video_engine.work_lease import LeaseStore,LeaseBusy
+        entered,release=Event(),Event();calls=[]
+        def generator(req,root,ref):
+            calls.append(req["seed"]);entered.set()
+            if not release.wait(5):raise RuntimeError("test release timeout")
+            Image.new("RGB",(16,16),"blue").save(root/"front.png")
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);store=LeaseStore(root/"local.db")
+            opts=dict(model_id="local-fixture",views=["front"],generator=generator,lease_store=store)
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                future=pool.submit(materialize_character_assets,root/"cache","hero","original",1,lease_owner="first",**opts)
+                try:
+                    self.assertTrue(entered.wait(5))
+                    with self.assertRaises(LeaseBusy):
+                        materialize_character_assets(root/"cache","hero","original",1,lease_owner="second",**opts)
+                    self.assertEqual(calls,[1])
+                finally:release.set()
+                first=future.result(timeout=5)
+            with patch.object(store,"acquire",side_effect=AssertionError("cache hit should not acquire")):
+                second=materialize_character_assets(root/"cache","hero","original",1,lease_owner="second",**opts)
+            self.assertTrue(second["cache_hit"]);self.assertEqual(first["cache_key"],second["cache_key"])
+            self.assertEqual(calls,[1])
+
+    def test_generation_failure_releases_local_lease(self):
+        from video_engine.work_lease import LeaseStore
+        def bad(req,root,ref):raise RuntimeError("generator failed")
+        def good(req,root,ref):Image.new("RGB",(16,16),"blue").save(root/"front.png")
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);store=LeaseStore(root/"local.db")
+            opts=dict(model_id="local-fixture",views=["front"],lease_store=store,lease_owner="worker")
+            with self.assertRaisesRegex(RuntimeError,"generator failed"):
+                materialize_character_assets(root/"cache","hero","original",1,generator=bad,**opts)
+            self.assertEqual(list((root/"cache").iterdir()),[])
+            result=materialize_character_assets(root/"cache","hero","original",1,generator=good,**opts)
+            self.assertFalse(result["cache_hit"])
+
+    def test_unleased_baseline_generates_twice_for_overlapping_requests(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        barrier=Barrier(2);calls=[]
+        def generator(req,root,ref):
+            calls.append(req["seed"]);barrier.wait(5)
+            Image.new("RGB",(16,16),"blue").save(root/"front.png")
+        with tempfile.TemporaryDirectory() as d:
+            opts=dict(model_id="local-fixture",views=["front"],generator=generator)
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                results=list(pool.map(lambda _:materialize_character_assets(d,"hero","original",1,**opts),range(2)))
+            self.assertEqual(calls,[1,1])
+            self.assertEqual(results[0]["cache_key"],results[1]["cache_key"])
+            self.assertEqual(sorted(r["cache_hit"] for r in results),[False,True])
