@@ -715,3 +715,32 @@ def compare_audio_waveform(path,reference_path,*,sample_rate,total_samples,chann
         result["metric_scan_sample_frames"]=total_samples
     return result
 
+
+
+def compare_scene_audio_waveform(path,reference_path,review,*,scene_limits=None,channels=1,**settings):
+    """Consume story scene_review_windows metadata, without re-decoding scenes.
+
+    Scene ID thresholds use the same waveform segment limit keys. Repeated IDs
+    apply the same threshold to each contiguous interval.
+    """
+    if not isinstance(review,dict):raise ValueError("Invalid audio scene review")
+    rate,total,windows=review.get("sample_rate"),review.get("total_samples"),review.get("windows")
+    if type(total) is not int or not 1<=total<=1536000 or not isinstance(windows,list) or not 1<=len(windows)<=32:
+        raise ValueError("Invalid audio scene review bounds")
+    pairs=[];ids=[];cursor=0
+    for row in windows:
+        if not isinstance(row,dict):raise ValueError("Invalid scene audio window")
+        sid,a,b=row.get("scene_id"),row.get("start_sample"),row.get("end_sample_exclusive")
+        if not isinstance(sid,str) or not 1<=len(sid)<=128 or type(a) is not int or type(b) is not int or a!=cursor or not a<b<=total:
+            raise ValueError("Invalid scene audio window")
+        pairs.append((a,b));ids.append(sid);cursor=b
+    if cursor!=total:raise ValueError("Incomplete scene audio coverage")
+    if scene_limits is not None and (not isinstance(scene_limits,dict) or scene_limits.keys()-set(ids)):
+        raise ValueError("Invalid scene audio limit mapping")
+    limits=[(scene_limits or {}).get(sid,{}) for sid in ids]
+    if any(k in settings for k in ("sample_rate","total_samples","segment_windows","segment_limits")):
+        raise ValueError("Scene audio review owns its window settings")
+    result=compare_audio_waveform(path,reference_path,sample_rate=rate,total_samples=total,channels=channels,
+                                  segment_windows=pairs,segment_limits=limits,**settings)
+    for row,sid in zip(result["segments"],ids):row["scene_id"]=sid
+    return result

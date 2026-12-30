@@ -75,3 +75,20 @@ class SegmentLimits(unittest.TestCase):
             self.assertEqual(different["decoded_streams"],2);self.assertFalse(different["passed"])
             with self.assertRaisesRegex(ValueError,"sample offset"):
                 compare_audio_waveform(encoded,ref,sample_rate=8000,total_samples=20,max_samples=25,start_sample=6)
+
+    def test_scene_review_actual_aac_comparison_one_decode_pair(self):
+        import math,subprocess
+        from video_engine.decoded_quality import compare_scene_audio_waveform
+        with tempfile.TemporaryDirectory() as d:
+            ref=Path(d)/"ref.wav";encoded=Path(d)/"encoded.m4a"
+            values=[int(3000*math.sin(i*2*math.pi*440/16000)) for i in range(4000)]
+            with wave.open(str(ref),"wb") as w:
+                w.setnchannels(1);w.setsampwidth(2);w.setframerate(16000);w.writeframes(struct.pack("<4000h",*values))
+            subprocess.run(["ffmpeg","-nostdin","-v","error","-i",str(ref),"-c:a","aac","-b:a","64k",str(encoded)],check=True)
+            review={"sample_rate":16000,"total_samples":4000,"windows":[{"scene_id":"a","start_sample":0,"end_sample_exclusive":2000},{"scene_id":"b","start_sample":2000,"end_sample_exclusive":4000}]}
+            r=compare_scene_audio_waveform(encoded,ref,review,min_similarity=.8,scene_limits={"b":{"max_rms_error":1200}})
+            self.assertTrue(r["passed"]);self.assertEqual(r["decoded_streams"],2)
+            self.assertEqual([x["scene_id"] for x in r["segments"]],["a","b"])
+            self.assertEqual(r["metric_scan_sample_frames"],4000)
+            with self.assertRaisesRegex(ValueError,"scene audio limit"):
+                compare_scene_audio_waveform(encoded,ref,review,scene_limits={"unknown":{}})
