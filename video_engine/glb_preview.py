@@ -237,7 +237,7 @@ def signature(values):
 
 pose_signatures=set();shape_signatures=set();target_signatures={name:set() for name in shape_names}
 rigs=[o for o in scene.objects if o.type=="ARMATURE"]
-rendered_frames=reused_static_frames=0;last_state=None;last_output=None
+rendered_frames=reused_static_frames=0;static_outputs={}
 for i in range(frames):
     set_pose(i)
     if animated:
@@ -260,14 +260,15 @@ for i in range(frames):
     if target_track:tracked_targets.append(list(camera_target))
     scene.render.filepath=str(root/("preview.png" if frames==1 else f"frame_{i:03d}.png"))
     state=(settings["orbit_angles"][i],tuple(target_track[i] if target_track else settings["camera_target_offset"]))
-    if settings["reuse_static_frames"] and state==last_state:
-        try:os.link(last_output,scene.render.filepath)
-        except OSError:shutil.copyfile(last_output,scene.render.filepath)
+    if settings["reuse_static_frames"] and state in static_outputs:
+        previous=static_outputs[state]
+        try:os.link(previous,scene.render.filepath)
+        except OSError:shutil.copyfile(previous,scene.render.filepath)
         reused_static_frames+=1
     else:
         bpy.ops.render.render(write_still=True)
         rendered_frames+=1
-        last_state,last_output=state,scene.render.filepath
+        if settings["reuse_static_frames"]:static_outputs[state]=scene.render.filepath
 (root/"report.json").write_text(json.dumps({"rendered_frames":rendered_frames,"reused_static_frames":reused_static_frames,"mesh_objects":len(meshes),"vertices":sum(len(o.data.vertices) for o in meshes),"armature_objects":len(rigs),"animated_pose_frames":len(pose_signatures) if rigs else 0,"morph_mesh_objects":len(shape_meshes),"morph_target_names":shape_names,"animated_morph_frames":len(shape_signatures) if shape_keys else 0,"morph_target_unique_values":{name:len(values) for name,values in target_signatures.items()},"bounds_scan_frames":bound_frames,"evaluated_pose_bounds":[list(observed_lo),list(observed_hi)] if bound_frames else None,"bounds_fit_verified":verify_fixed,"particle_auto_bounds":particle_auto_bounds,"bounds_span":span,"camera_target":first_target,"camera_targets":tracked_targets,"camera_coverage":coverage,"camera_ortho_scale":camera.data.ortho_scale,"default_camera_ortho_scale":default_scale,"bounds_min":list(lo),"bounds_max":list(hi),"animation_start_frame":start if animated else None,"particle_pool_objects":pool_size,"particle_frame_counts":[len(row) for row in particle_frames]}))
 """
 
@@ -348,7 +349,7 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
     when both workload budgets are supplied; the absolute pixel-sample and
     timeout caps remain in effect. Shared-scale planning needs the same opt-in.
     Opt-in reuse_static_frames only for static assets without animation,
-    expressions or particle windows: identical consecutive camera states
+    expressions or particle windows: identical camera states anywhere in the same bounded job
     reuse the rendered PNG, preserving the requested timeline and cadence.
     Particle windows use Blender world coordinates and 128 visible sparks
     per frame at most. This is a bounded preview, not a full untrusted-file sandbox.
@@ -375,7 +376,7 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
     if (type(max_preview_frames) is not int or not 1<=max_preview_frames<=96 or type(frames) is not int or not 1<=frames<=max_preview_frames or type(fps) is not int or not 24<=fps<=60 or
         type(animate) is not bool or (animate and frames<2) or
         type(animation_offset_frames) is not int or not 0<=animation_offset_frames<=100000 or (not animate and animation_offset_frames!=0) or
-        type(orbit_degrees) not in (int,float) or not (0 if animate or expression_plan is not None or particle_window is not None or camera_target_track is not None else 1)<=abs(orbit_degrees)<=360 or
+        type(orbit_degrees) not in (int,float) or not (0 if animate or expression_plan is not None or particle_window is not None or camera_target_track is not None or reuse_static_frames else 1)<=abs(orbit_degrees)<=360 or
         frames*resolution[0]*resolution[1]*samples>10000000):
         raise ValueError("Invalid GLB turntable budget")
     orbit_angles=_glb_orbit_angles(frames,orbit_degrees,orbit_frame_offset,orbit_total_frames,orbit_easing,max_orbit_step_degrees,frame_limit=max_preview_frames)

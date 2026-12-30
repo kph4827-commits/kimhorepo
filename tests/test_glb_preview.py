@@ -618,3 +618,19 @@ class StaticFrameReuseTests(unittest.TestCase):
             self.assertEqual(decoded(p/"legacy.mp4"),decoded(p/"reuse.mp4"))
             self.assertEqual((legacy["rendered_frames"],r["rendered_frames"],r["reused_static_frames"],r["frames"]),(4,2,2,4))
             self.assertGreaterEqual(r["unique_rgb_frames"],2)
+
+    @unittest.skipUnless(shutil.which("blender") and shutil.which("ffmpeg"),"Blender/FFmpeg required")
+    def test_nonconsecutive_static_camera_states_reuse_exact_frames(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d);asset=p/"asset.glb";sample(asset)
+            track=[(0,0,0),(.1,0,0),(0,0,0),(.1,0,0)]
+            opts=dict(resolution=(64,64),samples=1,frames=4,fps=24,orbit_degrees=0,camera_target_track=track)
+            legacy=render_glb_character_preview(asset,output_path=p/"baseline.mp4",**opts)
+            r=render_glb_character_preview(asset,output_path=p/"optimized.mp4",reuse_static_frames=True,**opts)
+            def decoded(path):
+                return subprocess.check_output(["ffmpeg","-v","error","-i",str(path),"-f","rawvideo","-pix_fmt","rgb24","-"])
+            self.assertEqual(decoded(p/"baseline.mp4"),decoded(p/"optimized.mp4"))
+            self.assertEqual((legacy["rendered_frames"],r["rendered_frames"],r["reused_static_frames"]),(4,2,2))
+            hold=render_glb_character_preview(asset,frames=2,orbit_degrees=0,reuse_static_frames=True,resolution=(64,64),samples=1)
+            self.assertEqual((hold["rendered_frames"],hold["reused_static_frames"]),(1,1))
