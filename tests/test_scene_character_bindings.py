@@ -228,7 +228,9 @@ class SceneCharacterBindingTests(unittest.TestCase):
                 "buffers":[{"byteLength":72}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":36}],
                 "accessors":[{"bufferView":0,"type":"VEC3","componentType":5126,"count":3},{"bufferView":1,"type":"VEC3","componentType":5126,"count":2 if req["seed"]==2 else 3}]}
             if req["seed"]==3:data["nodes"]=[{}]
-            raw=json.dumps(data).encode();raw+=b" "*(-len(raw)%4);binary=struct.pack("<18f",0,0,0,1,0,0,0,1,0,0,0,0,0,0,0,0,.3,0)
+            if req["seed"]==5:
+                data["meshes"][0]["primitives"]*=2 # shared accessor must be scanned only once
+            raw=json.dumps(data).encode();raw+=b" "*(-len(raw)%4);binary=struct.pack("<18f",0,0,0,1,0,0,0,1,0,0,0,0,0,0,0,0,float("nan") if req["seed"]==4 else .3,0)
             body=struct.pack("<I4s",len(raw),b"JSON")+raw+struct.pack("<I4s",len(binary),b"BIN\0")+binary
             (root/"character.glb").write_bytes(struct.pack("<4sII",b"glTF",2,12+len(body))+body)
         with tempfile.TemporaryDirectory() as d:
@@ -240,5 +242,17 @@ class SceneCharacterBindingTests(unittest.TestCase):
             for seed in (2,3):
                 with self.assertRaisesRegex(ValueError,"required morph targets missing"):
                     c.materialize_character_assets(d,"character_a","original",seed,**opts,required_morph_targets=["Smile"])
-            self.assertEqual(calls,[1,2,3])
+            self.assertEqual(first["glb_capabilities"]["morph_vertices_checked"],3)
+            cached=c.materialize_character_assets(d,"character_a","original",1,**opts,required_morph_targets=["Smile"])
+            self.assertTrue(cached["cache_hit"]);self.assertTrue(cached["glb_capabilities"]["morph_payload_valid"])
+            with self.assertRaisesRegex(ValueError,"Non-finite character morph payload"):
+                c.materialize_character_assets(d,"character_a","original",4,**opts,required_morph_targets=["Smile"])
             self.assertEqual(len(list(Path(d).iterdir())),1)
+            # A legacy metadata-only cache entry is also checked on strict reuse.
+            c.materialize_character_assets(d,"character_a","original",4,**opts)
+            with self.assertRaisesRegex(ValueError,"Non-finite character morph payload"):
+                c.materialize_character_assets(d,"character_a","original",4,**opts,required_morph_targets=["Smile"])
+            shared=c.materialize_character_assets(d,"character_a","original",5,**opts,required_morph_targets=["Smile"])
+            self.assertEqual(shared["glb_capabilities"]["morph_accessors_checked"],1)
+            self.assertEqual(shared["glb_capabilities"]["morph_vertices_checked"],3)
+            self.assertEqual(calls,[1,2,3,4,4,5])

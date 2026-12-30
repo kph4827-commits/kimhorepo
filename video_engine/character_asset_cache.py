@@ -72,7 +72,7 @@ def _check_image(path, formats):
         image.load()
 
 
-def _check_format(path,*,verify_skin_weights=False):
+def _check_format(path,*,verify_skin_weights=False,verify_morph_payload=False):
     """Validate PNG decode and GLB container metadata, not artistic quality."""
     if path.suffix == ".png":
         _check_image(path, ["PNG"])
@@ -112,10 +112,10 @@ def _check_format(path,*,verify_skin_weights=False):
                 f.seek(size, os.SEEK_CUR)
             if binary_length is None or not buffers[0]["byteLength"]<=binary_length<=buffers[0]["byteLength"]+3:
                 raise ValueError("GLB binary buffer length mismatch")
-            return _glb_capabilities(data,skin_reader=(f,binary_start) if verify_skin_weights else None)
+            return _glb_capabilities(data,skin_reader=(f,binary_start) if verify_skin_weights else None,morph_reader=(f,binary_start) if verify_morph_payload else None)
 
 
-def _glb_capabilities(data,*,skin_reader=None):
+def _glb_capabilities(data,*,skin_reader=None,morph_reader=None):
     """Conservative metadata contract: linked skin, joints, dense binary ranges.
     Optional bounded payload checks validate supported dense skin weights; hierarchy and motion not certified.
     """
@@ -267,6 +267,21 @@ def _glb_capabilities(data,*,skin_reader=None):
     # Only expose names when every primitive has compatible dense POSITION
     # morph accessor metadata. No semantic facial-expression claim.
     morph_names=set();morph_meshes=0
+    checked_morphs=set();checked_morph_vertices=0
+    def check_morph_payload(i,a):
+        nonlocal checked_morph_vertices
+        if i in checked_morphs:return
+        count=a["count"]
+        if checked_morph_vertices+count>2000000:raise ValueError("Character morph payload budget exceeded")
+        stream,base=morph_reader;view=views[a["bufferView"]]
+        start=base+view.get("byteOffset",0)+a.get("byteOffset",0);stride=view.get("byteStride",12)
+        for offset in range(0,count,1024):
+            n=min(1024,count-offset);size=(n-1)*stride+12
+            stream.seek(start+offset*stride);raw=stream.read(size)
+            if len(raw)!=size:raise ValueError("Truncated character morph payload")
+            rows=struct.iter_unpack("<3f",raw) if stride==12 else (struct.unpack_from("<3f",raw,k*stride) for k in range(n))
+            if any(not all(map(isfinite,row)) for row in rows):raise ValueError("Non-finite character morph payload")
+        checked_morphs.add(i);checked_morph_vertices+=count
     accessors=data.get("accessors",[])
     if isinstance(accessors,list) and isinstance(nodes,list):
         # Ignore unreferenced mesh library entries: a named target must be
@@ -293,8 +308,13 @@ def _glb_capabilities(data,*,skin_reader=None):
                 return True
             if all(valid_primitive_morph(p) for p in primitives):
                 if len(morph_names|set(names))>4096:raise ValueError("Character morph target metadata budget exceeded")
+                if morph_reader is not None:
+                    for primitive in primitives:
+                        for target in primitive["targets"]:
+                            i=target["POSITION"];check_morph_payload(i,accessors[i])
                 morph_meshes+=1;morph_names.update(names)
     result={"schema_version":1,"mesh_count":len(meshes),"linked_skin_count":len(linked),"joint_node_count":len(joint_nodes),"rig_metadata_present":bool(linked),"rig_node_hierarchy_valid":hierarchy_valid,"morph_mesh_count":morph_meshes,"morph_target_names":sorted(morph_names)}
+    if morph_reader is not None:result.update(morph_payload_valid=bool(morph_meshes),morph_accessors_checked=len(checked_morphs),morph_vertices_checked=checked_morph_vertices)
     if skin_reader is not None:result.update(skin_weights_valid=bool(linked) and all_weights,skin_weight_vertices_checked=checked_vertices,bind_matrices_checked=checked_matrices)
     return result
 
@@ -336,7 +356,7 @@ def procedural_character_preview(request, output_dir, reference_path):
         image.save(root / (view + ".png"), format="PNG")
 
 
-def _read_character_asset(root, key, max_asset_bytes, *, expected_request=None, hit=True,verify_skin_weights=False):
+def _read_character_asset(root, key, max_asset_bytes, *, expected_request=None, hit=True,verify_skin_weights=False,verify_morph_payload=False):
     """Read a verified artifact bundle by canonical identity."""
     if not isinstance(key,str) or not re.fullmatch(r"[0-9a-f]{64}",key):
         raise ValueError("Invalid character cache key")
@@ -370,7 +390,7 @@ def _read_character_asset(root, key, max_asset_bytes, *, expected_request=None, 
         # Legacy entries may predate the self-contained GLB policy. Recheck
         # only the bounded GLB metadata; PNGs retain fingerprint-only reuse.
         if name=="character.glb":
-            capabilities=_check_format(dest/name,verify_skin_weights=verify_skin_weights)
+            capabilities=_check_format(dest/name,verify_skin_weights=verify_skin_weights,verify_morph_payload=verify_morph_payload)
     result={"cache_key":key,"character_id":request["character_id"],"cache_hit":hit,
             "manifest":manifest,"assets":{name:dest/name for name in names}}
     if capabilities is not None:result["glb_capabilities"]=capabilities
@@ -448,7 +468,7 @@ def materialize_character_assets(cache_root, character_id, prompt, seed, *,
             raise ValueError("Character asset required morph targets missing")
 
     def read(hit):
-        result=_read_character_asset(root,key,max_asset_bytes,expected_request=request,hit=hit,verify_skin_weights=require_skin_weights)
+        result=_read_character_asset(root,key,max_asset_bytes,expected_request=request,hit=hit,verify_skin_weights=require_skin_weights,verify_morph_payload=required_morph_targets is not None)
         check_rig(result.get("glb_capabilities"))
         return result
 
@@ -484,7 +504,7 @@ def materialize_character_assets(cache_root, character_id, prompt, seed, *,
             for name in names:
                 path = staged / name
                 data = fingerprint_stage_artifact(path, max_bytes=remaining)
-                inspected=_check_format(path,verify_skin_weights=require_skin_weights)
+                inspected=_check_format(path,verify_skin_weights=require_skin_weights,verify_morph_payload=required_morph_targets is not None)
                 if name=="character.glb":capabilities=inspected
                 if not verify_stage_artifact(path, data, max_bytes=remaining):
                     raise ValueError("Character asset changed during validation")
