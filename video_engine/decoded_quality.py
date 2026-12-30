@@ -1019,7 +1019,22 @@ def compare_scene_audio_waveform(path,reference_path,review,*,scene_limits=None,
     return result
 
 
-def assemble_verified_video_jobs(clips,output_path,*,width,height,fps,delivery_options=None,audio_path=None,timeout=60):
+def _stage_assembly_job(source,destination,remaining_copy_bytes):
+    """Use a local hard link or a bounded private copy; no symlink privilege."""
+    import errno,os,shutil
+    try:
+        os.link(source,destination)
+        return 0
+    except OSError as exc:
+        if exc.errno not in {errno.EXDEV,errno.EPERM,errno.EACCES,errno.ENOSYS,errno.ENOTSUP}:raise
+    size=source.stat().st_size
+    if size>remaining_copy_bytes:raise ValueError("Assembly staging copy budget exceeded")
+    with source.open("rb") as src,destination.open("xb") as dst:shutil.copyfileobj(src,dst,1024*1024)
+    if destination.stat().st_size!=size:raise ValueError("Assembly staging copy changed size")
+    return size
+
+
+def assemble_verified_video_jobs(clips,output_path,*,width,height,fps,delivery_options=None,audio_path=None,timeout=60,max_staging_copy_bytes=512*1024*1024):
     """Remux trusted, verified video-only job snapshots, gate, then publish.
 
     A private candidate is decoded once by the existing delivery gate.
@@ -1032,6 +1047,7 @@ def assemble_verified_video_jobs(clips,output_path,*,width,height,fps,delivery_o
     if (type(width) is not int or type(height) is not int or not 2<=width<=3840 or not 2<=height<=2160 or width%2 or height%2 or
         type(fps) is not int or not 24<=fps<=60 or type(timeout) is not int or not 1<=timeout<=120):
         raise ValueError("Invalid assembly profile")
+    if type(max_staging_copy_bytes) is not int or not 0<=max_staging_copy_bytes<=8*1024*1024*1024:raise ValueError("Invalid assembly staging copy budget")
     if not isinstance(clips,(list,tuple)) or not 1<=len(clips)<=32:raise ValueError("Invalid assembly jobs")
     if delivery_options is not None and (not isinstance(delivery_options,dict) or set(delivery_options)&{"path","width","height","frames","fps"}):raise ValueError("Invalid assembly delivery options")
     options=dict(delivery_options or {});target=Path(output_path)
@@ -1066,9 +1082,12 @@ def assemble_verified_video_jobs(clips,output_path,*,width,height,fps,delivery_o
     options.setdefault("max_decoded_rgb_bytes",width*height*3*total)
     with tempfile.TemporaryDirectory(dir=target.parent) as d:
         root=Path(d);manifest=root/"jobs.txt"
-        # Only controlled filenames enter the concat manifest. The immutable
-        # private snapshots are linked without copying/encoding video pixels.
-        for i,p in enumerate(paths):(root/f"job{i}.mp4").symlink_to(p)
+        # Controlled filenames, local hard links where supported, bounded
+        # copies on a different filesystem or unavailable link privilege.
+        copied_bytes=copied_jobs=0
+        for i,p in enumerate(paths):
+            size=_stage_assembly_job(p,root/f"job{i}.mp4",max_staging_copy_bytes-copied_bytes)
+            copied_bytes+=size;copied_jobs+=bool(size)
         manifest.write_text("".join(f"file 'job{i}.mp4'\n" for i in range(len(paths))),encoding="utf-8")
         candidate=root/"candidate.mp4"
         args=["ffmpeg","-nostdin","-v","error","-f","concat","-safe","1","-i",str(manifest)]
@@ -1078,4 +1097,5 @@ def assemble_verified_video_jobs(clips,output_path,*,width,height,fps,delivery_o
         subprocess.run(args,check=True,capture_output=True,timeout=timeout)
         delivery=validate_render_delivery(candidate,width=width,height=height,frames=total,fps=fps,**options)
         if delivery["passed"]:os.link(candidate,target)
-    return {"published":delivery["passed"],"jobs":len(paths),"frames":total,"video_reencoded":False,"delivery":delivery}
+    return {"published":delivery["passed"],"jobs":len(paths),"frames":total,"video_reencoded":False,
+            "staging":{"linked_jobs":len(paths)-copied_jobs,"copied_jobs":copied_jobs,"copied_bytes":copied_bytes},"delivery":delivery}

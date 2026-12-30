@@ -255,3 +255,16 @@ class ContextGate(unittest.TestCase):
             self.assertFalse((root/"reject.mp4").exists())
             with self.assertRaisesRegex(ValueError,"stream mismatch"):
                 q.assemble_verified_video_jobs([{**clips[0],"frames":4},clips[1]],root/"wrong.mp4",width=64,height=64,fps=24)
+
+    def test_assembly_staging_copy_fallback_and_budget(self):
+        import tempfile,errno
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);source=root/"original";source.write_bytes(b"video")
+            with patch("os.link",side_effect=OSError(errno.EXDEV,"cross device")):
+                self.assertEqual(q._stage_assembly_job(source,root/"copy",5),5)
+                self.assertEqual((root/"copy").read_bytes(),b"video")
+                with self.assertRaisesRegex(ValueError,"copy budget"):
+                    q._stage_assembly_job(source,root/"too-small",4)
+                self.assertFalse((root/"too-small").exists())
+            self.assertEqual(q._stage_assembly_job(source,root/"linked",0),0)
+            self.assertEqual((root/"linked").read_bytes(),source.read_bytes())
