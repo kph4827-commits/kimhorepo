@@ -39,7 +39,7 @@ def _decode_rgb(path,w,h):
             if proc.poll() is None:proc.kill()
             raise
 
-def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2160,expected_fps=None,tolerance_ms=1.,av_tolerance_ms=None,require_audio=True,vfr_gap_limits=None,reference_timestamps=None,relative_timestamps=True,luminance=False,regions=None,region_active_thresholds=None,region_motion_windows=None,hold_ranges=None,max_hold_change=.003,max_frames=None,max_decoded_rgb_bytes=None,seam_boundaries=None,max_seam_change=.08,seam_boundary_limits=None):
+def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2160,expected_fps=None,tolerance_ms=1.,av_tolerance_ms=None,require_audio=True,vfr_gap_limits=None,reference_timestamps=None,relative_timestamps=True,luminance=False,regions=None,region_active_thresholds=None,region_motion_windows=None,hold_ranges=None,max_hold_change=.003,max_frames=None,max_decoded_rgb_bytes=None,seam_boundaries=None,max_seam_change=.08,seam_boundary_limits=None,seam_context_pairs=0,max_seam_context_ratio=None):
     """Inspect a full video; optional budget limits RGB payload processed by metrics."""
     if max_frames is not None and (type(max_frames) is not int or max_frames<2):raise ValueError("Invalid inspection frame limit")
     if max_decoded_rgb_bytes is not None and (type(max_decoded_rgb_bytes) is not int or max_decoded_rgb_bytes<1):raise ValueError("Invalid decoded RGB budget")
@@ -52,7 +52,10 @@ def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2
         points=set(seam_boundaries)
         if max_frames is not None and points and max(points)>=max_frames:raise ValueError("Seam frame limit exceeded")
     limits=_seam_boundary_limits(points,seam_boundary_limits)
-    seams=[]
+    _validate_seam_context(seam_context_pairs,max_seam_context_ratio)
+    if seam_context_pairs and points is None:raise ValueError("Seam context requires boundaries")
+    context_indices=_seam_pair_indices(points,seam_context_pairs) if seam_context_pairs else set()
+    changes={};seams=[]
     path,w,h,codec=_metadata(path,max_pixels)
     frame_bytes=w*h*3
     rgb_frame_limit=None if max_decoded_rgb_bytes is None else max_decoded_rgb_bytes//frame_bytes
@@ -69,6 +72,7 @@ def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2
             if max_frames is not None and acc.count>=max_frames:raise ValueError("Inspection frame limit exceeded")
             if rgb_frame_limit is not None and acc.count>=rgb_frame_limit:raise ValueError("Decoded RGB budget exceeded")
             difference=acc.add(frame)
+            if acc.count-1 in context_indices:changes[acc.count-1]=acc.last_change
             if points is not None and acc.count-1 in points:
                 limit=limits.get(acc.count-1,max_seam_change)
                 row={"frame":acc.count-1,"change":acc.last_change,"passed":acc.last_change<=limit}
@@ -85,6 +89,7 @@ def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2
     if holds is not None:result["holds"]=holds.report()
     if points is not None:
         if len(seams)!=len(points):raise ValueError("Boundary outside decoded video")
+        if seam_context_pairs:_apply_seam_context(seams,points,changes,seam_context_pairs,max_seam_context_ratio)
         result["seams"]={"passed":all(s["passed"] for s in seams),"measurements":seams,"limit":max_seam_change}
     if expected_fps is not None:
         result["timing"]=inspect_frame_timing(path,expected_fps=expected_fps,tolerance_ms=tolerance_ms,
@@ -344,7 +349,7 @@ def compare_timed_mp4(path,reference,*,tolerance_ms=1.,max_frame_mae=8.,relative
         result.update(shots.report());result["passed"]=result["passed"] and result["shot_coverage"]["coverage_passed"]
     return result
 
-def validate_render_delivery(path,*,width,height,frames,fps,max_dark_fraction=0.,max_flicker_candidates=0,regions=None,region_active_thresholds=None,region_motion_windows=None,hold_ranges=None,max_hold_change=.003,max_longest_static_pairs=None,max_decoded_rgb_bytes=None,min_region_active_fraction=None,max_region_active_fraction=None,max_candidate_cut_fraction=None,seam_boundaries=None,max_seam_change=.08,av_tolerance_ms=None,seam_boundary_limits=None):
+def validate_render_delivery(path,*,width,height,frames,fps,max_dark_fraction=0.,max_flicker_candidates=0,regions=None,region_active_thresholds=None,region_motion_windows=None,hold_ranges=None,max_hold_change=.003,max_longest_static_pairs=None,max_decoded_rgb_bytes=None,min_region_active_fraction=None,max_region_active_fraction=None,max_candidate_cut_fraction=None,seam_boundaries=None,max_seam_change=.08,av_tolerance_ms=None,seam_boundary_limits=None,seam_context_pairs=0,max_seam_context_ratio=None):
     """Check actual decoded delivery against a requested CFR video format."""
     from math import isfinite
     if any(type(v) is not int or v<1 for v in (width,height,frames,fps)) or frames<2 or fps>120:
@@ -364,6 +369,7 @@ def validate_render_delivery(path,*,width,height,frames,fps,max_dark_fraction=0.
         if not isinstance(seam_boundaries,(list,tuple)) or any(type(i) is not int or not 1<=i<frames for i in seam_boundaries):raise ValueError("Invalid delivery seam boundaries")
         options.update(seam_boundaries=seam_boundaries,max_seam_change=max_seam_change)
     if seam_boundary_limits is not None:options["seam_boundary_limits"]=seam_boundary_limits
+    options.update(seam_context_pairs=seam_context_pairs,max_seam_context_ratio=max_seam_context_ratio)
     r=inspect_mp4(path,expected_fps=fps,luminance=True,regions=regions,region_active_thresholds=region_active_thresholds,region_motion_windows=region_motion_windows,hold_ranges=hold_ranges,max_hold_change=max_hold_change,**options)
     reasons=[]
     if (r["width"],r["height"])!=(width,height):reasons.append("resolution")
@@ -396,6 +402,23 @@ def _seam_boundary_limits(wanted,limits):
         raise ValueError("Invalid per-boundary seam limits")
     return limits or {}
 
+def _validate_seam_context(context_pairs,max_context_ratio):
+    from math import isfinite
+    if type(context_pairs) is not int or not 0<=context_pairs<=8:raise ValueError("Invalid seam context count")
+    if max_context_ratio is not None and (not context_pairs or type(max_context_ratio) not in (int,float) or not isfinite(max_context_ratio) or max_context_ratio<1):raise ValueError("Invalid seam context ratio limit")
+
+def _seam_pair_indices(wanted,radius):
+    return {q for p in wanted for q in range(max(1,p-radius),p+radius+1)}
+
+def _apply_seam_context(measurements,wanted,changes,radius,max_ratio):
+    for m in measurements:
+        i=m["frame"];nearby=[changes[q] for q in range(max(1,i-radius),i+radius+1) if q not in wanted and q in changes]
+        mean=sum(nearby)/len(nearby) if nearby else None
+        m.update(context_pairs=len(nearby),context_mean_change=mean,context_ratio=m["change"]/mean if mean else None)
+        if max_ratio is not None:
+            ok=mean is not None and m["change"]<=max_ratio*mean
+            m.update(context_passed=ok,passed=m["passed"] and ok)
+
 def inspect_clip_seams(path,boundaries,*,max_change=.08,max_pixels=3840*2160,max_frames=None,region_px=None,stop_after_last_boundary=False,exact_prefilter=False,include_summary=False,context_pairs=0,max_context_ratio=None,max_decoded_rgb_bytes=None,boundary_limits=None):
     """Measure decoded RGB changes; optional boundary_limits override the absolute
     limit at authored cuts while reusing the same decode and context pairs.
@@ -407,8 +430,7 @@ def inspect_clip_seams(path,boundaries,*,max_change=.08,max_pixels=3840*2160,max
         raise ValueError("Invalid ordered clip boundaries")
     if type(stop_after_last_boundary) is not bool or (stop_after_last_boundary and not points):raise ValueError("Invalid seam prefix policy")
     if type(exact_prefilter) is not bool or type(include_summary) is not bool:raise ValueError("Invalid seam options")
-    if type(context_pairs) is not int or not 0<=context_pairs<=8:raise ValueError("Invalid seam context count")
-    if max_context_ratio is not None and (not context_pairs or type(max_context_ratio) not in (int,float) or not isfinite(max_context_ratio) or max_context_ratio<1):raise ValueError("Invalid seam context ratio limit")
+    _validate_seam_context(context_pairs,max_context_ratio)
     if type(max_change) not in (int,float) or not isfinite(max_change) or not 0<=max_change<=1:raise ValueError("Invalid seam limit")
     wanted=set(points)
     limits=_seam_boundary_limits(wanted,boundary_limits)
@@ -423,7 +445,7 @@ def inspect_clip_seams(path,boundaries,*,max_change=.08,max_pixels=3840*2160,max
         if not 0<=l<r<=w or not 0<=t<b<=h:raise ValueError("Invalid seam region")
         region_px=tuple(region_px)
     # Without context, boundary pairs already are the complete measurement set.
-    pairs=wanted if not context_pairs else {q for p in points for q in range(max(1,p-context_pairs),p+context_pairs+1)}
+    pairs=wanted if not context_pairs else _seam_pair_indices(wanted,context_pairs)
     needed=pairs|{p-1 for p in pairs};measurements=[];previous=None;count=0;difference=None;changes={}
 
     with closing(_decode_rgb(path,w,h)) as decoded:
@@ -444,14 +466,7 @@ def inspect_clip_seams(path,boundaries,*,max_change=.08,max_pixels=3840*2160,max
             previous=current;count=i+1
             if stop_after_last_boundary and i==points[-1]+context_pairs:break
     if len(measurements)!=len(points):raise ValueError("Boundary outside decoded video")
-    if context_pairs:
-        for m in measurements:
-            i=m["frame"];nearby=[changes[q] for q in range(max(1,i-context_pairs),i+context_pairs+1) if q!=i and q not in wanted and q in changes]
-            mean=sum(nearby)/len(nearby) if nearby else None
-            m.update(context_pairs=len(nearby),context_mean_change=mean,context_ratio=m["change"]/mean if mean else None)
-            if max_context_ratio is not None:
-                ok=mean is not None and (m["change"]<=max_context_ratio*mean)
-                m.update(context_passed=ok,passed=m["passed"] and ok)
+    if context_pairs:_apply_seam_context(measurements,wanted,changes,context_pairs,max_context_ratio)
     result={"frames":count,"passed":all(m["passed"] for m in measurements),"seams":measurements}
     if include_summary:
         worst=max(measurements,key=lambda row:row["change"],default=None)
