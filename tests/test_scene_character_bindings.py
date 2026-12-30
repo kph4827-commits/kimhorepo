@@ -496,3 +496,29 @@ class SceneCharacterBindingTests(unittest.TestCase):
             self.assertEqual(plan2["required_view_size"],[128,160])
             with self.assertRaisesRegex(ValueError,"Invalid required character view size"):
                 c.materialize_scene_character_assets(root,self.contract,requests,required_view_size=(True,160))
+
+    def test_distinct_view_fingerprints_reject_duplicate_images_without_extra_decode(self):
+        from pathlib import Path
+        from PIL import Image
+        def duplicate(req,root,ref):
+            for view in req["views"]:
+                Image.new("RGB",(16,16),"blue").save(root/(view+".png"))
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            opts=dict(model_id="local-test",views=["front","side"],generator=duplicate)
+            with self.assertRaisesRegex(ValueError,"Duplicate character view"):
+                c.materialize_character_assets(root,"character_a","explorer",1,require_distinct_views=True,**opts)
+            self.assertEqual(list(root.iterdir()),[])
+            x=c.materialize_character_assets(root,"character_a","explorer",1,**opts)
+            with self.assertRaisesRegex(ValueError,"Duplicate character view"):
+                c.materialize_character_assets(root,"character_a","explorer",1,cache_only=True,require_distinct_views=True,**opts)
+            self.assertTrue(x["assets"]["front.png"].is_file())
+            requests={cid:dict(prompt="explorer",seed=i,views=["front","side","back"]) for i,cid in enumerate(("character_a","character_b"),1)}
+            plan=c.materialize_scene_character_assets(root,self.contract,requests,require_distinct_views=True)
+            self.assertTrue(plan["require_distinct_views"])
+            bindings={k:v["cache_key"] for k,v in plan["characters"].items()}
+            with patch.object(c,"_check_image",side_effect=AssertionError("unexpected extra image decode")):
+                result=c.bind_scene_character_assets(root,self.contract,bindings,require_distinct_views=True)
+            self.assertTrue(result["require_distinct_views"])
+            with self.assertRaisesRegex(ValueError,"distinct character view policy"):
+                c.materialize_scene_character_assets(root,self.contract,requests,require_distinct_views=1)
