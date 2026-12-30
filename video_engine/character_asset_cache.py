@@ -70,12 +70,24 @@ def _check_image(path, formats):
         image.verify()
     with Image.open(path, formats=formats) as image:
         image.load()
+    return (w,h)
+
+
+def _validate_view_size(size):
+    if size is not None and (not isinstance(size,(tuple,list)) or len(size)!=2 or any(type(v) is not int or not 1<=v<=4096 for v in size)):
+        raise ValueError("Invalid required character view size")
+    return tuple(size) if size is not None else None
+
+
+def _require_view_size(actual,required):
+    if required is not None and tuple(actual)!=required:
+        raise ValueError("Character view size mismatch")
 
 
 def _check_format(path,*,verify_skin_weights=False,verify_morph_payload=False):
     """Validate PNG decode and GLB container metadata, not artistic quality."""
     if path.suffix == ".png":
-        _check_image(path, ["PNG"])
+        return _check_image(path, ["PNG"])
     else:
         with path.open("rb") as f:
             header = f.read(12)
@@ -580,7 +592,7 @@ def procedural_character_preview(request, output_dir, reference_path):
         image.save(root / (view + ".png"), format="PNG")
 
 
-def _read_character_asset(root, key, max_asset_bytes, *, expected_request=None, hit=True,verify_skin_weights=False,verify_morph_payload=False):
+def _read_character_asset(root, key, max_asset_bytes, *, expected_request=None, hit=True,verify_skin_weights=False,verify_morph_payload=False,required_view_size=None):
     """Read a verified artifact bundle by canonical identity."""
     if not isinstance(key,str) or not re.fullmatch(r"[0-9a-f]{64}",key):
         raise ValueError("Invalid character cache key")
@@ -613,6 +625,12 @@ def _read_character_asset(root, key, max_asset_bytes, *, expected_request=None, 
         remaining-=data["bytes"]
         # Legacy entries may predate the self-contained GLB policy. Recheck
         # only the bounded GLB metadata; PNGs retain fingerprint-only reuse.
+        if name!="character.glb" and required_view_size is not None:
+            # Previously validated PNG bytes are fingerprint-verified above;
+            # only the header is needed for this extra layout policy.
+            from PIL import Image
+            with Image.open(dest/name,formats=["PNG"]) as image:
+                _require_view_size(image.size,required_view_size)
         if name=="character.glb":
             capabilities=_check_format(dest/name,verify_skin_weights=verify_skin_weights,verify_morph_payload=verify_morph_payload)
             if "animation_timing" in capabilities:capabilities["animation_timing"]["asset_sha256"]=data["sha256"]
@@ -654,7 +672,7 @@ def materialize_character_assets(cache_root, character_id, prompt, seed, *,
                                  dimension="2d", views=_VIEWS, outfit_color=None,
                                  reference_path=None, expected_reference_fingerprint=None, required_morph_targets=None, generator=None,
                                  cache_only=False, max_asset_bytes=_MAX_ASSET_BYTES,
-                                 lease_store=None, lease_owner=None, lease_ttl=60.,require_rig_metadata=False,require_skin_weights=False,required_skin_mesh_nodes=None):
+                                 lease_store=None, lease_owner=None, lease_ttl=60.,require_rig_metadata=False,require_skin_weights=False,required_skin_mesh_nodes=None,required_view_size=None):
     """Return verified assets keyed by exact request and model version.
 
     Generator signature: (request_dict, private_output_dir, local_reference).
@@ -667,6 +685,7 @@ def materialize_character_assets(cache_root, character_id, prompt, seed, *,
     and lease_owner prevent duplicate active generation. LeaseBusy is retryable;
     cache hits do not acquire a lease. Not a distributed PC/mobile lock.
     """
+    required_view_size=_validate_view_size(required_view_size)
     _validate_skin_selection(required_skin_mesh_nodes,require_skin_weights)
     if required_morph_targets is not None and (dimension!="3d" or not isinstance(required_morph_targets,(tuple,list)) or not 1<=len(required_morph_targets)<=32 or any(not isinstance(n,str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}",n) for n in required_morph_targets) or len(set(required_morph_targets))!=len(required_morph_targets)):
         raise ValueError("Invalid required morph target policy")
@@ -712,7 +731,7 @@ def materialize_character_assets(cache_root, character_id, prompt, seed, *,
             raise ValueError("Character asset required morph targets missing")
 
     def read(hit):
-        result=_read_character_asset(root,key,max_asset_bytes,expected_request=request,hit=hit,verify_skin_weights=require_skin_weights,verify_morph_payload=required_morph_targets is not None)
+        result=_read_character_asset(root,key,max_asset_bytes,expected_request=request,hit=hit,verify_skin_weights=require_skin_weights,verify_morph_payload=required_morph_targets is not None,required_view_size=required_view_size)
         check_rig(result.get("glb_capabilities"))
         return result
 
@@ -750,6 +769,7 @@ def materialize_character_assets(cache_root, character_id, prompt, seed, *,
                 data = fingerprint_stage_artifact(path, max_bytes=remaining)
                 inspected=_check_format(path,verify_skin_weights=require_skin_weights,verify_morph_payload=required_morph_targets is not None)
                 if name=="character.glb":capabilities=inspected
+                else:_require_view_size(inspected,required_view_size)
                 if not verify_stage_artifact(path, data, max_bytes=remaining):
                     raise ValueError("Character asset changed during validation")
                 if name=="character.glb" and "animation_timing" in capabilities:capabilities["animation_timing"]["asset_sha256"]=data["sha256"]
@@ -847,26 +867,31 @@ def _build_scene_character_plan(used,rows,load_bundle,*,max_total_asset_bytes,re
 
 
 
-def bind_scene_character_assets(cache_root,scene_contract,bindings,*,max_total_asset_bytes=_MAX_ASSET_BYTES,required_dimension=None,require_rig_metadata=False,require_skin_weights=False,required_skin_mesh_nodes=None):
+def bind_scene_character_assets(cache_root,scene_contract,bindings,*,max_total_asset_bytes=_MAX_ASSET_BYTES,required_dimension=None,require_rig_metadata=False,require_skin_weights=False,required_skin_mesh_nodes=None,required_view_size=None):
     """Resolve a storyboard's cast into a JSON-ready, verified asset plan."""
+    required_view_size=_validate_view_size(required_view_size)
     _validate_scene_asset_policy(max_total_asset_bytes,required_dimension,require_rig_metadata,require_skin_weights)
     used,rows=_scene_character_rows(scene_contract,bindings)
     selections=_validate_scene_skin_selections(used,required_skin_mesh_nodes,require_skin_weights)
-    result,_=_build_scene_character_plan(used,rows,lambda cid,budget:_read_character_asset(cache_root,bindings[cid],budget,verify_skin_weights=require_skin_weights),
+    result,_=_build_scene_character_plan(used,rows,lambda cid,budget:_read_character_asset(cache_root,bindings[cid],budget,verify_skin_weights=require_skin_weights,required_view_size=required_view_size),
         max_total_asset_bytes=max_total_asset_bytes,required_dimension=required_dimension,require_rig_metadata=require_rig_metadata,require_skin_weights=require_skin_weights,skin_selections=selections)
+    if required_view_size is not None:result["required_view_size"]=list(required_view_size)
     return result
 
 
 def materialize_scene_character_assets(cache_root,scene_contract,requests,*,generators=None,cache_only=False,
         max_total_asset_bytes=_MAX_ASSET_BYTES,required_dimension=None,require_rig_metadata=False,require_skin_weights=False,
-        lease_store=None,lease_owner=None,required_skin_mesh_nodes=None):
+        lease_store=None,lease_owner=None,required_skin_mesh_nodes=None,required_view_size=None):
     """Generate or reuse one bundle per unique used character and return a portable scene plan.
 
     requests maps declared IDs to prompt/seed and optional model settings.
     generators maps model IDs to caller-supplied local, licensed adapters.
     Already verified bundles are consumed once, not re-read by the binder.
     Valid immutable entries survive a later character failure for safe retry.
+    Optional required_view_size enforces identical authored PNG view dimensions
+    without modifying the cache key or generating missing views.
     """
+    required_view_size=_validate_view_size(required_view_size)
     _validate_scene_asset_policy(max_total_asset_bytes,required_dimension,require_rig_metadata,require_skin_weights)
     used,rows=_scene_character_rows(scene_contract,requests)
     selections=_validate_scene_skin_selections(used,required_skin_mesh_nodes,require_skin_weights)
@@ -894,8 +919,9 @@ def materialize_scene_character_assets(cache_root,scene_contract,requests,*,gene
     def load(cid,budget):
         r=requests[cid];model=r.get("model_id",_CPU_MODEL)
         return materialize_character_assets(cache_root,cid,**r,generator=generators.get(model),
-                cache_only=cache_only,max_asset_bytes=budget,lease_store=lease_store,lease_owner=lease_owner,require_rig_metadata=require_rig_metadata,require_skin_weights=require_skin_weights,required_skin_mesh_nodes=selections.get(cid))
+                cache_only=cache_only,max_asset_bytes=budget,lease_store=lease_store,lease_owner=lease_owner,require_rig_metadata=require_rig_metadata,require_skin_weights=require_skin_weights,required_skin_mesh_nodes=selections.get(cid),required_view_size=required_view_size)
     plan,hits=_build_scene_character_plan(used,rows,load,max_total_asset_bytes=max_total_asset_bytes,
         required_dimension=required_dimension,require_rig_metadata=require_rig_metadata,require_skin_weights=require_skin_weights,skin_selections=selections)
+    if required_view_size is not None:plan["required_view_size"]=list(required_view_size)
     plan.update(generated_characters=len(used)-hits,cache_hits=hits)
     return plan
