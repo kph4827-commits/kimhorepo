@@ -76,3 +76,30 @@ class MultiRegionTests(unittest.TestCase):
         acc.add(None,(16,16));acc.add(np.full((16,16,3),2,dtype=np.uint8),(16,16))
         self.assertEqual(len(acc.slices),1)
         self.assertEqual(acc.report(),result)
+
+    def test_region_windows_exclude_scene_cut_and_share_decode(self):
+        import tempfile,subprocess
+        from pathlib import Path
+        from unittest.mock import patch
+        from video_engine import decoded_quality as q
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)
+            for i,value in enumerate((40,40,200,200)):
+                Image.new("RGB",(64,64),(value,)*3).save(p/f"f{i:02d}.png")
+            video=p/"cut.mp4"
+            subprocess.run(["ffmpeg","-nostdin","-v","error","-framerate","24","-i",str(p/"f%02d.png"),"-c:v","libx264","-crf","0","-pix_fmt","yuv420p",str(video)],check=True)
+            regions={"face":(0,0,1,1)}
+            windows=[{"start_frame":0,"end_frame_exclusive":2,"max_active_fraction":{"face":0}},
+                     {"start_frame":2,"end_frame_exclusive":4,"max_active_fraction":{"face":0}}]
+            with patch.object(q,"_decode_rgb",wraps=q._decode_rgb) as decode:
+                report=q.validate_render_delivery(video,width=64,height=64,frames=4,fps=24,max_dark_fraction=1,
+                    max_flicker_candidates=10,regions=regions,region_motion_windows=windows)
+                self.assertEqual(decode.call_count,1)
+            self.assertTrue(report["passed"])
+            self.assertEqual(report["inspection"]["regions"]["face"]["active_pairs"],1)
+            self.assertEqual([w["regions"]["face"]["active_pairs"] for w in report["inspection"]["region_motion_windows"]],[0,0])
+            with patch.object(q,"_decode_rgb") as decode:
+                with self.assertRaisesRegex(ValueError,"window bounds"):
+                    q.validate_render_delivery(video,width=64,height=64,frames=4,fps=24,regions=regions,
+                        region_motion_windows=[{**windows[0],"end_frame_exclusive":5}])
+                decode.assert_not_called()
