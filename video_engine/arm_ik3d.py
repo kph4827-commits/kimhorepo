@@ -1054,12 +1054,14 @@ def summarize_contact_particle_bounds(window,*,padding=0.,include_peak_opacity=F
     return result
 
 
-def merge_particle_camera_bounds(base_bounds,reports,*,spark_radius_fraction=None):
+def merge_particle_camera_bounds(base_bounds,reports,*,spark_radius_fraction=None,tight_spark_bounds=False):
     """Union verified particle point bounds with a character box in O(windows).
 
     Separate windows may overlap: returned counts are sums, not unique frames.
     No particle positions are retained or scanned a second time. Optional
     spark fraction conservatively covers spheres scaled by the final span.
+    Tight mode solves the final-span inequalities and expands only the
+    particle box, not character-only edges.
     """
     def box(value):
         if not isinstance(value,(list,tuple)) or len(value)!=2 or any(not isinstance(row,(list,tuple)) for row in value):
@@ -1068,7 +1070,8 @@ def merge_particle_camera_bounds(base_bounds,reports,*,spark_radius_fraction=Non
         if any(a>b for a,b in zip(*value)):raise ValueError("Invalid camera bounds box")
         return [list(row) for row in value]
     if spark_radius_fraction is not None and (type(spark_radius_fraction) not in (int,float) or not isfinite(spark_radius_fraction) or not 0<=spark_radius_fraction<=.2):raise ValueError("Invalid spark radius fraction")
-    lo,hi=box(base_bounds)
+    if type(tight_spark_bounds) is not bool or (tight_spark_bounds and spark_radius_fraction is None):raise ValueError("Tight spark bounds require a radius fraction")
+    lo,hi=box(base_bounds);pmin=pmax=None
     if not isinstance(reports,(list,tuple)) or not 1<=len(reports)<=1024:raise ValueError("Invalid particle bounds reports")
     total=active=peak=0
     for r in reports:
@@ -1083,13 +1086,24 @@ def merge_particle_camera_bounds(base_bounds,reports,*,spark_radius_fraction=Non
         peak=max(peak,opacity)
         if r["bounds"] is not None:
             a,b=box(r["bounds"])
-            for k in range(3):lo[k]=min(lo[k],a[k]);hi[k]=max(hi[k],b[k])
+            if tight_spark_bounds:
+                if pmin is None:pmin,pmax=a,b
+                else:
+                    for k in range(3):pmin[k]=min(pmin[k],a[k]);pmax[k]=max(pmax[k],b[k])
+            else:
+                for k in range(3):lo[k]=min(lo[k],a[k]);hi[k]=max(hi[k],b[k])
         total+=r["visible_particle_rows"];active+=r["active_frames"]
     span=max(b-a for a,b in zip(lo,hi));pad=0.
     if spark_radius_fraction is not None and total:
         effective=spark_radius_fraction*sqrt(peak/1000)
-        pad=span*effective/(1-2*effective)
-        lo=[v-pad for v in lo];hi=[v+pad for v in hi]
+        if tight_spark_bounds:
+            # All four possible edge combinations constrain the final span.
+            span=max(max(b-a,(q-p)/(1-2*effective),(q-a)/(1-effective),(b-p)/(1-effective)) for a,b,p,q in zip(lo,hi,pmin,pmax))
+            pad=span*effective
+            lo=[min(a,p-pad) for a,p in zip(lo,pmin)];hi=[max(b,q+pad) for b,q in zip(hi,pmax)]
+        else:
+            pad=span*effective/(1-2*effective)
+            lo=[v-pad for v in lo];hi=[v+pad for v in hi]
         _validate_xyz(lo);_validate_xyz(hi)
     if not 0<max(b-a for a,b in zip(lo,hi))<=1e5:raise ValueError("Invalid merged camera span")
     result={"schema_version":1,"camera_bounds":[lo,hi],"visible_particle_rows":total,"active_frames_sum":active,"windows":len(reports)}

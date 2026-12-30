@@ -249,3 +249,39 @@ class SegmentedHandContacts(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"peak opacity"):
                 merge_particle_camera_bounds(base,[{**measured,"peak_opacity_milli":bad}],spark_radius_fraction=.04)
 
+    def test_tight_camera_span_preserves_character_only_edges(self):
+        from video_engine.arm_ik3d import merge_particle_camera_bounds
+        base=[[-1,-1,-1],[1,1,1]]
+        a={"schema_version":1,"bounds":[[3,0,0],[3,0,0]],"visible_particle_rows":1,"active_frames":1,"peak_opacity_milli":250}
+        b={"schema_version":1,"bounds":[[0,0,0],[.5,.5,.5]],"visible_particle_rows":2,"active_frames":1,"peak_opacity_milli":1000}
+        old=merge_particle_camera_bounds(base,[a,b],spark_radius_fraction=.04)
+        tight=merge_particle_camera_bounds(base,[a,b],spark_radius_fraction=.04,tight_spark_bounds=True)
+        lo,hi=tight["camera_bounds"];span=max(v-u for u,v in zip(lo,hi))
+        self.assertEqual(lo,base[0])
+        self.assertEqual(hi[1:],base[1][1:])
+        self.assertAlmostEqual(span,4/.96)
+        self.assertAlmostEqual(tight["spark_radius_padding"],.04*span)
+        self.assertLess(span,max(v-u for u,v in zip(*old["camera_bounds"])))
+        self.assertEqual(merge_particle_camera_bounds(base,[b],spark_radius_fraction=.04,tight_spark_bounds=True)["camera_bounds"],base)
+        with self.assertRaisesRegex(ValueError,"Tight spark bounds"):
+            merge_particle_camera_bounds(base,[a],tight_spark_bounds=True)
+
+
+    def test_tight_camera_bounds_randomized_envelope_invariants(self):
+        import random
+        from video_engine.arm_ik3d import merge_particle_camera_bounds
+        rng=random.Random(23)
+        for _ in range(100):
+            corners=[[rng.uniform(-5,5) for _ in range(3)] for j in range(4)]
+            base=[[min(a,b) for a,b in zip(*corners[:2])],[max(a,b) for a,b in zip(*corners[:2])]]
+            particle=[[min(a,b) for a,b in zip(*corners[2:])],[max(a,b) for a,b in zip(*corners[2:])]]
+            opacity=rng.randint(1,1000);fraction=rng.uniform(0,.2)
+            report={"schema_version":1,"bounds":particle,"visible_particle_rows":2,"active_frames":1,"peak_opacity_milli":opacity}
+            tight=merge_particle_camera_bounds(base,[report],spark_radius_fraction=fraction,tight_spark_bounds=True)
+            legacy=merge_particle_camera_bounds(base,[report],spark_radius_fraction=fraction)
+            lo,hi=tight["camera_bounds"];span=max(b-a for a,b in zip(lo,hi));radius=span*fraction*(opacity/1000)**.5
+            self.assertLessEqual(span,max(b-a for a,b in zip(*legacy["camera_bounds"]))+1e-10)
+            self.assertAlmostEqual(radius,tight["spark_radius_padding"],places=9)
+            for k in range(3):
+                self.assertLessEqual(lo[k],min(base[0][k],particle[0][k]-radius)+1e-10)
+                self.assertGreaterEqual(hi[k],max(base[1][k],particle[1][k]+radius)-1e-10)
