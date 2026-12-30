@@ -78,12 +78,16 @@ def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2
             if total_windows>1024:raise ValueError("Scene action window budget exceeded")
             cursor=0;length=scene["end_frame_exclusive"]-scene["start_frame"];prepared=[]
             for window in windows:
-                if not isinstance(window,dict) or not {"start_frame","end_frame_exclusive"}<=set(window) or set(window)-{"start_frame","end_frame_exclusive","min_active_pairs","max_active_pairs"} or not ({"min_active_pairs","max_active_pairs"}&set(window)):raise ValueError("Invalid scene action window")
+                if not isinstance(window,dict) or not {"start_frame","end_frame_exclusive"}<=set(window) or set(window)-{"start_frame","end_frame_exclusive","min_active_pairs","max_active_pairs","max_static_run"} or not ({"min_active_pairs","max_active_pairs","max_static_run"}&set(window)):raise ValueError("Invalid scene action window")
                 a,b=window["start_frame"],window["end_frame_exclusive"]
                 if type(a) is not int or type(b) is not int or not cursor<=a<b<=length or b-a<2:raise ValueError("Invalid scene action window range")
                 low=window.get("min_active_pairs",0);high=window.get("max_active_pairs",b-a-1)
                 if type(low) is not int or type(high) is not int or not 0<=low<=high<=b-a-1:raise ValueError("Invalid scene action pair limit")
                 cursor=b;prepared.append({"start_frame":scene["start_frame"]+a,"end_frame_exclusive":scene["start_frame"]+b,"min_active_pairs":low,"max_active_pairs":high,"pairs":0,"active_pairs":0})
+                if "max_static_run" in window:
+                    limit=window["max_static_run"]
+                    if type(limit) is not int or not 0<=limit<=b-a-1:raise ValueError("Invalid scene action static run limit")
+                    prepared[-1].update(max_static_run_limit=limit,max_static_run=0,max_static_run_start_frame=None,current_static_run=0)
             scene["action_windows"]=prepared;scene["action_index"]=0
     path,w,h,codec=_metadata(path,max_pixels)
     frame_bytes=w*h*3
@@ -116,7 +120,11 @@ def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2
                             while j<len(windows) and index>=windows[j]["end_frame_exclusive"]:j+=1
                             row["action_index"]=j
                             if j<len(windows) and index>windows[j]["start_frame"]:
-                                windows[j]["pairs"]+=1;windows[j]["active_pairs"]+=int(active)
+                                window=windows[j];window["pairs"]+=1;window["active_pairs"]+=int(active)
+                                if "max_static_run_limit" in window:
+                                    window["current_static_run"]=0 if active else window["current_static_run"]+1
+                                    if window["current_static_run"]>window["max_static_run"]:
+                                        window["max_static_run"]=window["current_static_run"];window["max_static_run_start_frame"]=index-window["max_static_run"]+1
                         if not active:
                             row["static_pairs"]+=1;row["current_static_run"]+=1;row["current_active_run"]=0
                             if row["current_static_run"]>row["max_static_run"]:
@@ -145,6 +153,8 @@ def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2
                 row.pop("action_index")
                 for window in row["action_windows"]:
                     window["passed"]=window["pairs"]==window["end_frame_exclusive"]-window["start_frame"]-1 and window["min_active_pairs"]<=window["active_pairs"]<=window["max_active_pairs"]
+                    if "max_static_run_limit" in window:
+                        window.pop("current_static_run");window["passed"] &= window["max_static_run"]<=window["max_static_run_limit"]
         result["scene_motion"]=motion_rows
     if luma is not None:result["luminance"]=luma.report()
     if regional is not None:result["regions"]=regional.report()
