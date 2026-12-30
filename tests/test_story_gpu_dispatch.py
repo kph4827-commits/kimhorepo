@@ -92,3 +92,46 @@ class SceneGpuDispatchTests(unittest.TestCase):
         bad["render_plan"]["jobs"][1]["scene_start_frame"] = 1
         with self.assertRaisesRegex(ValueError, "scene-relative"):
             list(iter_gpu_dispatches(bad))
+
+    def test_device_planner_reduces_tile_and_frames_without_quality_change(self):
+        from video_engine.story_gpu_dispatch import build_device_scene_gpu_dispatch
+        limits = {"max_group_counts": [32, 32, 3], "max_workgroup_size": [4, 4, 1],
+                  "max_workgroup_invocations": 8, "max_groups_per_dispatch": 100}
+        plan = build_device_scene_gpu_dispatch(self.contract, device_limits=limits,
+                                               resolution=(9, 7))
+        self.assertEqual(plan["resolution"], [9, 7])
+        self.assertEqual(plan["frame_count"], 24)
+        self.assertTrue(plan["workgroup_size"][0]*plan["workgroup_size"][1] <= 8)
+        self.assertTrue(all(d["group_counts"][2] <= 3 for d in iter_gpu_dispatches(plan, **limits)))
+        self.assertEqual(len(set(reference_pixel_coordinates(plan))), 24*9*7)
+
+    def test_device_planner_enlarges_tile_for_spatial_limits(self):
+        from video_engine.story_gpu_dispatch import build_device_scene_gpu_dispatch
+        limits = {"max_group_counts": [2, 2, 24], "max_workgroup_size": [16, 16, 1],
+                  "max_workgroup_invocations": 256, "max_groups_per_dispatch": 65535}
+        plan = build_device_scene_gpu_dispatch(self.contract, device_limits=limits,
+                                               resolution=(32, 32))
+        self.assertEqual(plan["workgroup_size"], [16, 16, 1])
+        self.assertEqual(plan["groups_xy"], [2, 2])
+
+    def test_device_planner_rejects_unrepresentable_and_bad_capability(self):
+        from video_engine.story_gpu_dispatch import build_device_scene_gpu_dispatch
+        limits = {"max_group_counts": [1, 1, 24], "max_workgroup_size": [4, 4, 1],
+                  "max_workgroup_invocations": 16, "max_groups_per_dispatch": 65535}
+        with self.assertRaisesRegex(ValueError, "spatial dispatch splitting"):
+            build_device_scene_gpu_dispatch(self.contract, device_limits=limits, resolution=(32, 32))
+        with self.assertRaisesRegex(ValueError, "capability fields"):
+            build_device_scene_gpu_dispatch(self.contract, device_limits={})
+        with self.assertRaisesRegex(ValueError, "device limits"):
+            build_device_scene_gpu_dispatch(self.contract, device_limits={**limits,"max_group_counts":[1,1,True]})
+
+    def test_device_planner_selects_tile_that_fits_invocation_budget(self):
+        from video_engine.story_gpu_dispatch import build_device_scene_gpu_dispatch
+        limits = {"max_group_counts": [65535, 65535, 24], "max_workgroup_size": [32, 32, 1],
+                  "max_workgroup_invocations": 256, "max_groups_per_dispatch": 65535}
+        plan = build_device_scene_gpu_dispatch(self.contract, device_limits=limits,
+                                               resolution=(9, 7), max_total_invocations=24*9*7)
+        self.assertEqual(plan["padded_invocations"], plan["useful_invocations"])
+        with self.assertRaisesRegex(ValueError, "invocation budget"):
+            build_device_scene_gpu_dispatch(self.contract, device_limits=limits,
+                                            resolution=(9, 7), max_total_invocations=24*9*7-1)

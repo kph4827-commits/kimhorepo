@@ -172,3 +172,67 @@ def reference_pixel_coordinates(plan, *, max_invocations=1000000):
             x, y = bx * tx + lx, by * ty + ly
             if x < width and y < height:
                 yield command["start_frame"] + z, y, x
+
+
+def build_device_scene_gpu_dispatch(contract, *, device_limits,
+                                    resolution=(192, 192),
+                                    preferred_workgroup_size=(8, 8),
+                                    max_frames_per_dispatch=24,
+                                    max_total_invocations=2**34):
+    """Choose a legal local tile and frame cap from explicit device limits.
+
+    No hardware probing; the runtime must supply verified capabilities.
+    Preserve resolution and scene timing. Prefer a tile closest to the
+    requested size, then lower padding, then larger local area. Reject
+    devices that would require spatial dispatch splitting (not in v1).
+    """
+    fields = {"max_group_counts", "max_workgroup_size", "max_workgroup_invocations",
+              "max_groups_per_dispatch"}
+    if not isinstance(device_limits, dict) or set(device_limits) != fields:
+        raise ValueError("Invalid GPU device capability fields")
+    counts, sizes = device_limits["max_group_counts"], device_limits["max_workgroup_size"]
+    lanes, total_groups = (device_limits[k] for k in
+                           ("max_workgroup_invocations", "max_groups_per_dispatch"))
+    for vector in (counts, sizes):
+        if (not isinstance(vector, (list, tuple)) or len(vector) != 3
+                or any(type(n) is not int or not 1 <= n <= 2**31-1 for n in vector)):
+            raise ValueError("Invalid GPU device limits")
+    for limit in (lanes, total_groups):
+        if type(limit) is not int or not 1 <= limit <= 2**31-1:
+            raise ValueError("Invalid GPU device limits")
+    width, height = _pair(resolution, 8192, "resolution")
+    px, py = _pair(preferred_workgroup_size, 32, "preferred workgroup size")
+    if type(max_frames_per_dispatch) is not int or not 1 <= max_frames_per_dispatch <= 240:
+        raise ValueError("Invalid dispatch frame limit")
+    frames = contract.get("frame_count") if isinstance(contract, dict) else None
+    if type(frames) is not int or not 1 <= frames <= 100000:
+        raise ValueError("Invalid frame scene contract")
+    if type(max_total_invocations) is not int or not 1 <= max_total_invocations <= 2**63-1:
+        raise ValueError("Invalid invocation budget")
+    best = None
+    device_can_fit = False
+    for tx in range(1, min(sizes[0], 32)+1):
+        for ty in range(1, min(sizes[1], 32)+1):
+            if tx*ty > min(lanes, 256):
+                continue
+            gx, gy = (width+tx-1)//tx, (height+ty-1)//ty
+            if gx > counts[0] or gy > counts[1] or gx*gy > total_groups:
+                continue
+            device_can_fit = True
+            if frames*gx*gy*tx*ty > max_total_invocations:
+                continue
+            rank = (abs(tx-px)+abs(ty-py), gx*gy*tx*ty-width*height, -tx*ty, tx, ty)
+            if best is None or rank < best[0]:
+                best = rank, (tx, ty)
+    if best is None:
+        if device_can_fit:
+            raise ValueError("Total padded invocation budget exceeded")
+        raise ValueError("Device requires unsupported spatial dispatch splitting")
+    plan = build_scene_gpu_dispatch(
+        contract, resolution=resolution, workgroup_size=best[1],
+        max_groups_per_dispatch=total_groups,
+        max_frames_per_dispatch=min(max_frames_per_dispatch, counts[2]),
+        max_total_invocations=max_total_invocations,
+    )
+    validate_scene_gpu_dispatch(plan, **device_limits)
+    return plan

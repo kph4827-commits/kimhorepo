@@ -1,0 +1,8 @@
+# story resume 139 — 2026-12-31 KST
+
+- Base: `4eac3a87804fb65292976e761840ecbb78ce82830b51147bd4c1549252059a52`; 138 remote HEAD and exact files verified. No edits to main or other owners.
+- Actual changes: `video_engine/story_gpu_dispatch.py`, `tests/test_story_gpu_dispatch.py`. Add device-capability adapter to choose legal local tile and frame chunk from explicit runtime ceilings, preserving resolution and absolute scene/timing. Deterministic bounded search (at most 1024 tile candidates); invocation budget filters candidates. Existing v1 compact format reused. No spatial splitting yet: incompatible limits explicitly rejected.
+- Tests: `PYTHONPATH=tests:. python -m unittest -q test_story_gpu_dispatch test_story_scene_contract` — 50 passed (14 GPU + 36 story), 0 failed/skipped, 0.057 s; changed files compileall exit 0. Four new tests for limited device, larger tile requirement, unsupported device/invalid capabilities and strict padded budget.
+- Workload example: 24 frames, 9x7 resolution, preferred 8x8. Default padded lanes 3072; adapter with exact 1512-lane budget finds a tile with 1512 lanes. Output dimensions and exact CPU reference coverage unchanged; this is dispatch-lane count, not real GPU speed.
+- Reference: Khronos Vulkan-Docs dispatch workgroup concept/limits (CC-BY-4.0 specification, no external code copied or linked); independent stdlib-based implementation plus existing story planner. No new deps. No GPU/RTL/FPGA, external model, paid API, actual video render, unrelated suites; no hardware benchmarking or 4K quality claim.
+- Next: publish device-capability handoff to #1/#2/#4, integrate real runtime adapter when available, then continue asset-specific animation profiles. Existing repository-wide licensing audit incomplete.
