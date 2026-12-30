@@ -422,7 +422,7 @@ def plan_scene_audio_cues(jobs,events,*,sample_rate=48000,max_events=1024,max_to
     return result
 
 
-def scene_audio_windows(jobs,plan,*,max_total_frames=768,include_mix_stats=False):
+def scene_audio_windows(jobs,plan,*,max_total_frames=768,include_mix_stats=False,scene_mix_limits=None):
     """Index cue intersections by contiguous scene for bounded audio review.
 
     Sample windows are exact; source positions retain their absolute offsets.
@@ -434,6 +434,13 @@ def scene_audio_windows(jobs,plan,*,max_total_frames=768,include_mix_stats=False
     review=scene_review_windows(jobs,max_total_frames=max_total_frames,sample_rate=rate)
     if plan.get("fps")!=review["fps"] or plan.get("frames")!=review["frames"]:raise ValueError("Audio plan timeline mismatch")
     total=review["total_samples"]
+    if scene_mix_limits is not None:
+        ids={w["scene_id"] for w in review["windows"]}
+        if not isinstance(scene_mix_limits,dict) or scene_mix_limits.keys()-ids:raise ValueError("Invalid scene mix limit mapping")
+        for limit in scene_mix_limits.values():
+            if (not isinstance(limit,dict) or limit.keys()-{"max_overlap","max_silent_samples"} or
+                any(type(v) is not int or v<0 or v>(1024 if k=="max_overlap" else total) for k,v in limit.items())):
+                raise ValueError("Invalid scene mix limit")
     if type(plan.get("total_samples")) is not int or plan["total_samples"]!=total:raise ValueError("Audio sample count mismatch")
     seen=set();rows=[]
     for c in cues:
@@ -456,11 +463,18 @@ def scene_audio_windows(jobs,plan,*,max_total_frames=768,include_mix_stats=False
             left,right=max(a,u),min(b,v)
             if left<right:intersections.append({"id":name,"start_sample":left,"end_sample_exclusive":right,"source_start_sample":offset+left-u,"cue_offset_samples":left-u})
         row={**window,"cues":intersections}
-        if include_mix_stats:
+        limit=(scene_mix_limits or {}).get(window["scene_id"])
+        if include_mix_stats or limit is not None:
             stats=_cue_mix_stats(intersections)
             row["mix_stats"]={**stats,"silent_samples":b-a-stats["covered_samples"]}
+        if limit is not None:
+            checks={"max_overlap":limit.get("max_overlap",1024)>=stats["max_overlap"],
+                    "max_silent_samples":limit.get("max_silent_samples",b-a)>=row["mix_stats"]["silent_samples"]}
+            row["mix_review"]={"passed":all(checks.values()),"checks":checks}
         out.append(row)
-    return {"sample_rate":rate,"total_samples":total,"scenes":out}
+    result={"sample_rate":rate,"total_samples":total,"scenes":out}
+    if scene_mix_limits is not None:result["passed"]=all(r.get("mix_review",{}).get("passed",True) for r in out)
+    return result
 
 
 def scene_review_windows(jobs,*,max_total_frames=768,sample_rate=48000):
@@ -473,3 +487,4 @@ def scene_review_windows(jobs,*,max_total_frames=768,sample_rate=48000):
     def sample(f):return (f*sample_rate+fps//2)//fps
     windows=[{"scene_id":ids[a],"start_frame":a,"end_frame_exclusive":b,"start_sample":sample(a),"end_sample_exclusive":sample(b)} for a,b in zip([0]+cuts,cuts+[timeline["frames"]])]
     return {"fps":fps,"frames":timeline["frames"],"sample_rate":sample_rate,"total_samples":sample(timeline["frames"]),"windows":windows}
+
