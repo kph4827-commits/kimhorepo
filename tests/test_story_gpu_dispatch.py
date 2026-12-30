@@ -58,3 +58,37 @@ class SceneGpuDispatchTests(unittest.TestCase):
         invalid = {**self.contract, "frame_count": 25}
         with self.assertRaisesRegex(ValueError, "Incomplete timeline"):
             build_scene_gpu_dispatch(invalid)
+
+    def test_tampered_invocation_counts_cannot_bypass_cpu_guard(self):
+        plan = build_scene_gpu_dispatch(self.contract)
+        plan["padded_invocations"] = 1
+        with self.assertRaisesRegex(ValueError, "invocation count"):
+            list(reference_pixel_coordinates(plan, max_invocations=1))
+
+    def test_actual_device_limits_are_checked_before_dispatch(self):
+        from video_engine.story_gpu_dispatch import validate_scene_gpu_dispatch
+        plan = build_scene_gpu_dispatch(self.contract, resolution=(9, 7), workgroup_size=(4, 4))
+        self.assertEqual(validate_scene_gpu_dispatch(plan, max_group_counts=(3, 2, 12)), plan["padded_invocations"])
+        for kwargs in ({"max_group_counts": (2, 2, 12)}, {"max_group_counts": (3, 2, 11)},
+                       {"max_workgroup_size": (3, 4, 1)}, {"max_workgroup_invocations": 15},
+                       {"max_groups_per_dispatch": 71}):
+            with self.subTest(kwargs=kwargs), self.assertRaisesRegex(ValueError, "device limits"):
+                next(iter_gpu_dispatches(plan, **kwargs))
+
+    def test_invalid_later_job_prevents_first_command(self):
+        plan = build_scene_gpu_dispatch(self.contract)
+        plan["render_plan"]["jobs"][-1]["start_frame"] += 1
+        with self.assertRaisesRegex(ValueError, "contiguous GPU job"):
+            next(iter_gpu_dispatches(plan))
+
+    def test_reject_duplicate_job_and_scene_offset(self):
+        from copy import deepcopy
+        plan = build_scene_gpu_dispatch(self.contract)
+        bad = deepcopy(plan)
+        bad["render_plan"]["jobs"][1]["id"] = bad["render_plan"]["jobs"][0]["id"]
+        with self.assertRaisesRegex(ValueError, "contiguous GPU job"):
+            list(iter_gpu_dispatches(bad))
+        bad = deepcopy(plan)
+        bad["render_plan"]["jobs"][1]["scene_start_frame"] = 1
+        with self.assertRaisesRegex(ValueError, "scene-relative"):
+            list(iter_gpu_dispatches(bad))

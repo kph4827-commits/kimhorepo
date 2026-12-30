@@ -62,8 +62,87 @@ def build_scene_gpu_dispatch(contract, *, resolution=(192, 192),
     }
 
 
-def iter_gpu_dispatches(plan):
-    """Expand only one command per timeline job, never one per tile."""
+def validate_scene_gpu_dispatch(plan, *, max_group_counts=(65535, 65535, 65535),
+                                max_workgroup_size=(32, 32, 1),
+                                max_workgroup_invocations=256,
+                                max_groups_per_dispatch=2**31 - 1):
+    """Check serialized dispatch metadata and device limits before execution.
+
+    One pass over compact jobs, without expanding scene metadata or tiles.
+    Device limits are caller-supplied ceilings; defaults are planner limits,
+    not a query of actual GPU capability. Returns verified padded lanes.
+    """
+    if (not isinstance(plan, dict) or type(plan.get("schema_version")) is not int
+            or plan["schema_version"] != 1 or plan.get("type") != "kimho_scene_gpu_dispatch"):
+        raise ValueError("Invalid GPU dispatch contract")
+    width, height = _pair(plan.get("resolution"), 8192, "resolution")
+    local = plan.get("workgroup_size")
+    if not isinstance(local, (list, tuple)) or len(local) != 3 or type(local[2]) is not int or local[2] != 1:
+        raise ValueError("Invalid workgroup size")
+    tx, ty = _pair(local[:2], 32, "workgroup size")
+    for limits in (max_group_counts, max_workgroup_size):
+        if (not isinstance(limits, (list, tuple)) or len(limits) != 3
+                or any(type(n) is not int or not 1 <= n <= 2**31-1 for n in limits)):
+            raise ValueError("Invalid GPU device limits")
+    for limit in (max_workgroup_invocations, max_groups_per_dispatch):
+        if type(limit) is not int or not 1 <= limit <= 2**31-1:
+            raise ValueError("Invalid GPU device limits")
+    if (tx * ty > min(256, max_workgroup_invocations)
+            or any(n > limit for n, limit in zip(local, max_workgroup_size))):
+        raise ValueError("Workgroup exceeds device limits")
+    gx, gy = (width + tx - 1) // tx, (height + ty - 1) // ty
+    if _pair(plan.get("groups_xy"), 8192, "XY group count") != (gx, gy):
+        raise ValueError("Inconsistent XY group count")
+    frames = plan.get("frame_count")
+    if type(frames) is not int or not 1 <= frames <= 100000:
+        raise ValueError("Invalid dispatch frame count")
+    padded = frames * gx * gy * tx * ty
+    if (type(plan.get("padded_invocations")) is not int or plan["padded_invocations"] != padded
+            or type(plan.get("useful_invocations")) is not int
+            or plan["useful_invocations"] != frames * width * height):
+        raise ValueError("Inconsistent invocation count")
+    packed = plan.get("render_plan")
+    if (not isinstance(packed, dict) or type(packed.get("schema_version")) is not int
+            or packed["schema_version"] != 1 or packed.get("format") != "packed_scene_jobs_v2"
+            or type(packed.get("fps")) is not int or not 1 <= packed["fps"] <= 120):
+        raise ValueError("Invalid packed GPU timeline")
+    scenes, jobs = packed.get("scenes"), packed.get("jobs")
+    if (not isinstance(scenes, list) or not 1 <= len(scenes) <= 512
+            or not isinstance(jobs, list) or not 1 <= len(jobs) <= frames):
+        raise ValueError("Invalid packed GPU timeline")
+    ids = set()
+    for scene in scenes:
+        sid = scene.get("scene_id") if isinstance(scene, dict) else None
+        if not isinstance(sid, str) or not sid or sid in ids:
+            raise ValueError("Invalid GPU scene identity")
+        ids.add(sid)
+    cursor, previous_index, scene_base = 0, -1, 0
+    seen = set()
+    for job in jobs:
+        if not isinstance(job, dict):
+            raise ValueError("Invalid GPU job")
+        jid, a, b, n, index, lo, hi = (job.get(k) for k in
+            ("id", "start_frame", "end_frame_exclusive", "frames", "scene_index",
+             "scene_start_frame", "scene_end_frame_exclusive"))
+        if (not isinstance(jid, str) or not jid or jid in seen
+                or any(type(v) is not int for v in (a, b, n, index, lo, hi))
+                or a != cursor or b != a+n or not 1 <= n <= 240 or b > frames
+                or not 0 <= index < len(scenes) or index not in (previous_index, previous_index+1)):
+            raise ValueError("Invalid contiguous GPU job")
+        if index != previous_index:
+            scene_base = a
+        if lo != a-scene_base or hi != b-scene_base:
+            raise ValueError("Invalid scene-relative GPU job bounds")
+        if any(v > limit for v, limit in zip((gx, gy, n), max_group_counts)) or gx*gy*n > max_groups_per_dispatch:
+            raise ValueError("Dispatch exceeds device limits")
+        seen.add(jid)
+        cursor, previous_index = b, index
+    if cursor != frames or previous_index != len(scenes)-1:
+        raise ValueError("Incomplete GPU timeline")
+    return padded
+
+
+def _iter_validated_dispatches(plan):
     gx, gy = plan["groups_xy"]
     for job in plan["render_plan"]["jobs"]:
         yield {
@@ -73,15 +152,21 @@ def iter_gpu_dispatches(plan):
         }
 
 
+def iter_gpu_dispatches(plan, **device_limits):
+    """Validate entire descriptor, then expand one command per timeline job."""
+    validate_scene_gpu_dispatch(plan, **device_limits)
+    yield from _iter_validated_dispatches(plan)
+
+
 def reference_pixel_coordinates(plan, *, max_invocations=1000000):
     """Bounded CPU reference for lane coverage; not GPU execution."""
     if type(max_invocations) is not int or max_invocations < 1:
         raise ValueError("Invalid CPU reference budget")
-    if plan["padded_invocations"] > max_invocations:
+    if validate_scene_gpu_dispatch(plan) > max_invocations:
         raise ValueError("CPU reference invocation budget exceeded")
     width, height = plan["resolution"]
     tx, ty, _ = plan["workgroup_size"]
-    for command in iter_gpu_dispatches(plan):
+    for command in _iter_validated_dispatches(plan):
         gx, gy, gz = command["group_counts"]
         for z, by, bx, ly, lx in product(range(gz), range(gy), range(gx), range(ty), range(tx)):
             x, y = bx * tx + lx, by * ty + ly
