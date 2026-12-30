@@ -507,3 +507,23 @@ class SegmentedHandContacts(unittest.TestCase):
         self.assertEqual(fast[:2]+fast[2:],sample_contact_particle_window(plan,0,2,adaptive_particle_count=True,**opts)["particle_frames"]+sample_contact_particle_window(plan,2,4,adaptive_particle_count=True,**opts)["particle_frames"])
         with self.assertRaisesRegex(ValueError,"adaptive"):
             sample_contact_particle_window(plan,0,4,adaptive_particle_count=1,**opts)
+
+    def test_particle_floor_rebound_and_chunk_parity(self):
+        from video_engine.arm_ik3d import sample_contact_particle_window,sample_contact_particles
+        plan={"schema_version":1,"fps":24,"frames":24,"vfx_events":[{"id":"hit","start_frame":0,"end_frame_exclusive":24,"position":[0,0,.03]}]}
+        opts=dict(particles_per_event=8,speed=3.,gravity=9.81)
+        raw=sample_contact_particle_window(plan,0,24,**opts)["particle_frames"]
+        fixed=sample_contact_particle_window(plan,0,24,floor_z=0,**opts)["particle_frames"]
+        below=lambda rows:sum(p["position"][2]<0 for f in rows for p in f["particles"])
+        self.assertGreater(below(raw),0)
+        self.assertEqual(below(fixed),0)
+        self.assertEqual(fixed[:9],sample_contact_particle_window(plan,0,9,floor_z=0,**opts)["particle_frames"])
+        self.assertEqual(fixed[9:],sample_contact_particle_window(plan,9,24,floor_z=0,**opts)["particle_frames"])
+        self.assertEqual(fixed[3],sample_contact_particles(plan,3,floor_z=0,**opts))
+        for a,b in zip(raw,fixed):
+            self.assertEqual([p["position"][:2] for p in a["particles"]],[p["position"][:2] for p in b["particles"]])
+        self.assertGreater(fixed[1]["particles"][-1]["position"][2],0)
+        self.assertEqual(fixed[20]["particles"][-1]["position"][2],0)
+        for extra in ({"floor_z":True},{"floor_z":0,"launch_drag":1},{"floor_z":.1},{"floor_z":0,"gravity_axis":"y"},{"floor_z":0,"floor_restitution":1.1}):
+            with self.assertRaisesRegex(ValueError,"floor"):sample_contact_particles(plan,3,**opts,**extra)
+        print(f"Below-floor particle rows: {below(raw)} -> {below(fixed)}")

@@ -909,7 +909,7 @@ def plan_segmented_contact_effects(contract,windows,*,radius=.12,max_events=64,d
     return {"schema_version":1,"fps":contacts["fps"],"frames":contacts["frames"],"checked_pairs":contacts["checked_pairs"],"audio_events":audio,"vfx_events":vfx}
 
 
-def sample_contact_particle_window(plan,start_frame,end_frame_exclusive,*,particles_per_event=8,speed=3.,gravity=9.81,max_particles=512,speed_variation=0.,world_transform=None,gravity_axis="z",gravity_space="local",launch_drag=0.,max_particle_life_frames=None,max_window_frames=24,adaptive_particle_count=False):
+def sample_contact_particle_window(plan,start_frame,end_frame_exclusive,*,particles_per_event=8,speed=3.,gravity=9.81,max_particles=512,speed_variation=0.,world_transform=None,gravity_axis="z",gravity_space="local",launch_drag=0.,max_particle_life_frames=None,max_window_frames=24,adaptive_particle_count=False,floor_z=None,floor_restitution=.25):
     """Sample original contact sparks for a bounded half-open render window.
 
     Validate events and calculate stable golden-angle directions once per
@@ -919,6 +919,8 @@ def sample_contact_particle_window(plan,start_frame,end_frame_exclusive,*,partic
     before gravity and the optional world transform. World-space gravity
     applies acceleration after the axis/scale transform; local is the legacy default.
     Optional launch_drag damps initial launch velocity (inverse seconds); gravity is unchanged.
+    Optional floor_z enables a single analytic rebound followed by rest on a
+    Z-up floor (untransformed, no launch drag); X/Y stay ballistic.
     max_particle_life_frames optionally shortens each effect and its fade.
     Opt-in adaptive_particle_count scales density with authored intensity,
     selecting evenly spaced stable particle IDs within the full direction set.
@@ -939,6 +941,8 @@ def sample_contact_particle_window(plan,start_frame,end_frame_exclusive,*,partic
     if max_particle_life_frames is not None and (type(max_particle_life_frames) is not int or not 1<=max_particle_life_frames<=24):raise ValueError("Invalid particle lifetime")
     if type(launch_drag) not in (int,float) or not isfinite(launch_drag) or not 0<=launch_drag<=100:raise ValueError("Invalid launch drag")
     if gravity_space not in ("local","world"):raise ValueError("Invalid gravity space")
+    if type(floor_restitution) not in (int,float) or not isfinite(floor_restitution) or not 0<=floor_restitution<=1:raise ValueError("Invalid floor restitution")
+    if floor_z is not None and (type(floor_z) not in (int,float) or not isfinite(floor_z) or abs(floor_z)>1000000 or gravity_axis!="z" or world_transform is not None or launch_drag!=0):raise ValueError("Invalid particle floor policy")
     gravity_index=("x","y","z").index(gravity_axis)
     transform=None
     if world_transform is not None:
@@ -966,6 +970,7 @@ def sample_contact_particle_window(plan,start_frame,end_frame_exclusive,*,partic
             type(strength) is not int or not 0<=strength<=1000 or not isinstance(pos,(list,tuple))):
             raise ValueError("Invalid contact particle event")
         _validate_xyz(pos)
+        if floor_z is not None and pos[2]<floor_z:raise ValueError("Particle starts below floor")
         normal=None
         if "normal" in e:
             if not isinstance(e["normal"],(list,tuple)):raise ValueError("Invalid contact particle normal")
@@ -996,7 +1001,7 @@ def sample_contact_particle_window(plan,start_frame,end_frame_exclusive,*,partic
     for event in active:
         for frame in range(max(start_frame,event[1]),min(end_frame_exclusive,event[2])):
             buckets[frame-start_frame].append(event)
-    samples=[];total_rows=0;index_sets={}
+    samples=[];total_rows=0;index_sets={};floor_hits={}
     for frame,events_here in enumerate(buckets,start_frame):
         rows=[]
         for eid,a,b,strength,pos,normal in events_here:
@@ -1019,16 +1024,31 @@ def sample_contact_particle_window(plan,start_frame,end_frame_exclusive,*,partic
                 if gravity_space=="world":
                     point[gravity_index]-=fall
                     _validate_xyz(point)
+                if floor_z is not None:
+                    key=(eid,i)
+                    if key not in floor_hits:
+                        vz=velocity_radius*delta[2];height=pos[2]-floor_z
+                        if gravity:
+                            root=sqrt(vz*vz+2*gravity*height)
+                            hit=(2*height/(root-vz) if vz<0 else (vz+root)/gravity)
+                            rebound=floor_restitution*root
+                        elif vz<0:hit=height/-vz;rebound=-floor_restitution*vz
+                        else:hit=float("inf");rebound=0.
+                        floor_hits[key]=(hit,rebound)
+                    hit,rebound=floor_hits[key]
+                    if t>=hit:
+                        elapsed=t-hit;point[2]=floor_z+max(0.,rebound*elapsed-.5*gravity*elapsed*elapsed)
+                    else:point[2]=max(floor_z,point[2])
                 rows.append({"event_id":eid,"particle":i,"position":point,"opacity_milli":opacity})
         samples.append({"schema_version":1,"frame":frame,"fps":fps,"particles":rows})
     return {"schema_version":1,"fps":fps,"start_frame":start_frame,"end_frame_exclusive":end_frame_exclusive,"particle_frames":samples}
 
 
-def sample_contact_particles(plan,frame,*,particles_per_event=8,speed=3.,gravity=9.81,max_particles=512,speed_variation=0.,world_transform=None,gravity_axis="z",gravity_space="local",launch_drag=0.,max_particle_life_frames=None,adaptive_particle_count=False):
+def sample_contact_particles(plan,frame,*,particles_per_event=8,speed=3.,gravity=9.81,max_particles=512,speed_variation=0.,world_transform=None,gravity_axis="z",gravity_space="local",launch_drag=0.,max_particle_life_frames=None,adaptive_particle_count=False,floor_z=None,floor_restitution=.25):
     """Sample one frame through the same window sampler."""
     if type(frame) is not int:raise ValueError("Invalid contact particle sampling settings")
     return sample_contact_particle_window(plan,frame,frame+1,particles_per_event=particles_per_event,
-        speed=speed,gravity=gravity,max_particles=max_particles,speed_variation=speed_variation,world_transform=world_transform,gravity_axis=gravity_axis,gravity_space=gravity_space,launch_drag=launch_drag,max_particle_life_frames=max_particle_life_frames,adaptive_particle_count=adaptive_particle_count)["particle_frames"][0]
+        speed=speed,gravity=gravity,max_particles=max_particles,speed_variation=speed_variation,world_transform=world_transform,gravity_axis=gravity_axis,gravity_space=gravity_space,launch_drag=launch_drag,max_particle_life_frames=max_particle_life_frames,adaptive_particle_count=adaptive_particle_count,floor_z=floor_z,floor_restitution=floor_restitution)["particle_frames"][0]
 
 
 def summarize_contact_particle_bounds(window,*,padding=0.,include_peak_opacity=False,include_opacity_envelopes=False,max_window_frames=24):
