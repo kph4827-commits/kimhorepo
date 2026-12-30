@@ -579,15 +579,15 @@ def recommend_motion_preview_samples(*,frames,fps,motion,resolution=(96,96),targ
     return {"samples":selected,"target_samples":target_samples,"planned_rendered_frames":geometry["planned_rendered_frames"],"planned_pixel_samples":selected*per_sample,"target_pixel_samples":target_samples*per_sample,"budget_pixel_samples":max_rendered_pixel_samples,"output_pixel_samples":frames*pixels*selected}
 
 
-def recommend_motion_batch_samples(clips,*,resolution=(96,96),target_samples=8,min_samples=1,max_rendered_pixel_samples,reuse_static_frames=False,reuse_repeated_frames=False,prioritize_clips=False):
-    """Choose one sample count for a bounded batch of distinct render clips.
+def recommend_motion_batch_samples(clips,*,resolution=(96,96),target_samples=8,min_samples=1,max_rendered_pixel_samples,reuse_static_frames=False,reuse_repeated_frames=False,prioritize_clips=False,include_job_options=False):
+    """Choose uniform or prioritized sample counts for a bounded batch of distinct render clips.
 
     Caller lists each distinct render job once (including different cameras).
     Exact geometry reuse is counted within jobs only; orbit always renders
     every frame. This bounds planned work, not measured GPU time or quality.
     """
     from itertools import islice
-    if type(prioritize_clips) is not bool:raise ValueError("Invalid clip priority mode")
+    if type(prioritize_clips) is not bool or type(include_job_options) is not bool:raise ValueError("Invalid clip priority or options mode")
     if any(type(v) is not int for v in (target_samples,min_samples,max_rendered_pixel_samples)) or not 1<=min_samples<=target_samples<=32 or max_rendered_pixel_samples<1:raise ValueError("Invalid batch sample budget")
     if type(reuse_static_frames) is not bool or type(reuse_repeated_frames) is not bool or reuse_repeated_frames and not reuse_static_frames:raise ValueError("Invalid batch reuse setting")
     if not isinstance(resolution,(tuple,list)) or len(resolution)!=2 or any(type(v) is not int or not 64<=v<=1920 or v%2 for v in resolution) or resolution[0]*resolution[1]>1920*1080:raise ValueError("Invalid resolution")
@@ -598,6 +598,7 @@ def recommend_motion_batch_samples(clips,*,resolution=(96,96),target_samples=8,m
         if not isinstance(clip,dict) or not isinstance(clip.get("motion"),dict):raise ValueError("Invalid render clip")
         m=clip["motion"];camera=clip.get("camera","wide")
         if camera not in ("wide","medium","close","tracking","low_angle","duel_tracking","high_angle","side_profile","orbit") or not isinstance(m.get("poses"),list):raise ValueError("Invalid render clip")
+        if camera=="duel_tracking" and m.get("secondary_poses") is None:raise ValueError("Duel tracking requires secondary motion")
         n=len(m["poses"]);static=reuse_static_frames and camera!="orbit"
         p=plan_render_geometry(frames=n,fps=m.get("fps"),motion=m,reuse_static_frames=static,reuse_repeated_frames=reuse_repeated_frames and static)
         rendered.append(p["planned_rendered_frames"]);output+=n;outputs.append(n)
@@ -609,10 +610,11 @@ def recommend_motion_batch_samples(clips,*,resolution=(96,96),target_samples=8,m
     selected=min(target_samples,max_rendered_pixel_samples//work)
     if selected<min_samples:raise ValueError("Minimum batch samples exceed budget")
     result={"samples":selected,"target_samples":target_samples,"jobs":len(rows),"planned_rendered_frames":sum(rendered),"job_rendered_frames":rendered,"planned_pixel_samples":work*selected,"target_pixel_samples":work*target_samples,"output_pixel_samples":output*pixels*selected,"budget_pixel_samples":max_rendered_pixel_samples}
+    counts=[selected]*len(rows)
     if prioritize_clips:
         # Uniform floor preserves the baseline; spend only leftover capacity,
         # highest priority first and in input order for ties.
-        counts=[selected]*len(rows);remaining=max_rendered_pixel_samples-work*selected
+        remaining=max_rendered_pixel_samples-work*selected
         for i in sorted(range(len(rows)),key=lambda i:(-priorities[i],i)):
             cost=rendered[i]*pixels
             extra=min(target_samples-selected,remaining//cost)
@@ -620,4 +622,15 @@ def recommend_motion_batch_samples(clips,*,resolution=(96,96),target_samples=8,m
         result.update(job_samples=counts,planned_pixel_samples=max_rendered_pixel_samples-remaining,
                       output_pixel_samples=sum(n*s*pixels for n,s in zip(outputs,counts)),
                       remaining_pixel_samples=remaining)
+    if include_job_options:
+        # Caller passes each original motion separately. These are renderer
+        # kwargs, not a claim that GPU work has already been executed.
+        result["job_options"]=[]
+        for clip,n,draws,samples in zip(rows,outputs,rendered,counts):
+            camera=clip.get("camera","wide");static=reuse_static_frames and camera!="orbit"
+            result["job_options"].append({"frames":n,"fps":clip["motion"]["fps"],
+                "resolution":list(resolution),"camera":camera,"samples":samples,
+                "reuse_static_frames":static,"reuse_repeated_frames":reuse_repeated_frames and static,
+                "max_rendered_frames":draws,"max_rendered_pixel_samples":draws*pixels*samples})
     return result
+

@@ -28,3 +28,22 @@ class BatchSamples(unittest.TestCase):
         clips[0]["priority"]=True
         with self.assertRaisesRegex(ValueError,"priority"):
             recommend_motion_batch_samples(clips,**opts,prioritize_clips=True)
+
+
+    def test_options_match_actual_cpu_render_and_orbit(self):
+        import shutil
+        from video_engine.blender_smoke import render_blender_motion_smoke
+        a=dict(shoulder=[.6,0,1.65],elbow=[.7,0,1.15],hand=[1.,0,.9])
+        m=dict(schema_version=1,fps=24,poses=[a,a])
+        clips=[dict(motion=m,priority=10),dict(motion=m,camera="orbit")]
+        opts=dict(resolution=(64,64),target_samples=3,min_samples=1,max_rendered_pixel_samples=20480,
+                  reuse_static_frames=True,prioritize_clips=True,include_job_options=True)
+        r=recommend_motion_batch_samples(clips,**opts)
+        first,second=r["job_options"]
+        self.assertEqual(r["job_samples"],[3,1])
+        self.assertTrue(first["reuse_static_frames"]);self.assertFalse(second["reuse_static_frames"])
+        self.assertEqual(sum(o["max_rendered_pixel_samples"] for o in r["job_options"]),r["planned_pixel_samples"])
+        if not shutil.which("blender"):self.skipTest("Blender unavailable")
+        report=render_blender_motion_smoke(motion=m,**first)
+        self.assertEqual((report["status"],report["samples"],report["rendered_frames"]),("pass",3,1))
+        self.assertEqual(report["planned_rendered_pixel_samples"],12288)
