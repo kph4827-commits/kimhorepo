@@ -852,6 +852,28 @@ def segmented_hand_contacts(contract,windows,*,radius=.12,max_events=64):
                 else:
                     ca=_add(pa,_scale(_sub(a,pa),fraction));cb=_add(pb,_scale(_sub(b,pb),fraction))
                     point=_scale(_add(ca,cb),.5);frame=first+i-1+fraction
-                events.append({"scene_start_frame":first,"frame":frame,"time_seconds":frame/part["fps"],"position":list(point)})
+                events.append({"scene_start_frame":first,"scene_end_frame_exclusive":last,"frame":frame,"time_seconds":frame/part["fps"],"position":list(point)})
             previous=(a,b,r);inside=now
     return {"schema_version":1,"fps":contract["fps"],"frames":total,"checked_pairs":scanned,"events":events}
+
+def plan_segmented_contact_effects(contract,windows,*,radius=.12,max_events=64,duration_frames=3,
+                                   source_id="contact_effect",gain_milli=1000):
+    """Translate a single swept contact scan into scene-bounded audio/VFX intents.
+
+    The audio events match story audio cue schema; VFX retain fractional contact
+    frame and world-space center. No synthesized sound or collision force.
+    """
+    if (type(duration_frames) is not int or not 1<=duration_frames<=24 or
+        not isinstance(source_id,str) or not 1<=len(source_id)<=128 or
+        type(gain_milli) is not int or not 0<=gain_milli<=2000):
+        raise ValueError("Invalid contact effect options")
+    contacts=segmented_hand_contacts(contract,windows,radius=radius,max_events=max_events)
+    audio=[];vfx=[]
+    for i,event in enumerate(contacts["events"]):
+        start=int(event["frame"]+.5)
+        end=min(start+duration_frames,event["scene_end_frame_exclusive"])
+        if end<=start:continue
+        eid=f"contact-{i}"
+        audio.append({"id":eid,"source_id":source_id,"start_frame":start,"end_frame_exclusive":end,"gain_milli":gain_milli})
+        vfx.append({"id":eid,"start_frame":start,"end_frame_exclusive":end,"contact_frame":event["frame"],"position":event["position"],"effect":"contact_flash"})
+    return {"schema_version":1,"fps":contacts["fps"],"frames":contacts["frames"],"checked_pairs":contacts["checked_pairs"],"audio_events":audio,"vfx_events":vfx}

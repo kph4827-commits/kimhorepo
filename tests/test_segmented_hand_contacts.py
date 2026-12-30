@@ -18,3 +18,14 @@ class SegmentedHandContacts(unittest.TestCase):
         self.assertEqual(len(segmented_hand_contacts(c,[(0,3)])["events"]),1)
         del c["secondary_poses"]
         with self.assertRaisesRegex(ValueError,"Dual motion"):segmented_hand_contacts(c,[(0,3)])
+
+    def test_contact_effects_clip_at_cut_and_share_id(self):
+        from video_engine.arm_ik3d import plan_segmented_contact_effects
+        def rows(xs):return [dict(shoulder=[0,0,0],elbow=[0,0,0],hand=[x,0,0],clamped=False) for x in xs]
+        c=dict(schema_version=1,fps=24,poses=rows([-1,1,-1,-1]),secondary_poses=rows([1,-1,1,1]))
+        result=plan_segmented_contact_effects(pack_motion_contract(c),[(0,2),(2,4)],radius=.2,duration_frames=4,source_id="armor")
+        a,v=result["audio_events"][0],result["vfx_events"][0]
+        self.assertEqual((a["id"],a["start_frame"],a["end_frame_exclusive"],a["source_id"]),(v["id"],0,2,"armor"))
+        self.assertAlmostEqual(v["contact_frame"],.45)
+        self.assertEqual(result["checked_pairs"],2)
+        self.assertEqual(len(result["audio_events"]),1)
