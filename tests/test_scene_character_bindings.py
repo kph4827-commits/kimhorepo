@@ -244,9 +244,10 @@ class SceneCharacterBindingTests(unittest.TestCase):
                     data["accessors"].append({"bufferView":len(data["bufferViews"])-1,"type":kind,"componentType":5126,"count":3})
                     binary+=raw_values
                 add_shading("NORMAL","VEC3",[0,0,float("nan") if req["seed"]==11 else (2 if req["seed"]==14 else 1)]*3)
-                add_shading("TANGENT","VEC4",[0 if req["seed"]==15 else 1,0,0,0 if req["seed"]==12 else -1]*3)
+                add_shading("TANGENT","VEC4",[0 if req["seed"] in (15,17) else 1,0,1 if req["seed"]==17 else 0,0 if req["seed"]==12 else -1]*3)
                 if req["seed"]==13:attrs["TANGENT"]=1
                 if req["seed"]==16:attrs["NORMAL"]=0 # previously scanned POSITION must still fail semantic check
+                if req["seed"]==18:data["meshes"][0]["primitives"]*=2
                 data["buffers"][0]["byteLength"]=len(binary)
             raw=json.dumps(data).encode();raw+=b" "*(-len(raw)%4)
             body=struct.pack("<I4s",len(raw),b"JSON")+raw+struct.pack("<I4s",len(binary),b"BIN\0")+binary
@@ -287,7 +288,12 @@ class SceneCharacterBindingTests(unittest.TestCase):
             self.assertEqual(good["glb_capabilities"]["base_shading_accessors_checked"],2)
             self.assertEqual(good["glb_capabilities"]["base_shading_vertices_checked"],6)
             self.assertEqual(good["glb_capabilities"]["unique_payload_accessors_checked"],4)
-            for seed,message in ((11,"Non-finite"),(12,"tangent handedness"),(13,"base shading accessor"),(14,"Non-unit"),(15,"Non-unit"),(16,"Non-unit")):
+            self.assertEqual(good["glb_capabilities"]["base_shading_pairs_checked"],1)
+            self.assertEqual(good["glb_capabilities"]["base_shading_pair_vertices_checked"],3)
+            repeat=c.materialize_character_assets(d,"character_a","original",18,**opts,required_morph_targets=["Smile"])
+            self.assertEqual(repeat["glb_capabilities"]["base_shading_pairs_checked"],1)
+            self.assertEqual(repeat["glb_capabilities"]["base_shading_pair_vertices_checked"],3)
+            for seed,message in ((11,"Non-finite"),(12,"tangent handedness"),(13,"base shading accessor"),(14,"Non-unit"),(15,"Non-unit"),(16,"Non-unit"),(17,"Non-orthogonal")):
                 with self.assertRaisesRegex(ValueError,message):
                     c.materialize_character_assets(d,"character_a","original",seed,**opts,required_morph_targets=["Smile"])
-            self.assertEqual(calls,[1,2,3,4,4,5,6,9,8,7,10,11,12,13,14,15,16])
+            self.assertEqual(calls,[1,2,3,4,4,5,6,9,8,7,10,18,11,12,13,14,15,16,17])

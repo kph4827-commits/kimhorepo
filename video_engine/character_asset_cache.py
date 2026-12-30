@@ -268,6 +268,26 @@ def _glb_capabilities(data,*,skin_reader=None,morph_reader=None):
     # morph accessor metadata. No semantic facial-expression claim.
     morph_names=set();morph_meshes=0
     checked_morphs=set();nonunit_vectors=set();checked_morph_vertices=0;target_payloads=set();base_payloads=set();base_shading_payloads=set()
+    checked_shading_pairs=set();checked_shading_vertices=0
+    def check_shading_pair(ni,ti):
+        nonlocal checked_shading_vertices
+        if (ni,ti) in checked_shading_pairs:return
+        na,ta=accessors[ni],accessors[ti];count=na["count"]
+        if checked_shading_vertices+count>2000000:raise ValueError("Character shading pair budget exceeded")
+        stream,base=morph_reader
+        def layout(a,width):
+            v=views[a["bufferView"]]
+            return base+v.get("byteOffset",0)+a.get("byteOffset",0),v.get("byteStride",width)
+        no,ns=layout(na,12);to,ts=layout(ta,16)
+        for offset in range(0,count,1024):
+            n=min(1024,count-offset);nsize=(n-1)*ns+12;tsize=(n-1)*ts+16
+            stream.seek(no+offset*ns);nr=stream.read(nsize)
+            stream.seek(to+offset*ts);tr=stream.read(tsize)
+            if len(nr)!=nsize or len(tr)!=tsize:raise ValueError("Truncated character shading pair")
+            for j in range(n):
+                normal=struct.unpack_from("<3f",nr,j*ns);tangent=struct.unpack_from("<3f",tr,j*ts)
+                if abs(sum(a*b for a,b in zip(normal,tangent)))>1e-3:raise ValueError("Non-orthogonal character shading vectors")
+        checked_shading_pairs.add((ni,ti));checked_shading_vertices+=count
     def check_morph_payload(i,a):
         nonlocal checked_morph_vertices
         if i in checked_morphs:return
@@ -330,6 +350,8 @@ def _glb_capabilities(data,*,skin_reader=None,morph_reader=None):
                                 raise ValueError("Invalid character base shading accessor")
                             base_shading_payloads.add(i);check_morph_payload(i,a)
                             if i in nonunit_vectors:raise ValueError("Non-unit character base shading vector")
+                        attrs=primitive["attributes"]
+                        if "NORMAL" in attrs and "TANGENT" in attrs:check_shading_pair(attrs["NORMAL"],attrs["TANGENT"])
                         for target in primitive["targets"]:
                             # glTF morph POSITION/NORMAL/TANGENT deltas are
                             # dense float VEC3 even when base tangents are VEC4.
@@ -344,7 +366,7 @@ def _glb_capabilities(data,*,skin_reader=None,morph_reader=None):
                                 target_payloads.add(i);check_morph_payload(i,a)
                 morph_meshes+=1;morph_names.update(names)
     result={"schema_version":1,"mesh_count":len(meshes),"linked_skin_count":len(linked),"joint_node_count":len(joint_nodes),"rig_metadata_present":bool(linked),"rig_node_hierarchy_valid":hierarchy_valid,"morph_mesh_count":morph_meshes,"morph_target_names":sorted(morph_names)}
-    if morph_reader is not None:result.update(morph_payload_valid=bool(morph_meshes),morph_accessors_checked=len(target_payloads),morph_vertices_checked=sum(accessors[i]["count"] for i in target_payloads),base_position_accessors_checked=len(base_payloads),base_position_vertices_checked=sum(accessors[i]["count"] for i in base_payloads),base_shading_accessors_checked=len(base_shading_payloads),base_shading_vertices_checked=sum(accessors[i]["count"] for i in base_shading_payloads),unique_payload_accessors_checked=len(checked_morphs))
+    if morph_reader is not None:result.update(morph_payload_valid=bool(morph_meshes),morph_accessors_checked=len(target_payloads),morph_vertices_checked=sum(accessors[i]["count"] for i in target_payloads),base_position_accessors_checked=len(base_payloads),base_position_vertices_checked=sum(accessors[i]["count"] for i in base_payloads),base_shading_accessors_checked=len(base_shading_payloads),base_shading_vertices_checked=sum(accessors[i]["count"] for i in base_shading_payloads),unique_payload_accessors_checked=len(checked_morphs),base_shading_pairs_checked=len(checked_shading_pairs),base_shading_pair_vertices_checked=checked_shading_vertices)
     if skin_reader is not None:result.update(skin_weights_valid=bool(linked) and all_weights,skin_weight_vertices_checked=checked_vertices,bind_matrices_checked=checked_matrices)
     return result
 
