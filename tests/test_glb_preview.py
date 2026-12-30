@@ -44,3 +44,34 @@ class GLBPreviewTests(unittest.TestCase):
             self.assertTrue((p/"turntable.mp4").is_file())
             with self.assertRaisesRegex(ValueError,"output extension"):
                 render_glb_character_preview(asset,frames=2,output_path=p/"wrong.png")
+
+    def test_actual_animated_rig_fixed_camera(self):
+        # A self-authored triangular skinned mesh and one moving joint.
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d);asset=p/"rig.glb"
+            blob=bytearray();views=[];accessors=[]
+            def add(raw,kind,component,count,**extra):
+                offset=len(blob);blob.extend(raw);blob.extend(bytes(-len(blob)%4))
+                views.append({"buffer":0,"byteOffset":offset,"byteLength":len(raw)})
+                accessors.append({"bufferView":len(views)-1,"type":kind,"componentType":component,"count":count,**extra})
+                return len(accessors)-1
+            pos=add(struct.pack("<9f",-.5,0,0,.5,0,0,0,1,0),"VEC3",5126,3,min=[-.5,0,0],max=[.5,1,0])
+            joints=add(bytes(12),"VEC4",5121,3)
+            weights=add(struct.pack("<12f",*([1,0,0,0]*3)),"VEC4",5126,3)
+            matrix=add(struct.pack("<16f",*(1 if i%5==0 else 0 for i in range(16))),"MAT4",5126,1)
+            times=add(struct.pack("<2f",0,0.125),"SCALAR",5126,2,min=[0],max=[.125])
+            shifts=add(struct.pack("<6f",0,0,0,.5,0,0),"VEC3",5126,2)
+            data={"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0,1]}],
+                  "nodes":[{"mesh":0,"skin":0},{"name":"joint"}],
+                  "meshes":[{"primitives":[{"attributes":{"POSITION":pos,"JOINTS_0":joints,"WEIGHTS_0":weights}}]}],
+                  "skins":[{"joints":[1],"inverseBindMatrices":matrix}],
+                  "animations":[{"samplers":[{"input":times,"output":shifts,"interpolation":"LINEAR"}],
+                    "channels":[{"sampler":0,"target":{"node":1,"path":"translation"}}]}],
+                  "buffers":[{"byteLength":len(blob)}],"bufferViews":views,"accessors":accessors}
+            raw=json.dumps(data).encode();raw+=b" "*(-len(raw)%4)
+            body=struct.pack("<I4s",len(raw),b"JSON")+raw+struct.pack("<I4s",len(blob),b"BIN\0")+blob
+            asset.write_bytes(struct.pack("<4sII",b"glTF",2,12+len(body))+body)
+            r=render_glb_character_preview(asset,resolution=(64,64),samples=1,frames=3,fps=24,animate=True,orbit_degrees=0,output_path=p/"rig.mp4")
+            self.assertEqual((r["armature_objects"],r["animated_pose_frames"],r["frames"]),(1,3,3))
+            self.assertGreaterEqual(r["unique_rgb_frames"],2)
+            self.assertTrue(r["animated"])

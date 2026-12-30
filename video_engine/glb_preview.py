@@ -18,7 +18,20 @@ from pathlib import Path
 root=Path(sys.argv[sys.argv.index("--")+1])
 settings=json.loads((root/"settings.json").read_text())
 bpy.ops.wm.read_factory_settings(use_empty=True)
+scene=bpy.context.scene
+scene.render.fps=settings["fps"]
+scene.render.fps_base=1
 bpy.ops.import_scene.gltf(filepath=str(root/"character.glb"))
+animated=settings["animate"]
+start=0
+if animated:
+    actions=list(bpy.data.actions)
+    if not actions:raise ValueError("No imported animation action")
+    start=math.ceil(min(a.frame_range[0] for a in actions))
+    stop=math.floor(max(a.frame_range[1] for a in actions))
+    if start+settings["frames"]-1>stop:raise ValueError("Animation shorter than requested preview")
+    scene.frame_set(start)
+
 meshes=[o for o in bpy.context.scene.objects if o.type=="MESH"]
 if not meshes:raise ValueError("No imported mesh")
 points=[o.matrix_world @ Vector(c) for o in meshes for c in o.bound_box]
@@ -31,6 +44,7 @@ scene=bpy.context.scene
 scene.render.engine="CYCLES"
 scene.cycles.device="CPU"
 scene.cycles.use_denoising=False
+scene.cycles.use_animated_seed=False
 scene.cycles.samples=settings["samples"]
 scene.render.resolution_x,scene.render.resolution_y=settings["resolution"]
 scene.render.resolution_percentage=100
@@ -55,20 +69,26 @@ for i,(direction,energy) in enumerate((((2,-4,5),1000),((-3,-1,2),650),((2,3,4),
     obj.rotation_euler=(center-obj.location).to_track_quat("-Z","Y").to_euler()
 frames=settings["frames"]
 base=Vector((2.8,-4,2.4))*span
+pose_signatures=set()
+rigs=[o for o in scene.objects if o.type=="ARMATURE"]
 for i in range(frames):
+    if animated:
+        scene.frame_set(start+i)
+        # Track actual imported pose matrices independently of rendered pixel noise.
+        pose_signatures.add(tuple(round(v,6) for o in rigs for bone in o.pose.bones for row in bone.matrix for v in row))
     angle=math.radians(settings["orbit_degrees"])*i/max(1,frames-1)
     x,y,z=base
     camera.location=center+Vector((x*math.cos(angle)-y*math.sin(angle),x*math.sin(angle)+y*math.cos(angle),z))
     camera.rotation_euler=(center-camera.location).to_track_quat("-Z","Y").to_euler()
     scene.render.filepath=str(root/("preview.png" if frames==1 else f"frame_{i:03d}.png"))
     bpy.ops.render.render(write_still=True)
-(root/"report.json").write_text(json.dumps({"mesh_objects":len(meshes),"vertices":sum(len(o.data.vertices) for o in meshes)}))
+(root/"report.json").write_text(json.dumps({"mesh_objects":len(meshes),"vertices":sum(len(o.data.vertices) for o in meshes),"armature_objects":len(rigs),"animated_pose_frames":len(pose_signatures) if rigs else 0}))
 """
 
 
 def render_glb_character_preview(asset_path, *, expected_sha256=None, output_path=None,
                                  resolution=(96,96), samples=2, timeout=60,
-                                 max_asset_bytes=64*1024*1024,frames=1,fps=24,orbit_degrees=45):
+                                 max_asset_bytes=64*1024*1024,frames=1,fps=24,orbit_degrees=45,animate=False):
     """Import and render one trusted local GLB, without overwriting outputs.
 
     A private snapshot is checked before Blender; external buffers and images
@@ -80,7 +100,8 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
         type(max_asset_bytes) is not int or not 20<=max_asset_bytes<=64*1024*1024):
         raise ValueError("Invalid GLB preview budget")
     if (type(frames) is not int or not 1<=frames<=24 or type(fps) is not int or not 24<=fps<=60 or
-        type(orbit_degrees) not in (int,float) or not 1<=abs(orbit_degrees)<=360 or
+        type(animate) is not bool or (animate and frames<2) or
+        type(orbit_degrees) not in (int,float) or not (0 if animate else 1)<=abs(orbit_degrees)<=360 or
         frames*resolution[0]*resolution[1]*samples>10000000):
         raise ValueError("Invalid GLB turntable budget")
     target=Path(output_path) if output_path is not None else None
@@ -101,6 +122,8 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
         not isinstance(data.get("images",[]),list) or
         any(not isinstance(v,dict) or "uri" in v for v in data["buffers"]+data.get("images",[]))):
         raise ValueError("GLB requires self-contained mesh resources")
+    if animate and (not isinstance(data.get("animations"),list) or len(data["animations"])!=1):
+        raise ValueError("Animation preview requires exactly one GLB animation")
     accessors=data.get("accessors",[])
     if not isinstance(accessors,list) or any(not isinstance(a,dict) or type(a.get("count")) is not int or not 1<=a["count"]<=500000 for a in accessors) or sum(a["count"] for a in accessors)>2000000:
         raise ValueError("GLB accessor budget exceeded")
@@ -110,7 +133,7 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
         root=Path(d)
         (root/"character.glb").write_bytes(raw)
         del raw
-        (root/"settings.json").write_text(json.dumps({"resolution":list(resolution),"samples":samples,"frames":frames,"orbit_degrees":orbit_degrees}))
+        (root/"settings.json").write_text(json.dumps({"resolution":list(resolution),"samples":samples,"frames":frames,"orbit_degrees":orbit_degrees,"fps":fps,"animate":animate}))
         script=root/"preview.py";script.write_text(_SCRIPT)
         subprocess.run([exe,"-b","-t","2","--factory-startup","--disable-autoexec","--python-exit-code","1",
                         "--python",str(script),"--",str(root)],capture_output=True,check=True,timeout=timeout)
@@ -137,6 +160,6 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
                 "-show_entries","stream=codec_name,width,height,avg_frame_rate,nb_read_frames,pix_fmt","-of","json",str(output)],timeout=timeout))["streams"][0]
             actual=(probe["codec_name"],probe["width"],probe["height"],Fraction(probe["avg_frame_rate"]),int(probe["nb_read_frames"]),probe["pix_fmt"])
             if actual!=("h264",*resolution,Fraction(fps),frames,"yuv420p"):raise ValueError("Unexpected GLB turntable stream")
-            report.update(frames=frames,fps=fps,orbit_degrees=orbit_degrees,unique_rgb_frames=len(hashes),encoded_bytes=output.stat().st_size,codec="h264")
+            report.update(frames=frames,fps=fps,orbit_degrees=orbit_degrees,animated=animate,unique_rgb_frames=len(hashes),encoded_bytes=output.stat().st_size,codec="h264")
         if target is not None:report["publication"]=_publish_verified_mp4(output,target)
         return report
