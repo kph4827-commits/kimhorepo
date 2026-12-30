@@ -815,12 +815,13 @@ def segmented_motion_speed_report(contract,windows,*,scene_limits=None,**limits)
 
 
 
-def segmented_hand_contacts(contract,windows,*,radius=.12,max_events=64):
+def segmented_hand_contacts(contract,windows,*,radius=.12,max_events=64,include_normal=False):
     """Continuous world-space two-hand sphere entries, excluding scene cuts.
 
     Linear interpolation between frames, not rigid-body collision response.
     Reads packed rows directly; initial overlap in each scene is an entry.
     """
+    if type(include_normal) is not bool:raise ValueError("Invalid contact normal option")
     if type(radius) not in (int,float) or not isfinite(radius) or not 0<radius<=1e4 or type(max_events) is not int or not 1<=max_events<=64:
         raise ValueError("Invalid contact budget")
     events=[];scanned=0;total=0
@@ -848,31 +849,37 @@ def segmented_hand_contacts(contract,windows,*,radius=.12,max_events=64):
                         t=cc/(-bb+sqrt(disc))
                         if 0<=t<=1:fraction=t
             if fraction is not None and len(events)<max_events:
-                if previous is None:point=_scale(_add(a,b),.5);frame=float(first+i);impact_speed=0.
+                if previous is None:point=_scale(_add(a,b),.5);frame=float(first+i);impact_speed=0.;delta=r
                 else:
                     ca=_add(pa,_scale(_sub(a,pa),fraction));cb=_add(pb,_scale(_sub(b,pb),fraction))
                     point=_scale(_add(ca,cb),.5);frame=first+i-1+fraction
                     # Closing speed along the separation normal at first contact.
                     delta=_sub(ca,cb);normal_length=sqrt(_dot(delta,delta))
                     impact_speed=max(0.,-_dot(v,delta)*part["fps"]/normal_length) if normal_length>0 else 0.
-                events.append({"scene_start_frame":first,"scene_end_frame_exclusive":last,"frame":frame,"time_seconds":frame/part["fps"],"position":list(point),"impact_speed":impact_speed})
+                event={"scene_start_frame":first,"scene_end_frame_exclusive":last,"frame":frame,"time_seconds":frame/part["fps"],"position":list(point),"impact_speed":impact_speed}
+                if include_normal:
+                    # From secondary toward primary at impact; coincident
+                    # initial overlap has no defined direction (omit normal).
+                    normal=_unit(delta)
+                    if normal is not None:event["normal"]=list(normal)
+                events.append(event)
             previous=(a,b,r);inside=now
     return {"schema_version":1,"fps":contract["fps"],"frames":total,"checked_pairs":scanned,"events":events}
 
 def plan_segmented_contact_effects(contract,windows,*,radius=.12,max_events=64,duration_frames=3,
-                                   source_id="contact_effect",gain_milli=1000,pan_extent=None,reference_impact_speed=None,include_vfx_envelope=False):
+                                   source_id="contact_effect",gain_milli=1000,pan_extent=None,reference_impact_speed=None,include_vfx_envelope=False,include_contact_normal=False):
     """Translate a single swept contact scan into scene-bounded audio/VFX intents.
 
     The audio events match story audio cue schema; VFX retain fractional contact
     frame and world-space center. No synthesized sound or collision force.
     """
-    if (type(include_vfx_envelope) is not bool or type(duration_frames) is not int or not 1<=duration_frames<=24 or
+    if (type(include_contact_normal) is not bool or type(include_vfx_envelope) is not bool or type(duration_frames) is not int or not 1<=duration_frames<=24 or
         not isinstance(source_id,str) or not 1<=len(source_id)<=128 or
         type(gain_milli) is not int or not 0<=gain_milli<=2000 or
         (pan_extent is not None and (type(pan_extent) not in (int,float) or not isfinite(pan_extent) or pan_extent<=0)) or
         (reference_impact_speed is not None and (type(reference_impact_speed) not in (int,float) or not isfinite(reference_impact_speed) or reference_impact_speed<=0))):
         raise ValueError("Invalid contact effect options")
-    contacts=segmented_hand_contacts(contract,windows,radius=radius,max_events=max_events)
+    contacts=segmented_hand_contacts(contract,windows,radius=radius,max_events=max_events,include_normal=include_contact_normal)
     audio=[];vfx=[]
     for i,event in enumerate(contacts["events"]):
         start=int(event["frame"]+.5)
@@ -883,6 +890,7 @@ def plan_segmented_contact_effects(contract,windows,*,radius=.12,max_events=64,d
         if pan_extent is not None:
             audio[-1]["pan_milli"]=round(1000*max(-1,min(1,event["position"][0]/pan_extent)))
         vfx.append({"id":eid,"start_frame":start,"end_frame_exclusive":end,"contact_frame":event["frame"],"position":event["position"],"effect":"contact_flash"})
+        if "normal" in event:vfx[-1]["normal"]=event["normal"]
         if reference_impact_speed is not None:
             intensity=round(1000*min(1,event["impact_speed"]/reference_impact_speed))
             vfx[-1].update(intensity_milli=intensity,impact_speed=event["impact_speed"])

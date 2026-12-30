@@ -128,3 +128,17 @@ class SegmentedHandContacts(unittest.TestCase):
         for normal in ([0,0,0],[1,2],None,[float("nan"),0,0]):
             with self.assertRaises(ValueError):
                 a.sample_contact_particles({**plan,"vfx_events":[{**event,"normal":normal}]},1)
+
+    def test_automatic_contact_normal_packed_parity_and_coincident_fallback(self):
+        from video_engine.arm_ik3d import plan_segmented_contact_effects,sample_contact_particle_window
+        def rows(xs):return [dict(shoulder=[0,0,0],elbow=[0,0,0],hand=[x,0,0],clamped=False) for x in xs]
+        c=dict(schema_version=1,fps=24,poses=rows([-1,1,0,0]),secondary_poses=rows([1,-1,0,0]))
+        opts=dict(radius=.2,include_contact_normal=True)
+        for m in (c,pack_motion_contract(c)):
+            plan=plan_segmented_contact_effects(m,[(0,2),(2,4)],**opts)
+            self.assertEqual(plan["vfx_events"][0]["normal"],[-1.,0.,0.])
+            self.assertNotIn("normal",plan["vfx_events"][1])
+            self.assertNotIn("normal",plan_segmented_contact_effects(m,[(0,2),(2,4)])["vfx_events"][0])
+            window=sample_contact_particle_window(plan,0,2,gravity=0)
+            self.assertTrue(all(p["position"][0]<=1e-9 for p in window["particle_frames"][1]["particles"]))
+        with self.assertRaises(ValueError):plan_segmented_contact_effects(c,[(0,4)],include_contact_normal=1)
