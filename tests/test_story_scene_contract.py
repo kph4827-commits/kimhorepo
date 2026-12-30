@@ -345,3 +345,18 @@ class SceneContractTests(unittest.TestCase):
         for bad in (-1,True,10):
             with self.assertRaisesRegex(ValueError,"static run limit"):
                 plan_scene_action_motion_limits(jobs,{sid:[{**authored[sid][0],"max_static_run":bad}]})
+
+    def test_action_repair_selects_original_jobs_once_and_clips_context(self):
+        from video_engine.story_scene_contract import build_frame_scene_contract,scene_render_jobs,plan_scene_action_repair_jobs
+        contract=build_frame_scene_contract(["A"],[Scene(Shot("one",1),("A",)),Scene(Shot("two",.5),("A",))])
+        a,b=[s["id"] for s in contract["scenes"]];jobs=scene_render_jobs(contract,max_frames_per_job=6)
+        repair=[{"scene_id":a,"start_frame":10,"end_frame_exclusive":13,"causes":["static_run"]},
+                {"scene_id":a,"start_frame":12,"end_frame_exclusive":14,"causes":["insufficient_motion"]}]
+        plan=plan_scene_action_repair_jobs(jobs,repair,context_frames=1)
+        self.assertEqual(plan["selected_job_ids"],[j["id"] for j in jobs[1:3]])
+        self.assertEqual((plan["selected_frames"],plan["unselected_frames"]),(12,24))
+        edge=plan_scene_action_repair_jobs(jobs,[{"scene_id":b,"start_frame":24,"end_frame_exclusive":26,"causes":["excess_motion"]}],context_frames=4)
+        self.assertEqual(edge["selected_job_ids"],[jobs[4]["id"]])
+        self.assertEqual(plan_scene_action_repair_jobs(jobs,[])["selected_frames"],0)
+        with self.assertRaisesRegex(ValueError,"repair window range"):plan_scene_action_repair_jobs(jobs,[{**repair[0],"end_frame_exclusive":25}])
+        with self.assertRaisesRegex(ValueError,"repair job IDs"):plan_scene_action_repair_jobs([{**j,"id":"duplicate"} for j in jobs],repair)

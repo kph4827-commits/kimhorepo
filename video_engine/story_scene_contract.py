@@ -878,3 +878,47 @@ def plan_scene_action_motion_limits(jobs,authored_windows,*,static_thresholds=No
         limits[sid]={"action_windows":prepared}
     for sid,value in (static_thresholds or {}).items():limits.setdefault(sid,{})["static_threshold"]=value
     return {"scene_review":review,"scene_motion_limits":limits}
+
+
+def plan_scene_action_repair_jobs(jobs,repair_windows,*,context_frames=0,max_total_frames=768):
+    """Select original render jobs overlapping failed absolute scene windows.
+
+    Output is a planning contract, not a rerender or a guarantee that cached
+    outputs remain valid. Optional context is clipped to the same scene.
+    Other delivery failures (audio, resolution, overall quality) are not
+    covered by this action-window-only repair plan.
+    """
+    from itertools import islice
+    if type(context_frames) is not int or not 0<=context_frames<=24:raise ValueError("Invalid repair context frames")
+    rows=list(islice(jobs,33));review=scene_review_windows(rows,max_total_frames=max_total_frames)
+    scenes={r["scene_id"]:r for r in review["windows"]}
+    if len(scenes)!=len(review["windows"]) or not isinstance(repair_windows,(list,tuple)) or len(repair_windows)>1024:raise ValueError("Invalid action repair windows")
+    ids=[r.get("id") for r in rows]
+    if any(not isinstance(i,str) or not i or len(i)>128 for i in ids) or len(set(ids))!=len(ids):raise ValueError("Invalid repair job IDs")
+    ranges={};seen=set()
+    allowed={"incomplete_pairs","insufficient_motion","excess_motion","static_run"}
+    for row in repair_windows:
+        if not isinstance(row,dict) or set(row)!={"scene_id","start_frame","end_frame_exclusive","causes"}:raise ValueError("Invalid action repair window")
+        sid,a,b,causes=(row[k] for k in ("scene_id","start_frame","end_frame_exclusive","causes"))
+        if not isinstance(sid,str) or sid not in scenes or type(a) is not int or type(b) is not int or not isinstance(causes,list) or not causes or any(not isinstance(c,str) or c not in allowed for c in causes) or len(set(causes))!=len(causes):raise ValueError("Invalid action repair window")
+        scene=scenes[sid];lo,hi=scene["start_frame"],scene["end_frame_exclusive"]
+        key=(sid,a,b)
+        if not lo<=a<b<=hi or b-a<2 or key in seen:raise ValueError("Invalid action repair window range")
+        seen.add(key);ranges.setdefault(sid,[]).append((max(lo,a-context_frames),min(hi,b+context_frames)))
+    # Merge overlapping context ranges once per scene, then walk ordered jobs.
+    for sid,items in ranges.items():
+        merged=[]
+        for lo,hi in sorted(items):
+            if merged and lo<=merged[-1][1]:merged[-1][1]=max(merged[-1][1],hi)
+            else:merged.append([lo,hi])
+        ranges[sid]=merged
+    selected=[];reused=[];selected_frames=0;cursor={}
+    for job in rows:
+        sid=job["scene_id"];a,b=job["start_frame"],job["end_frame_exclusive"]
+        spans=ranges.get(sid,[]);i=cursor.get(sid,0)
+        while i<len(spans) and spans[i][1]<=a:i+=1
+        cursor[sid]=i
+        if i<len(spans) and spans[i][0]<b:selected.append(job["id"]);selected_frames+=job["frames"]
+        else:reused.append(job["id"])
+    return {"schema_version":1,"fps":review["fps"],"frames":review["frames"],"repair_windows":len(repair_windows),
+            "selected_job_ids":selected,"unselected_job_ids":reused,"selected_frames":selected_frames,"unselected_frames":review["frames"]-selected_frames}
