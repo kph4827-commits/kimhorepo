@@ -84,3 +84,10 @@ class DecodedQualityTests(unittest.TestCase):
             short=q.validate_render_delivery(p,action_static_span_limit=1,**opts)
             self.assertEqual(short["localized_action_repair_windows"],[])
             self.assertTrue(short["inspection"]["scene_motion"][0]["action_windows"][0]["static_repair_spans_truncated"])
+
+            # Two failed static runs have four candidate pairs. A deficit of
+            # two can be repaired locally; a larger deficit cannot.
+            mixed={"a":{"action_windows":[{"start_frame":0,"end_frame_exclusive":12,"max_static_run":1,"min_active_pairs":9}]}}
+            both=q.validate_render_delivery(p,action_static_span_limit=4,**{**opts,"scene_motion_limits":mixed})
+            self.assertEqual(both["action_repair_windows"][0]["causes"],["insufficient_motion","static_run"])
+            self.assertEqual(both["localized_action_repair_windows"],r["localized_action_repair_windows"])

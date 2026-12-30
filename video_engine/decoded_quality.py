@@ -537,8 +537,14 @@ def validate_render_delivery(path,*,width,height,frames,fps,max_dark_fraction=0.
                         # Retain the entire failed window for repair, since a
                         # longest-run locator alone may miss additional freezes.
                         action_repairs.append({"scene_id":sid,"start_frame":window["start_frame"],"end_frame_exclusive":window["end_frame_exclusive"],"causes":causes})
-                        if causes==["static_run"] and window.get("static_repair_spans") and not window.get("static_repair_spans_truncated",True):
-                            localized.append({"scene_id":sid,"source_start_frame":window["start_frame"],"source_end_frame_exclusive":window["end_frame_exclusive"],"spans":window["static_repair_spans"]})
+                        spans=window.get("static_repair_spans")
+                        # A simultaneous motion deficit can be localized only
+                        # if the complete violating static spans contain enough
+                        # candidate pairs to cover that deficit. Final actual
+                        # delivery verification remains mandatory.
+                        deficit=max(0,window["min_active_pairs"]-window["active_pairs"])
+                        if causes in (["static_run"],["insufficient_motion","static_run"]) and spans and not window.get("static_repair_spans_truncated",True) and sum(b-a-1 for a,b in spans)>=deficit:
+                            localized.append({"scene_id":sid,"source_start_frame":window["start_frame"],"source_end_frame_exclusive":window["end_frame_exclusive"],"spans":spans})
                 if set(limit)<={"static_threshold","action_windows"}:continue
                 if value is None or measured["pairs"]!=measured["end_frame_exclusive"]-measured["start_frame"]-1 or not limit.get("min_mean_change",0)<=value<=limit.get("max_mean_change",1) or not limit.get("min_peak_change",0)<=measured["peak_change"]<=limit.get("max_peak_change",1) or measured["static_fraction"]>limit.get("max_static_fraction",1) or measured["max_static_run"]>limit.get("max_static_run",frames) or not limit.get("min_active_run",0)<=measured["max_active_run"]<=limit.get("max_active_run",frames):
                     reasons.append("scene_motion:"+sid)
