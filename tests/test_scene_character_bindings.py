@@ -81,6 +81,7 @@ class SceneCharacterBindingTests(unittest.TestCase):
                   "buffers":[{"byteLength":96}],"scene":0,"scenes":[{"nodes":[0,1]}]}
             if req["seed"]==2:data["nodes"][0]["skin"]=3
             if req["seed"]==3:data["accessors"][2]["count"]=2
+            if req["seed"]==4:data["bufferViews"][2]["byteOffset"]=60
             raw=json.dumps(data).encode();raw+=b" "*(-len(raw)%4)
             binary=struct.pack("<9f",0,0,0,1,0,0,0,1,0)+bytes(12)+struct.pack("<12f",*([1,0,0,0]*3))
             payload=struct.pack("<I4s",len(raw),b"JSON")+raw+struct.pack("<I4s",len(binary),b"BIN\0")+binary
@@ -94,6 +95,8 @@ class SceneCharacterBindingTests(unittest.TestCase):
             self.assertFalse(broken["glb_capabilities"]["rig_metadata_present"])
             inconsistent=c.materialize_character_assets(d,"character_b","mechanic",3,**opts)
             self.assertFalse(inconsistent["glb_capabilities"]["rig_metadata_present"])
+            with self.assertRaisesRegex(ValueError,"rig metadata"):
+                c.materialize_character_assets(d,"character_b","mechanic",4,**opts,require_rig_metadata=True)
             bindings={"character_a":a["cache_key"],"character_b":b["cache_key"]}
             with patch.object(c,"_glb_capabilities",wraps=c._glb_capabilities) as check:
                 r=c.bind_scene_character_assets(d,self.contract,bindings,require_rig_metadata=True)

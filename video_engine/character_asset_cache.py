@@ -116,12 +116,27 @@ def _check_format(path):
 
 
 def _glb_capabilities(data):
-    """Conservative metadata contract: skin linked to a mesh and valid joints.
+    """Conservative metadata contract: linked skin, joints, dense binary ranges.
     Does not certify vertex weights, hierarchy, or quality of motion.
     """
     nodes=data.get("nodes",[]);skins=data.get("skins",[]);meshes=data["meshes"]
     def index(value,rows):
         return type(value) is int and 0<=value<len(rows)
+    views=data.get("bufferViews",[]);buffer_bytes=data["buffers"][0]["byteLength"]
+    def fits(accessor):
+        # Dense supported accessor layout only; reject sparse/invalid bounds.
+        if "sparse" in accessor or not isinstance(views,list) or not index(accessor.get("bufferView"),views):return False
+        view=views[accessor["bufferView"]]
+        if not isinstance(view,dict) or type(view.get("buffer")) is not int or view["buffer"]!=0:return False
+        component={5121:1,5123:2,5126:4}.get(accessor.get("componentType"))
+        width={"VEC3":3,"VEC4":4}.get(accessor.get("type"))
+        if component is None or width is None:return False
+        elem=component*width;start=view.get("byteOffset",0);length=view.get("byteLength")
+        offset=accessor.get("byteOffset",0);stride=view.get("byteStride",elem)
+        if any(type(v) is not int for v in (start,length,offset,stride)) or min(start,offset)<0 or length<1:return False
+        if start+length>buffer_bytes or (start+offset)%component or stride<elem or stride%component:return False
+        if "byteStride" in view and (stride%4 or not 4<=stride<=252):return False
+        return offset+(accessor["count"]-1)*stride+elem<=length
     linked=set();joint_nodes=set()
     if isinstance(nodes,list) and isinstance(skins,list):
         for node in nodes:
@@ -140,7 +155,7 @@ def _glb_capabilities(data):
                 if not all(index(attrs.get(k),accessors) for k in ("POSITION","JOINTS_0","WEIGHTS_0")):return False
                 position,joint,weight=(accessors[attrs[k]] for k in ("POSITION","JOINTS_0","WEIGHTS_0"))
                 if not all(isinstance(a,dict) and type(a.get("count")) is int and a["count"]>0 for a in (position,joint,weight)):return False
-                return (position["count"]==joint["count"]==weight["count"] and
+                return (all(fits(a) for a in (position,joint,weight)) and position["count"]==joint["count"]==weight["count"] and
                     position.get("type")=="VEC3" and position.get("componentType")==5126 and
                     joint.get("type")=="VEC4" and joint.get("componentType") in (5121,5123) and
                     weight.get("type")=="VEC4" and (weight.get("componentType")==5126 or
