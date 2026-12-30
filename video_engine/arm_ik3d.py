@@ -905,7 +905,7 @@ def plan_segmented_contact_effects(contract,windows,*,radius=.12,max_events=64,d
     return {"schema_version":1,"fps":contacts["fps"],"frames":contacts["frames"],"checked_pairs":contacts["checked_pairs"],"audio_events":audio,"vfx_events":vfx}
 
 
-def sample_contact_particle_window(plan,start_frame,end_frame_exclusive,*,particles_per_event=8,speed=3.,gravity=9.81,max_particles=512,speed_variation=0.,world_transform=None,gravity_axis="z",gravity_space="local",launch_drag=0.):
+def sample_contact_particle_window(plan,start_frame,end_frame_exclusive,*,particles_per_event=8,speed=3.,gravity=9.81,max_particles=512,speed_variation=0.,world_transform=None,gravity_axis="z",gravity_space="local",launch_drag=0.,max_particle_life_frames=None):
     """Sample original contact sparks for a bounded half-open render window.
 
     Validate events and calculate stable golden-angle directions once per
@@ -915,6 +915,7 @@ def sample_contact_particle_window(plan,start_frame,end_frame_exclusive,*,partic
     before gravity and the optional world transform. World-space gravity
     applies acceleration after the axis/scale transform; local is the legacy default.
     Optional launch_drag damps initial launch velocity (inverse seconds); gravity is unchanged.
+    max_particle_life_frames optionally shortens each effect and its fade.
     """
     if (not isinstance(plan,dict) or type(plan.get("schema_version")) is not int or plan["schema_version"]!=1 or
         type(plan.get("fps")) is not int or not 24<=plan["fps"]<=60 or type(plan.get("frames")) is not int or
@@ -926,6 +927,7 @@ def sample_contact_particle_window(plan,start_frame,end_frame_exclusive,*,partic
         raise ValueError("Invalid contact particle sampling settings")
     if type(speed_variation) not in (int,float) or not isfinite(speed_variation) or not 0<=speed_variation<=1 or gravity_axis not in ("x","y","z"):
         raise ValueError("Invalid particle trajectory settings")
+    if max_particle_life_frames is not None and (type(max_particle_life_frames) is not int or not 1<=max_particle_life_frames<=24):raise ValueError("Invalid particle lifetime")
     if type(launch_drag) not in (int,float) or not isfinite(launch_drag) or not 0<=launch_drag<=100:raise ValueError("Invalid launch drag")
     if gravity_space not in ("local","world"):raise ValueError("Invalid gravity space")
     gravity_index=("x","y","z").index(gravity_axis)
@@ -960,6 +962,7 @@ def sample_contact_particle_window(plan,start_frame,end_frame_exclusive,*,partic
             if not isinstance(e["normal"],(list,tuple)):raise ValueError("Invalid contact particle normal")
             normal=_unit(_vec(e["normal"]))
             if normal is None:raise ValueError("Invalid contact particle normal")
+        if max_particle_life_frames is not None:b=min(b,a+max_particle_life_frames)
         if strength and a<end_frame_exclusive and b>start_frame:active.append((e["id"],a,b,strength,pos,normal))
     directions=[]
     if active:
@@ -1003,8 +1006,45 @@ def sample_contact_particle_window(plan,start_frame,end_frame_exclusive,*,partic
     return {"schema_version":1,"fps":fps,"start_frame":start_frame,"end_frame_exclusive":end_frame_exclusive,"particle_frames":samples}
 
 
-def sample_contact_particles(plan,frame,*,particles_per_event=8,speed=3.,gravity=9.81,max_particles=512,speed_variation=0.,world_transform=None,gravity_axis="z",gravity_space="local",launch_drag=0.):
+def sample_contact_particles(plan,frame,*,particles_per_event=8,speed=3.,gravity=9.81,max_particles=512,speed_variation=0.,world_transform=None,gravity_axis="z",gravity_space="local",launch_drag=0.,max_particle_life_frames=None):
     """Sample one frame through the same window sampler."""
     if type(frame) is not int:raise ValueError("Invalid contact particle sampling settings")
     return sample_contact_particle_window(plan,frame,frame+1,particles_per_event=particles_per_event,
-        speed=speed,gravity=gravity,max_particles=max_particles,speed_variation=speed_variation,world_transform=world_transform,gravity_axis=gravity_axis,gravity_space=gravity_space,launch_drag=launch_drag)["particle_frames"][0]
+        speed=speed,gravity=gravity,max_particles=max_particles,speed_variation=speed_variation,world_transform=world_transform,gravity_axis=gravity_axis,gravity_space=gravity_space,launch_drag=launch_drag,max_particle_life_frames=max_particle_life_frames)["particle_frames"][0]
+
+
+def summarize_contact_particle_bounds(window,*,padding=0.):
+    """Bound visible sampled particles in world coordinates for camera planning.
+
+    One streaming pass, no lists of copied coordinates. A caller chooses
+    padding for the actual spark mesh radius; this is a point-cloud bound.
+    """
+    if (type(padding) not in (int,float) or not isfinite(padding) or not 0<=padding<=10000 or
+        not isinstance(window,dict) or type(window.get("schema_version")) is not int or window["schema_version"]!=1 or
+        type(window.get("fps")) is not int or not 24<=window["fps"]<=60):
+        raise ValueError("Invalid particle bounds request")
+    a,b=window.get("start_frame"),window.get("end_frame_exclusive");rows=window.get("particle_frames")
+    if (type(a) is not int or type(b) is not int or not 0<=a<b or b-a>24 or not isinstance(rows,list) or len(rows)!=b-a):
+        raise ValueError("Invalid particle bounds window")
+    lo=hi=None;visible=0;active_frames=0
+    for i,row in enumerate(rows):
+        if (not isinstance(row,dict) or type(row.get("schema_version")) is not int or row["schema_version"]!=1 or
+            type(row.get("frame")) is not int or row["frame"]!=a+i or type(row.get("fps")) is not int or row["fps"]!=window["fps"] or
+            not isinstance(row.get("particles"),list) or len(row["particles"])>2048):
+            raise ValueError("Invalid particle bounds frame")
+        active=False
+        for p in row["particles"]:
+            if (not isinstance(p,dict) or not isinstance(p.get("position"),(list,tuple)) or
+                type(p.get("opacity_milli")) is not int or not 0<=p["opacity_milli"]<=1000):
+                raise ValueError("Invalid particle bounds row")
+            xyz=p["position"];_validate_xyz(xyz)
+            if not p["opacity_milli"]:continue
+            if lo is None:lo=list(xyz);hi=list(xyz)
+            else:
+                for axis,v in enumerate(xyz):
+                    if v<lo[axis]:lo[axis]=v
+                    if v>hi[axis]:hi[axis]=v
+            visible+=1;active=True
+        active_frames+=active
+    bounds=None if lo is None else [[v-padding for v in lo],[v+padding for v in hi]]
+    return {"schema_version":1,"bounds":bounds,"visible_particle_rows":visible,"active_frames":active_frames}

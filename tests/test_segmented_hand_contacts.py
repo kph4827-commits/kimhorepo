@@ -174,3 +174,30 @@ class SegmentedHandContacts(unittest.TestCase):
         self.assertEqual(damped,sample_contact_particle_window(plan,0,8,launch_drag=8,**opts)["particle_frames"][4])
         for value in (-1,101,float("inf"),True):
             with self.assertRaisesRegex(ValueError,"launch drag"):sample_contact_particles(plan,4,launch_drag=value)
+
+    def test_particle_lifetime_caps_visible_rows_and_preserves_window_parity(self):
+        from video_engine.arm_ik3d import sample_contact_particles,sample_contact_particle_window
+        plan={"schema_version":1,"fps":24,"frames":8,"vfx_events":[{"id":"v","start_frame":0,"end_frame_exclusive":8,"position":[0,0,0]}]}
+        base=sample_contact_particle_window(plan,0,8,particles_per_event=4)
+        short=sample_contact_particle_window(plan,0,8,particles_per_event=4,max_particle_life_frames=3)
+        self.assertEqual(sum(len(r["particles"]) for r in base["particle_frames"]),28)
+        self.assertEqual(sum(len(r["particles"]) for r in short["particle_frames"]),8)
+        self.assertEqual(short["particle_frames"][1],sample_contact_particles(plan,1,particles_per_event=4,max_particle_life_frames=3))
+        self.assertEqual(short["particle_frames"][0],base["particle_frames"][0])
+        self.assertFalse(short["particle_frames"][2]["particles"])
+        for bad in (0,25,True):
+            with self.assertRaisesRegex(ValueError,"particle lifetime"):sample_contact_particles(plan,0,max_particle_life_frames=bad)
+
+    def test_particle_bounds_reuses_visible_world_rows_and_padding(self):
+        from video_engine.arm_ik3d import sample_contact_particle_window,summarize_contact_particle_bounds
+        plan={"schema_version":1,"fps":24,"frames":4,"vfx_events":[{"id":"v","start_frame":0,"end_frame_exclusive":4,"position":[1,2,3],"normal":[1,0,0]}]}
+        window=sample_contact_particle_window(plan,0,4,particles_per_event=4,gravity=0)
+        points=[p["position"] for row in window["particle_frames"] for p in row["particles"]]
+        r=summarize_contact_particle_bounds(window,padding=.1)
+        self.assertEqual(r["visible_particle_rows"],12);self.assertEqual(r["active_frames"],3)
+        for k in range(3):
+            self.assertAlmostEqual(r["bounds"][0][k],min(p[k] for p in points)-.1)
+            self.assertAlmostEqual(r["bounds"][1][k],max(p[k] for p in points)+.1)
+        self.assertIsNone(summarize_contact_particle_bounds(sample_contact_particle_window(plan,3,4))["bounds"])
+        with self.assertRaisesRegex(ValueError,"particle bounds frame"):
+            summarize_contact_particle_bounds({**window,"particle_frames":[{**window["particle_frames"][0],"frame":1}]+window["particle_frames"][1:]})
