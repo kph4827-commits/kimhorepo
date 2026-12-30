@@ -267,20 +267,23 @@ def _glb_capabilities(data,*,skin_reader=None,morph_reader=None):
     # Only expose names when every primitive has compatible dense POSITION
     # morph accessor metadata. No semantic facial-expression claim.
     morph_names=set();morph_meshes=0
-    checked_morphs=set();checked_morph_vertices=0;target_payloads=set();base_payloads=set()
+    checked_morphs=set();checked_morph_vertices=0;target_payloads=set();base_payloads=set();base_shading_payloads=set()
     def check_morph_payload(i,a):
         nonlocal checked_morph_vertices
         if i in checked_morphs:return
         count=a["count"]
         if checked_morph_vertices+count>2000000:raise ValueError("Character morph payload budget exceeded")
         stream,base=morph_reader;view=views[a["bufferView"]]
-        start=base+view.get("byteOffset",0)+a.get("byteOffset",0);stride=view.get("byteStride",12)
+        fmt=struct.Struct("<4f" if a["type"]=="VEC4" else "<3f");width=fmt.size
+        start=base+view.get("byteOffset",0)+a.get("byteOffset",0);stride=view.get("byteStride",width)
         for offset in range(0,count,1024):
-            n=min(1024,count-offset);size=(n-1)*stride+12
+            n=min(1024,count-offset);size=(n-1)*stride+width
             stream.seek(start+offset*stride);raw=stream.read(size)
             if len(raw)!=size:raise ValueError("Truncated character morph payload")
-            rows=struct.iter_unpack("<3f",raw) if stride==12 else (struct.unpack_from("<3f",raw,k*stride) for k in range(n))
-            if any(not all(map(isfinite,row)) for row in rows):raise ValueError("Non-finite character morph payload")
+            rows=fmt.iter_unpack(raw) if stride==width else (fmt.unpack_from(raw,k*stride) for k in range(n))
+            for row in rows:
+                if not all(map(isfinite,row)):raise ValueError("Non-finite character morph payload")
+                if width==16 and abs(abs(row[3])-1)>1e-6:raise ValueError("Invalid character tangent handedness")
         checked_morphs.add(i);checked_morph_vertices+=count
     accessors=data.get("accessors",[])
     if isinstance(accessors,list) and isinstance(nodes,list):
@@ -313,6 +316,17 @@ def _glb_capabilities(data,*,skin_reader=None,morph_reader=None):
                         base_index=primitive["attributes"]["POSITION"]
                         base_payloads.add(base_index);check_morph_payload(base_index,accessors[base_index])
                         count=accessors[base_index]["count"]
+                        # Strict mode also verifies optional base shading data.
+                        # Base tangent is VEC4 with handedness, morph tangent VEC3.
+                        for semantic,kind in (("NORMAL","VEC3"),("TANGENT","VEC4")):
+                            if semantic not in primitive["attributes"]:continue
+                            i=primitive["attributes"][semantic]
+                            if not index(i,accessors):raise ValueError("Invalid character base shading accessor")
+                            a=accessors[i]
+                            if (not isinstance(a,dict) or type(a.get("count")) is not int or a["count"]!=count or
+                                a.get("type")!=kind or a.get("componentType")!=5126 or not fits(a)):
+                                raise ValueError("Invalid character base shading accessor")
+                            base_shading_payloads.add(i);check_morph_payload(i,a)
                         for target in primitive["targets"]:
                             # glTF morph POSITION/NORMAL/TANGENT deltas are
                             # dense float VEC3 even when base tangents are VEC4.
@@ -327,7 +341,7 @@ def _glb_capabilities(data,*,skin_reader=None,morph_reader=None):
                                 target_payloads.add(i);check_morph_payload(i,a)
                 morph_meshes+=1;morph_names.update(names)
     result={"schema_version":1,"mesh_count":len(meshes),"linked_skin_count":len(linked),"joint_node_count":len(joint_nodes),"rig_metadata_present":bool(linked),"rig_node_hierarchy_valid":hierarchy_valid,"morph_mesh_count":morph_meshes,"morph_target_names":sorted(morph_names)}
-    if morph_reader is not None:result.update(morph_payload_valid=bool(morph_meshes),morph_accessors_checked=len(target_payloads),morph_vertices_checked=sum(accessors[i]["count"] for i in target_payloads),base_position_accessors_checked=len(base_payloads),base_position_vertices_checked=sum(accessors[i]["count"] for i in base_payloads),unique_payload_accessors_checked=len(checked_morphs))
+    if morph_reader is not None:result.update(morph_payload_valid=bool(morph_meshes),morph_accessors_checked=len(target_payloads),morph_vertices_checked=sum(accessors[i]["count"] for i in target_payloads),base_position_accessors_checked=len(base_payloads),base_position_vertices_checked=sum(accessors[i]["count"] for i in base_payloads),base_shading_accessors_checked=len(base_shading_payloads),base_shading_vertices_checked=sum(accessors[i]["count"] for i in base_shading_payloads),unique_payload_accessors_checked=len(checked_morphs))
     if skin_reader is not None:result.update(skin_weights_valid=bool(linked) and all_weights,skin_weight_vertices_checked=checked_vertices,bind_matrices_checked=checked_matrices)
     return result
 

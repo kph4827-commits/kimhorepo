@@ -233,7 +233,21 @@ class SceneCharacterBindingTests(unittest.TestCase):
             if req["seed"] in (7,8,9):
                 data["meshes"][0]["primitives"][0]["targets"][0]["NORMAL"]=0 if req["seed"]==7 else 1
             if req["seed"]==8:data["meshes"][0]["primitives"][0]["targets"][0]["TANGENT"]=99
-            raw=json.dumps(data).encode();raw+=b" "*(-len(raw)%4);binary=struct.pack("<18f",float("inf") if req["seed"]==6 else 0,0,0,1,0,0,0,1,0,0,0,0,0,0,0,0,float("nan") if req["seed"] in (4,9) else .3,0)
+            binary=struct.pack("<18f",float("inf") if req["seed"]==6 else 0,0,0,1,0,0,0,1,0,0,0,0,0,0,0,0,float("nan") if req["seed"] in (4,9) else .3,0)
+            if req["seed"]>=10:
+                attrs=data["meshes"][0]["primitives"][0]["attributes"]
+                def add_shading(name,kind,values):
+                    nonlocal binary
+                    raw_values=struct.pack("<"+"f"*len(values),*values)
+                    data["bufferViews"].append({"buffer":0,"byteOffset":len(binary),"byteLength":len(raw_values)})
+                    attrs[name]=len(data["accessors"])
+                    data["accessors"].append({"bufferView":len(data["bufferViews"])-1,"type":kind,"componentType":5126,"count":3})
+                    binary+=raw_values
+                add_shading("NORMAL","VEC3",[0,0,float("nan") if req["seed"]==11 else 1]*3)
+                add_shading("TANGENT","VEC4",[1,0,0,0 if req["seed"]==12 else -1]*3)
+                if req["seed"]==13:attrs["TANGENT"]=1
+                data["buffers"][0]["byteLength"]=len(binary)
+            raw=json.dumps(data).encode();raw+=b" "*(-len(raw)%4)
             body=struct.pack("<I4s",len(raw),b"JSON")+raw+struct.pack("<I4s",len(binary),b"BIN\0")+binary
             (root/"character.glb").write_bytes(struct.pack("<4sII",b"glTF",2,12+len(body))+body)
         with tempfile.TemporaryDirectory() as d:
@@ -268,4 +282,11 @@ class SceneCharacterBindingTests(unittest.TestCase):
             reused=c.materialize_character_assets(d,"character_a","original",7,**opts,required_morph_targets=["Smile"])
             self.assertEqual(reused["glb_capabilities"]["morph_accessors_checked"],2)
             self.assertEqual(reused["glb_capabilities"]["unique_payload_accessors_checked"],2)
-            self.assertEqual(calls,[1,2,3,4,4,5,6,9,8,7])
+            good=c.materialize_character_assets(d,"character_a","original",10,**opts,required_morph_targets=["Smile"])
+            self.assertEqual(good["glb_capabilities"]["base_shading_accessors_checked"],2)
+            self.assertEqual(good["glb_capabilities"]["base_shading_vertices_checked"],6)
+            self.assertEqual(good["glb_capabilities"]["unique_payload_accessors_checked"],4)
+            for seed,message in ((11,"Non-finite"),(12,"tangent handedness"),(13,"base shading accessor")):
+                with self.assertRaisesRegex(ValueError,message):
+                    c.materialize_character_assets(d,"character_a","original",seed,**opts,required_morph_targets=["Smile"])
+            self.assertEqual(calls,[1,2,3,4,4,5,6,9,8,7,10,11,12,13])
