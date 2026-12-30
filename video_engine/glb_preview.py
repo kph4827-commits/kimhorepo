@@ -167,7 +167,7 @@ scene.camera=camera
 frames=settings["frames"]
 def place_camera(i):
     target=center+Vector(target_track[i] if target_track else settings["camera_target_offset"])*span
-    angle=math.radians(settings["orbit_degrees"])*i/max(1,frames-1)
+    angle=math.radians(settings["orbit_angles"][i])
     x,y,z=base
     camera.location=target+Vector((x*math.cos(angle)-y*math.sin(angle),x*math.sin(angle)+y*math.cos(angle),z))
     camera.rotation_euler=(target-camera.location).to_track_quat("-Z","Y").to_euler()
@@ -250,9 +250,19 @@ for i in range(frames):
 """
 
 
+def _glb_orbit_angles(frames,orbit_degrees,offset=0,total_frames=None):
+    """One global linear orbit timeline shared by planning and rendering."""
+    if (type(frames) is not int or not 1<=frames<=24 or type(orbit_degrees) not in (int,float) or not math.isfinite(orbit_degrees) or abs(orbit_degrees)>360 or
+        type(offset) is not int or offset<0 or (total_frames is not None and (type(total_frames) is not int or not 2<=total_frames<=100000))):
+        raise ValueError("Invalid GLB orbit frame window")
+    total=frames if total_frames is None else total_frames
+    if offset+frames>total:raise ValueError("Invalid GLB orbit frame window")
+    return [orbit_degrees*i/max(1,total-1) for i in range(offset,offset+frames)]
+
+
 def render_glb_character_preview(asset_path, *, expected_sha256=None, output_path=None,
                                  resolution=(96,96), samples=2, timeout=60,
-                                 max_asset_bytes=64*1024*1024,frames=1,fps=24,orbit_degrees=45,animate=False,animation_offset_frames=0,expression_plan=None,particle_window=None,max_job_raw_rgb_bytes=None,max_job_pixel_samples=None,camera_bounds=None,lighting_preset="studio",material_mode="original",camera_view="three_quarter",camera_target_offset=(0.,0.,0.),camera_target_track=None,camera_min_margin=None,verify_fixed_camera_bounds=False,include_particle_camera_bounds=False,camera_fit_margin=None,camera_ortho_scale=None):
+                                 max_asset_bytes=64*1024*1024,frames=1,fps=24,orbit_degrees=45,animate=False,animation_offset_frames=0,expression_plan=None,particle_window=None,max_job_raw_rgb_bytes=None,max_job_pixel_samples=None,camera_bounds=None,lighting_preset="studio",material_mode="original",camera_view="three_quarter",camera_target_offset=(0.,0.,0.),camera_target_track=None,camera_min_margin=None,verify_fixed_camera_bounds=False,include_particle_camera_bounds=False,camera_fit_margin=None,camera_ortho_scale=None,orbit_frame_offset=0,orbit_total_frames=None):
     """Import and render one trusted local GLB, without overwriting outputs.
 
     A private snapshot is checked before Blender; external buffers and images
@@ -267,6 +277,8 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
     sphere radius; fixed camera bounds remain caller-controlled.
     Optional fit margin adjusts orthographic scale over all projected corners.
     Reuse a measured explicit scale across jobs to avoid shot zoom jumps.
+    Optional orbit_frame_offset/orbit_total_frames preserve one scene orbit
+    timeline across split render jobs rather than restarting its angle.
     Particle windows use Blender world coordinates and 128 visible sparks
     per frame at most. This is a bounded preview, not a full untrusted-file sandbox.
     """
@@ -293,6 +305,7 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
         type(orbit_degrees) not in (int,float) or not (0 if animate or expression_plan is not None or particle_window is not None or camera_target_track is not None else 1)<=abs(orbit_degrees)<=360 or
         frames*resolution[0]*resolution[1]*samples>10000000):
         raise ValueError("Invalid GLB turntable budget")
+    orbit_angles=_glb_orbit_angles(frames,orbit_degrees,orbit_frame_offset,orbit_total_frames)
     if camera_target_track is not None:
         if (not isinstance(camera_target_track,(list,tuple)) or len(camera_target_track)!=frames or
             any(not valid_offset(row) for row in camera_target_track) or any(camera_target_offset)):
@@ -399,7 +412,7 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
         root=Path(d)
         (root/"character.glb").write_bytes(raw)
         del raw
-        (root/"settings.json").write_text(json.dumps({"resolution":list(resolution),"samples":samples,"frames":frames,"orbit_degrees":orbit_degrees,"fps":fps,"animate":animate,"animation_offset_frames":animation_offset_frames,"expression_tracks":expression_tracks,"particle_frames":particle_frames,"camera_bounds":camera_bounds,"lighting_preset":lighting_preset,"material_mode":material_mode,"camera_view":camera_view,"camera_target_offset":list(camera_target_offset),"camera_target_track":camera_target_track,"camera_min_margin":camera_min_margin,"camera_fit_margin":camera_fit_margin,"camera_ortho_scale":camera_ortho_scale,"verify_fixed_camera_bounds":verify_fixed_camera_bounds,"spark_radius_fraction":_SPARK_RADIUS_FRACTION,"particle_envelope":list(particle_envelopes.values())}))
+        (root/"settings.json").write_text(json.dumps({"resolution":list(resolution),"samples":samples,"frames":frames,"orbit_degrees":orbit_degrees,"orbit_angles":orbit_angles,"fps":fps,"animate":animate,"animation_offset_frames":animation_offset_frames,"expression_tracks":expression_tracks,"particle_frames":particle_frames,"camera_bounds":camera_bounds,"lighting_preset":lighting_preset,"material_mode":material_mode,"camera_view":camera_view,"camera_target_offset":list(camera_target_offset),"camera_target_track":camera_target_track,"camera_min_margin":camera_min_margin,"camera_fit_margin":camera_fit_margin,"camera_ortho_scale":camera_ortho_scale,"verify_fixed_camera_bounds":verify_fixed_camera_bounds,"spark_radius_fraction":_SPARK_RADIUS_FRACTION,"particle_envelope":list(particle_envelopes.values())}))
         script=root/"preview.py";script.write_text(_SCRIPT)
         subprocess.run([exe,"-b","-t","2","--factory-startup","--disable-autoexec","--python-exit-code","1",
                         "--python",str(script),"--",str(root)],capture_output=True,check=True,timeout=timeout)
@@ -416,7 +429,7 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
         info=json.loads((root/"report.json").read_text())
         info["particle_bounds_rows_verified"]=verified_particles
         report={"status":"pass","device":"CPU","resolution":list(resolution),"samples":samples,
-                "asset_sha256":digest,"png_bytes":png_bytes,"lighting_preset":lighting_preset,"material_mode":material_mode,"camera_view":camera_view,"camera_target_offset":list(camera_target_offset),**info}
+                "asset_sha256":digest,"png_bytes":png_bytes,"lighting_preset":lighting_preset,"material_mode":material_mode,"camera_view":camera_view,"camera_target_offset":list(camera_target_offset),"orbit_frame_offset":orbit_frame_offset,"orbit_total_frames":frames if orbit_total_frames is None else orbit_total_frames,"orbit_angles_degrees":orbit_angles,**info}
         output=paths[0]
         if frames>1:
             output=root/"turntable.mp4"
@@ -436,7 +449,8 @@ def plan_fixed_shot_camera_scale(camera_bounds, jobs, *, resolution=(96,96), mar
     """Fit one explicit orthographic scale before rendering any fixed-bound jobs.
 
     Each job contains frames, camera_view, orbit_degrees, and optionally a
-    normalized camera_target_track or camera_target_offset. AABB support
+    normalized camera_target_track or camera_target_offset and shared
+    orbit_frame_offset/orbit_total_frames. AABB support
     projections use center/half-extents rather than eight corner transforms.
     The renderer's actual coverage verification remains the final guard.
     """
@@ -458,15 +472,16 @@ def plan_fixed_shot_camera_scale(camera_bounds, jobs, *, resolution=(96,96), mar
         return sum(abs(a)*e for a,e in zip(axis,half))+abs(sum(a*b for a,b in zip(axis,target)))
     peak=0.;worst_job=worst_frame=0;frame_count=0;job_scales=[]
     for j,job in enumerate(jobs):
-        if not isinstance(job,dict) or not {"frames","camera_view","orbit_degrees"}<=set(job) or set(job)-{"frames","camera_view","orbit_degrees","camera_target_track","camera_target_offset"}:
+        if not isinstance(job,dict) or not {"frames","camera_view","orbit_degrees"}<=set(job) or set(job)-{"frames","camera_view","orbit_degrees","camera_target_track","camera_target_offset","orbit_frame_offset","orbit_total_frames"}:
             raise ValueError("Invalid fixed shot camera job")
         frames,view,orbit=(job[k] for k in ("frames","camera_view","orbit_degrees"))
         offset=job.get("camera_target_offset",(0.,0.,0.));track=job.get("camera_target_track")
         if type(frames) is not int or not 1<=frames<=24 or not isinstance(view,str) or view not in choices or type(orbit) not in (int,float) or not math.isfinite(orbit) or abs(orbit)>360 or not valid_offset(offset) or (track is not None and (not isinstance(track,(list,tuple)) or len(track)!=frames or any(not valid_offset(t) for t in track) or any(offset))):
             raise ValueError("Invalid fixed shot camera job")
+        angles=_glb_orbit_angles(frames,orbit,job.get("orbit_frame_offset",0),job.get("orbit_total_frames"))
         bx,by,bz=choices[view];r=math.hypot(bx,by);length=math.hypot(r,bz);job_peak=0.
         for i in range(frames):
-            angle=math.radians(orbit)*i/max(1,frames-1)
+            angle=math.radians(angles[i])
             x=bx*math.cos(angle)-by*math.sin(angle);y=bx*math.sin(angle)+by*math.cos(angle)
             right=(-y/r,x/r,0.);back=(x/length,y/length,bz/length)
             up=(-back[2]*right[1],back[2]*right[0],back[0]*right[1]-back[1]*right[0])

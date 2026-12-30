@@ -388,3 +388,26 @@ class GLBPreviewTests(unittest.TestCase):
                 self.assertAlmostEqual(r["camera_ortho_scale"],result["camera_ortho_scale"],places=5)
         with self.assertRaisesRegex(ValueError,"camera job"):
             plan_fixed_shot_camera_scale(bounds,[{**jobs[0],"frames":25}])
+
+    @unittest.skipUnless(shutil.which("blender") and shutil.which("ffmpeg"),"Blender/FFmpeg required")
+    def test_split_glb_orbit_matches_whole_shot_and_actual_render(self):
+        from video_engine.glb_preview import plan_fixed_shot_camera_scale
+        bounds=[[-1,-1,-1],[1,1,1]]
+        common={"camera_view":"three_quarter","orbit_degrees":60}
+        whole=plan_fixed_shot_camera_scale(bounds,[{**common,"frames":4}],resolution=(96,64),margin=.12)
+        chunks=[{**common,"frames":2,"orbit_frame_offset":offset,"orbit_total_frames":4} for offset in (0,2)]
+        split=plan_fixed_shot_camera_scale(bounds,chunks,resolution=(96,64),margin=.12)
+        self.assertAlmostEqual(whole["camera_ortho_scale"],split["camera_ortho_scale"],places=10)
+        angles=[]
+        with tempfile.TemporaryDirectory() as d:
+            asset=Path(d)/"asset.glb";sample(asset)
+            for job in chunks:
+                r=render_glb_character_preview(asset,resolution=(96,64),samples=1,
+                    camera_bounds=bounds,camera_ortho_scale=split["camera_ortho_scale"],camera_min_margin=.12,**job)
+                angles+=r["orbit_angles_degrees"]
+                self.assertGreaterEqual(r["camera_coverage"]["min_margin"],.12)
+        self.assertEqual(angles,[0,20,40,60])
+        with self.assertRaisesRegex(ValueError,"orbit frame window"):
+            plan_fixed_shot_camera_scale(bounds,[{**chunks[1],"orbit_frame_offset":3}])
+        with self.assertRaisesRegex(ValueError,"orbit frame window"):
+            render_glb_character_preview("missing.glb",frames=2,orbit_frame_offset=1)
