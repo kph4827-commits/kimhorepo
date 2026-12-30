@@ -35,3 +35,21 @@ class ImpactTests(unittest.TestCase):
             with patch.object(v,"_impact_roi",side_effect=lambda e,size:(0,0,*size)):
                 full=impact_overlay(base,t,events)
             self.assertEqual(actual.tobytes(),full.tobytes())
+
+    def test_bounded_spark_reuse_and_uncached_seed(self):
+        from unittest.mock import patch
+        from video_engine import impact_vfx as v
+        base=Image.new("RGBA",(160,120),(12,35,80,170))
+        event=Impact(.1,80,60,20,.6,seed=123,sparks=24)
+        v._cached_spark_parameters.cache_clear()
+        times=[.1,.15,.3,.5,.69]
+        actual=[impact_overlay(base,t,[event]).tobytes() for t in times]
+        info=v._cached_spark_parameters.cache_info()
+        self.assertEqual((info.misses,info.hits),(1,4))
+        with patch.object(v,"_cached_spark_parameters",side_effect=v._spark_parameters):
+            self.assertEqual(actual,[impact_overlay(base,t,[event]).tobytes() for t in times])
+        b=Impact(.1,80,60,20,.6,seed=bytearray(b"legacy"),sparks=24)
+        self.assertEqual(impact_overlay(base,.2,[b]).tobytes(),impact_overlay(base,.2,[b]).tobytes())
+        for i in range(100):v._cached_spark_parameters(i,1)
+        self.assertEqual(v._cached_spark_parameters.cache_info().currsize,64)
+        v._cached_spark_parameters.cache_clear()

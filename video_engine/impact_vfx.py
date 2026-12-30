@@ -1,5 +1,6 @@
 """Seeded, time-indexed impact overlay for original animated combat scenes."""
 from dataclasses import dataclass
+from functools import lru_cache
 from math import cos, sin, tau, isfinite, floor, ceil
 import random
 from PIL import Image, ImageDraw
@@ -37,6 +38,20 @@ def _impact_roi(event, size):
     return (0,0,*size)
 
 
+def _spark_parameters(seed,count):
+    rng=random.Random(seed)
+    rows=[]
+    for _ in range(count):
+        a=rng.uniform(0,tau)
+        speed=rng.uniform(.6,1.4)
+        rows.append((cos(a),sin(a),speed,rng.randint(1,3)))
+    return tuple(rows)
+
+# Bounded reuse for ordinary integer seeds; other legacy Random seed types
+# (including unhashable bytearray) retain uncached behavior.
+_cached_spark_parameters=lru_cache(maxsize=64)(_spark_parameters)
+
+
 def impact_overlay(frame, t, events):
     """Composite active rings and ballistic sparks; deterministic at any t."""
     if not isfinite(t):
@@ -57,16 +72,15 @@ def impact_overlay(frame, t, events):
             return (int(pt[0])-left,int(pt[1])-top)
         draw.ellipse((local((x-r,y-r)),local((x+r,y+r))),outline=(255,218,115,round(230*fade)),
                      width=max(1,round(5*(1-p))))
-        rng = random.Random(event.seed)
-        for _ in range(event.sparks):
-            a = rng.uniform(0,tau)
-            speed = rng.uniform(.6,1.4)*event.radius
+        params=(_cached_spark_parameters if type(event.seed) is int else _spark_parameters)(event.seed,event.sparks)
+        for ca,sa,magnitude,stroke in params:
+            speed = magnitude*event.radius
             distance = speed*(.15+p)
-            end = (x+cos(a)*distance,y+sin(a)*distance+event.radius*.24*p*p)
-            start = (x+cos(a)*max(0,distance-event.radius*.18),
-                     y+sin(a)*max(0,distance-event.radius*.18)+event.radius*.24*p*p)
+            end = (x+ca*distance,y+sa*distance+event.radius*.24*p*p)
+            start = (x+ca*max(0,distance-event.radius*.18),
+                     y+sa*max(0,distance-event.radius*.18)+event.radius*.24*p*p)
             draw.line((local(start),local(end)),fill=(255,151,70,round(255*fade)),
-                      width=rng.randint(1,3))
+                      width=stroke)
         base.alpha_composite(layer,dest=(left,top))
     return base
 
