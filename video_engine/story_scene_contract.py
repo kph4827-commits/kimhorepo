@@ -33,7 +33,7 @@ def build_scene_contract(characters,scenes,initial_facts=()):
             "characters":[{"id":cast_map[c],"name":c} for c in characters],
             "scenes":timeline,"final_facts":dict(story.final_facts)}
 
-def build_character_generation_requests(contract,designs,*,project_seed=0):
+def build_character_generation_requests(contract,designs,*,project_seed=0,reference_paths=None):
     """Return portable per-ID character requests for the materialization adapter.
 
     All used characters must have an authored original design prompt. Stable
@@ -57,6 +57,10 @@ def build_character_generation_requests(contract,designs,*,project_seed=0):
         if not isinstance(cast,list) or len(cast)>len(declared) or any(not isinstance(cid,str) or cid not in declared for cid in cast) or len(set(cast))!=len(cast):raise ValueError("Invalid scene design cast")
         used.update(cast)
     if set(designs)!=used:raise ValueError("Missing or unexpected character design")
+    if reference_paths is not None and (not isinstance(reference_paths,dict) or reference_paths.keys()-used or
+        any(not isinstance(v,str) or not 1<=len(v.strip())<=4096 or "\0" in v for v in reference_paths.values())):
+        raise ValueError("Invalid local character reference mapping")
+    references=reference_paths or {}
     result={}
     for cid in sorted(used):
         design=designs[cid]
@@ -85,6 +89,9 @@ def build_character_generation_requests(contract,designs,*,project_seed=0):
         seed=explicit if explicit is not None else int.from_bytes(sha256(seed_input.encode()).digest()[:4],"big")
         result[cid]={"prompt":prompt.strip(),"seed":seed,"model_id":model,"model_version":version,"dimension":dimension,
                      "views":[v for v in ("front","side","back") if v in views],"outfit_color":color.lower() if color else None}
+        if cid in references:
+            if model=="kimho-procedural-preview":raise ValueError("Reference image requires a compatible adapter")
+            result[cid]["reference_path"]=references[cid]
     return result
 
 

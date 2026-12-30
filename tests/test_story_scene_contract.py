@@ -58,3 +58,17 @@ class SceneContractTests(unittest.TestCase):
         self.assertEqual(fixed[a]["seed"],42)
         with self.assertRaisesRegex(ValueError,"revision or seed"):
             build_character_generation_requests(contract,{**designs,a:{**designs[a],"design_revision":1,"seed":42}})
+
+    def test_local_reference_mapping_requires_adapter_and_keeps_contract(self):
+        from video_engine.story_scene_contract import build_character_generation_requests
+        contract=build_scene_contract(["A","B"],[Scene(Shot("one",1),("A","B"))])
+        a,b=(c["id"] for c in contract["characters"])
+        before=json.dumps(contract)
+        designs={a:{"prompt":"Original explorer","model_id":"local-reference-adapter"},b:{"prompt":"Original mechanic"}}
+        first=build_character_generation_requests(contract,designs,project_seed=9)
+        refs=build_character_generation_requests(contract,designs,project_seed=9,reference_paths={a:"references/explorer.png"})
+        self.assertEqual(refs[a]["reference_path"],"references/explorer.png")
+        self.assertEqual(first[b],refs[b]);self.assertEqual(before,json.dumps(contract))
+        self.assertEqual(first[a]["seed"],refs[a]["seed"])
+        for mapping in ({b:"ref.png"},{"unknown":"ref.png"},{a:""}):
+            with self.assertRaises(ValueError):build_character_generation_requests(contract,designs,reference_paths=mapping)
