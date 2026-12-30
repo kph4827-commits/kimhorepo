@@ -144,3 +144,23 @@ class SceneContractTests(unittest.TestCase):
             bind_scene_expression_jobs(contract,jobs,req,expressions,max_track_samples=1)
         with self.assertRaisesRegex(ValueError,"bounds"):
             bind_scene_expression_jobs(contract,[{**jobs[0],"scene_start_frame":1},*jobs[1:]],req,expressions)
+
+    def test_character_animation_bindings_share_job_offsets_and_preserve_default(self):
+        from video_engine.story_scene_contract import build_frame_scene_contract,scene_render_jobs,bind_scene_expression_jobs
+        contract=build_frame_scene_contract(["A","B"],[Scene(Shot("one",2),("A","B"))])
+        a,b=(row["id"] for row in contract["characters"]);sid=contract["scenes"][0]["id"]
+        jobs=scene_render_jobs(contract,max_frames_per_job=24);before=json.dumps(jobs)
+        req={a:{},b:{}}
+        rows={a:{"asset_key":"a"*64,"animation_offset_frames":3},b:{"asset_key":"b"*64,"animation_offset_frames":12}}
+        r=bind_scene_expression_jobs(contract,jobs,req,{},animation_bindings={sid:rows})
+        self.assertEqual([r["animation_jobs"][j["id"]][a]["animation_offset_frames"] for j in jobs],[3,27])
+        self.assertEqual([r["animation_jobs"][j["id"]][b]["animation_offset_frames"] for j in jobs],[12,36])
+        self.assertEqual(r["animation_jobs"][jobs[1]["id"]][b]["asset_key"],"b"*64)
+        self.assertEqual(r["track_samples"],0)
+        self.assertEqual(json.dumps(jobs),before)
+        self.assertNotIn("animation_jobs",bind_scene_expression_jobs(contract,jobs,req,{}))
+        with self.assertRaisesRegex(ValueError,"preview frame limit"):
+            bind_scene_expression_jobs(contract,scene_render_jobs(contract,max_frames_per_job=1),req,{},animation_bindings={sid:rows})
+        for row in ({**rows[a],"asset_key":"bad"},{**rows[a],"animation_offset_frames":100000},{**rows[a],"animation_offset_frames":True}):
+            with self.assertRaisesRegex(ValueError,"animation asset binding"):
+                bind_scene_expression_jobs(contract,jobs,req,{},animation_bindings={sid:{a:row}})

@@ -384,12 +384,14 @@ def scene_render_jobs(contract,*,max_frames_per_job=24,min_frames_per_job=1,max_
     return jobs
 
 
-def bind_scene_expression_jobs(contract,jobs,requests,expressions,*,max_track_samples=24576):
+def bind_scene_expression_jobs(contract,jobs,requests,expressions,*,max_track_samples=24576,animation_bindings=None):
     """Attach per-character shot-local expressions to existing render job IDs.
 
     Compile each used character/shot track once, then slice exact existing
     job offsets; no changes to job IDs or asset generation requests. Only
     expression-authored scenes require plans. Return an independent V1 map.
+    Optional scene/character bindings name a cached asset and its shot-local
+    animation start; job-local offsets are derived without copying the tracks.
     """
     if (not isinstance(contract,dict) or type(contract.get("schema_version")) is not int or contract["schema_version"]!=1 or
         type(contract.get("fps")) is not int or not 24<=contract["fps"]<=60 or
@@ -408,6 +410,20 @@ def bind_scene_expression_jobs(contract,jobs,requests,expressions,*,max_track_sa
             raise ValueError("Invalid expression scene timeline")
         scenes[scene["id"]]=scene;cursor=scene["end_frame_exclusive"]
     if cursor!=contract["frame_count"] or not set(expressions)<=set(scenes):raise ValueError("Invalid expression scene mapping")
+    bindings={}
+    if animation_bindings is not None:
+        if not isinstance(animation_bindings,dict) or not set(animation_bindings)<=set(scenes):
+            raise ValueError("Invalid animation scene mapping")
+        for sid,rows in animation_bindings.items():
+            scene=scenes[sid];n=scene["end_frame_exclusive"]-scene["start_frame"]
+            if not isinstance(rows,dict) or not rows or not set(rows)<=set(scene["character_ids"]) or not set(rows)<=set(requests):
+                raise ValueError("Invalid animation character mapping")
+            for cid,row in rows.items():
+                if (not isinstance(row,dict) or set(row)!={"asset_key","animation_offset_frames"} or
+                    not isinstance(row["asset_key"],str) or len(row["asset_key"])!=64 or any(c not in "0123456789abcdef" for c in row["asset_key"]) or
+                    type(row["animation_offset_frames"]) is not int or not 0<=row["animation_offset_frames"]<=100000-n+1):
+                    raise ValueError("Invalid animation asset binding")
+            bindings[sid]=rows
     compiled={};samples=0
     for sid,by_character in expressions.items():
         scene=scenes[sid];n=scene["end_frame_exclusive"]-scene["start_frame"]
@@ -420,7 +436,7 @@ def bind_scene_expression_jobs(contract,jobs,requests,expressions,*,max_track_sa
             tracks[cid]=_compile_character_expression_tracks(requests[cid],keys,fps=fps,frames=n,max_frames=768)
             samples+=n*len(keys)
         compiled[sid]=tracks
-    mapped={};cursor=0;seen=set()
+    mapped={};animation_jobs={};cursor=0;seen=set()
     for job in jobs:
         if not isinstance(job,dict) or not isinstance(job.get("scene_id"),str) or job["scene_id"] not in scenes:raise ValueError("Invalid expression render job")
         sid=job["scene_id"];scene=scenes[sid]
@@ -431,13 +447,18 @@ def bind_scene_expression_jobs(contract,jobs,requests,expressions,*,max_track_sa
             local_a!=a-scene["start_frame"] or local_b!=b-scene["start_frame"] or job.get("character_ids")!=scene["character_ids"]):
             raise ValueError("Invalid expression render job bounds")
         seen.add(jid);cursor=b
+        if sid in bindings:
+            if not 2<=n<=24:raise ValueError("Animation render job outside preview frame limit")
+            animation_jobs[jid]={cid:{"asset_key":row["asset_key"],"animation_offset_frames":row["animation_offset_frames"]+local_a} for cid,row in bindings[sid].items()}
         if sid in compiled:
             if n>24:raise ValueError("Expression render job exceeds preview frame limit")
             mapped[jid]={"scene_id":sid,"start_frame":a,"end_frame_exclusive":b,"characters":{
                 cid:{"schema_version":1,"fps":fps,"frames":n,"tracks":{name:values[local_a:local_b] for name,values in tracks.items()}}
                 for cid,tracks in compiled[sid].items()}}
     if cursor!=contract["frame_count"]:raise ValueError("Incomplete expression render timeline")
-    return {"schema_version":1,"fps":fps,"frames":cursor,"track_samples":samples,"jobs":mapped}
+    result={"schema_version":1,"fps":fps,"frames":cursor,"track_samples":samples,"jobs":mapped}
+    if animation_bindings is not None:result["animation_jobs"]=animation_jobs
+    return result
 
 _SCALAR_TYPES=(str,int,float,bool,type(None))
 def summarize_scene_job_timeline(jobs,*,max_jobs=32,max_total_frames=768):
