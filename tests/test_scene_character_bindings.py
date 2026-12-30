@@ -87,7 +87,7 @@ class SceneCharacterBindingTests(unittest.TestCase):
             (root/"character.glb").write_bytes(struct.pack("<4sII",b"glTF",2,12+len(payload))+payload)
         with tempfile.TemporaryDirectory() as d:
             opts=dict(dimension="3d",model_id="rig-metadata-fixture",views=["front"],generator=generator)
-            a=c.materialize_character_assets(d,"character_a","explorer",1,**opts)
+            a=c.materialize_character_assets(d,"character_a","explorer",1,**opts,require_rig_metadata=True)
             b=c.materialize_character_assets(d,"character_b","mechanic",1,**opts)
             broken=c.materialize_character_assets(d,"character_b","mechanic",2,**opts)
             self.assertEqual(a["glb_capabilities"]["joint_node_count"],1)
@@ -101,6 +101,32 @@ class SceneCharacterBindingTests(unittest.TestCase):
             self.assertTrue(r["characters"]["character_a"]["glb_capabilities"]["rig_metadata_present"])
             with self.assertRaisesRegex(ValueError,"rig metadata"):
                 c.bind_scene_character_assets(d,self.contract,{**bindings,"character_b":broken["cache_key"]},require_rig_metadata=True)
+
+    def test_required_rig_rejects_before_publication_and_preserves_existing_cache(self):
+        from pathlib import Path
+        from PIL import Image
+        import struct
+        def generator(req,root,ref):
+            Image.new("RGB",(16,16),"blue").save(root/"front.png")
+            data={"asset":{"version":"2.0"},"meshes":[{}],"buffers":[{"byteLength":12}]}
+            raw=json.dumps(data).encode();raw+=b" "*(-len(raw)%4)
+            payload=struct.pack("<I4s",len(raw),b"JSON")+raw+struct.pack("<I4s",12,b"BIN\0")+bytes(12)
+            (root/"character.glb").write_bytes(struct.pack("<4sII",b"glTF",2,12+len(payload))+payload)
+        with tempfile.TemporaryDirectory() as d:
+            opts=dict(dimension="3d",model_id="local-unrigged-fixture",views=["front"],generator=generator)
+            with self.assertRaisesRegex(ValueError,"rig metadata"):
+                c.materialize_character_assets(d,"character_a","original",1,**opts,require_rig_metadata=True)
+            self.assertFalse(list(Path(d).iterdir()))
+            r=c.materialize_character_assets(d,"character_a","original",1,**opts)
+            before=r["assets"]["character.glb"].read_bytes()
+            with self.assertRaisesRegex(ValueError,"rig metadata"):
+                c.materialize_character_assets(d,"character_a","original",1,**opts,require_rig_metadata=True)
+            self.assertEqual(r["assets"]["character.glb"].read_bytes(),before)
+            requests={cid:dict(prompt="original",seed=2,dimension="3d",model_id="local-unrigged-fixture",views=["front"])
+                      for cid in ("character_a","character_b")}
+            with self.assertRaisesRegex(ValueError,"rig metadata"):
+                c.materialize_scene_character_assets(d,self.contract,requests,generators={"local-unrigged-fixture":generator},require_rig_metadata=True)
+            self.assertEqual(len(list(Path(d).iterdir())),1)
 
     def test_storycast_generation_and_cache_resume_once_per_identity(self):
         from PIL import Image

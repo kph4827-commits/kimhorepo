@@ -249,7 +249,7 @@ def materialize_character_assets(cache_root, character_id, prompt, seed, *,
                                  dimension="2d", views=_VIEWS, outfit_color=None,
                                  reference_path=None, generator=None,
                                  cache_only=False, max_asset_bytes=_MAX_ASSET_BYTES,
-                                 lease_store=None, lease_owner=None, lease_ttl=60.):
+                                 lease_store=None, lease_owner=None, lease_ttl=60.,require_rig_metadata=False):
     """Return verified assets keyed by exact request and model version.
 
     Generator signature: (request_dict, private_output_dir, local_reference).
@@ -262,6 +262,8 @@ def materialize_character_assets(cache_root, character_id, prompt, seed, *,
     """
     if type(cache_only) is not bool or type(max_asset_bytes) is not int or not 1 <= max_asset_bytes <= _MAX_ASSET_BYTES:
         raise ValueError("Invalid character cache budget")
+    if type(require_rig_metadata) is not bool or (require_rig_metadata and dimension!="3d"):
+        raise ValueError("Invalid required character rig policy")
     if lease_store is not None:
         from .work_lease import LeaseStore
         if (not isinstance(lease_store,LeaseStore) or not isinstance(lease_owner,str) or
@@ -282,8 +284,14 @@ def materialize_character_assets(cache_root, character_id, prompt, seed, *,
     root = Path(cache_root)
     dest = root / key
 
+    def check_rig(capabilities):
+        if require_rig_metadata and not (capabilities or {}).get("rig_metadata_present"):
+            raise ValueError("Character asset rig metadata missing")
+
     def read(hit):
-        return _read_character_asset(root,key,max_asset_bytes,expected_request=request,hit=hit)
+        result=_read_character_asset(root,key,max_asset_bytes,expected_request=request,hit=hit)
+        check_rig(result.get("glb_capabilities"))
+        return result
 
     if dest.exists() or dest.is_symlink():
         return read(True)
@@ -323,6 +331,7 @@ def materialize_character_assets(cache_root, character_id, prompt, seed, *,
                     raise ValueError("Character asset changed during validation")
                 fingerprints[name] = data
                 remaining -= data["bytes"]
+            check_rig(capabilities)
             manifest = {"schema_version": 1, "cache_key": key, "request": request, "assets": fingerprints}
             (staged / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
             if heartbeat is not None:
@@ -444,7 +453,7 @@ def materialize_scene_character_assets(cache_root,scene_contract,requests,*,gene
     def load(cid,budget):
         r=requests[cid];model=r.get("model_id",_CPU_MODEL)
         return materialize_character_assets(cache_root,cid,**r,generator=generators.get(model),
-                cache_only=cache_only,max_asset_bytes=budget,lease_store=lease_store,lease_owner=lease_owner)
+                cache_only=cache_only,max_asset_bytes=budget,lease_store=lease_store,lease_owner=lease_owner,require_rig_metadata=require_rig_metadata)
     plan,hits=_build_scene_character_plan(used,rows,load,max_total_asset_bytes=max_total_asset_bytes,
         required_dimension=required_dimension,require_rig_metadata=require_rig_metadata)
     plan.update(generated_characters=len(used)-hits,cache_hits=hits)
