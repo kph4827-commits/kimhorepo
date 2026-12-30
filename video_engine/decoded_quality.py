@@ -553,7 +553,6 @@ def inspect_audio_cue_energy(path,cue_windows,*,sample_rate,total_samples,min_cu
     """
     from itertools import islice
     from math import isfinite,sqrt
-    if type(include_peak_location) is not bool:raise ValueError("Invalid peak location mode")
     if type(sample_rate) is not int or not 8000<=sample_rate<=48000 or type(max_samples) is not int or not 1<=max_samples<=1536000 or type(total_samples) is not int or not 1<=total_samples<=max_samples or type(timeout) is not int or not 1<=timeout<=120:raise ValueError("Invalid audio inspection budget")
     if type(channels) is not int or channels not in (1,2):raise ValueError("Invalid audio channel count")
     if type(edge_search_samples) is not int or not 0<=edge_search_samples<=48000 or (activity_threshold is not None and (type(activity_threshold) is not int or not 1<=activity_threshold<=32768)) or (edge_tolerance_samples is not None and (activity_threshold is None or type(edge_tolerance_samples) is not int or not 0<=edge_tolerance_samples<=edge_search_samples)):raise ValueError("Invalid audio edge policy")
@@ -631,13 +630,17 @@ def _audio_activity_edges(pcm,windows,*,threshold,tolerance,margin):
 
 
 
-def compare_audio_waveform(path,reference_path,*,sample_rate,total_samples,channels=1,max_rms_error=None,min_similarity=None,max_samples=1536000,timeout=30,segment_windows=None,min_segment_similarity=None,max_segment_rms_error=None,segment_limits=None,max_peak_error=None,max_segment_peak_error=None,include_peak_location=False):
+def compare_audio_waveform(path,reference_path,*,sample_rate,total_samples,channels=1,max_rms_error=None,min_similarity=None,max_samples=1536000,timeout=30,segment_windows=None,min_segment_similarity=None,max_segment_rms_error=None,segment_limits=None,max_peak_error=None,max_segment_peak_error=None,include_peak_location=False,error_frame_threshold=None,max_error_frame_fraction=None,max_segment_error_frame_fraction=None):
     """Bounded aligned PCM waveform comparison, not a perceptual audio score.
 
     Decode the selected local audio streams once each; report sample RMSE,
     MAE and energy-normalized dot product. Both-silent similarity is one.
     """
     from math import isfinite,sqrt
+    if type(include_peak_location) is not bool:raise ValueError("Invalid peak location mode")
+    if error_frame_threshold is not None and (type(error_frame_threshold) is not int or not 0<=error_frame_threshold<=65535):raise ValueError("Invalid PCM error threshold")
+    for fraction in (max_error_frame_fraction,max_segment_error_frame_fraction):
+        if fraction is not None and (error_frame_threshold is None or type(fraction) not in (int,float) or not isfinite(fraction) or not 0<=fraction<=1):raise ValueError("Invalid error frame fraction limit")
     if type(sample_rate) is not int or not 8000<=sample_rate<=48000 or type(channels) is not int or channels not in (1,2) or type(max_samples) is not int or not 1<=max_samples<=1536000 or type(total_samples) is not int or not 1<=total_samples<=max_samples or type(timeout) is not int or not 1<=timeout<=120:raise ValueError("Invalid waveform budget")
     if max_rms_error is not None and (type(max_rms_error) not in (int,float) or not isfinite(max_rms_error) or not 0<=max_rms_error<=65535):raise ValueError("Invalid waveform RMS limit")
     if min_similarity is not None and (type(min_similarity) not in (int,float) or not isfinite(min_similarity) or not -1<=min_similarity<=1):raise ValueError("Invalid waveform similarity limit")
@@ -645,16 +648,18 @@ def compare_audio_waveform(path,reference_path,*,sample_rate,total_samples,chann
     for value,lo,hi in ((min_segment_similarity,-1,1),(max_segment_rms_error,0,65535),(max_peak_error,0,65535),(max_segment_peak_error,0,65535)):
         if value is not None and (type(value) not in (int,float) or not isfinite(value) or not lo<=value<=hi):raise ValueError("Invalid segment limit")
     windows=[] if segment_windows is None else list(islice(segment_windows,33))
-    if len(windows)>32 or (not windows and (min_segment_similarity is not None or max_segment_rms_error is not None or max_segment_peak_error is not None or segment_limits is not None)):raise ValueError("Invalid segment window count")
+    if len(windows)>32 or (not windows and (min_segment_similarity is not None or max_segment_rms_error is not None or max_segment_peak_error is not None or max_segment_error_frame_fraction is not None or segment_limits is not None)):raise ValueError("Invalid segment window count")
     if segment_limits is not None and (not isinstance(segment_limits,(tuple,list)) or len(segment_limits)!=len(windows)):raise ValueError("Invalid segment limit count")
     effective_limits=[]
     for override in segment_limits if segment_limits is not None else [{}]*len(windows):
-        if not isinstance(override,dict) or override.keys()-{"min_similarity","max_rms_error","max_peak_error"}:raise ValueError("Invalid segment override")
+        if not isinstance(override,dict) or override.keys()-{"min_similarity","max_rms_error","max_peak_error","max_error_frame_fraction"}:raise ValueError("Invalid segment override")
         lo=override.get("min_similarity",min_segment_similarity);hi=override.get("max_rms_error",max_segment_rms_error)
         peak=override.get("max_peak_error",max_segment_peak_error)
         for value,lower,upper in ((lo,-1,1),(hi,0,65535),(peak,0,65535)):
             if value is not None and (type(value) not in (int,float) or not isfinite(value) or not lower<=value<=upper):raise ValueError("Invalid segment override limit")
-        effective_limits.append((hi,lo,peak))
+        fraction=override.get("max_error_frame_fraction",max_segment_error_frame_fraction)
+        if fraction is not None and (error_frame_threshold is None or type(fraction) not in (int,float) or not isfinite(fraction) or not 0<=fraction<=1):raise ValueError("Invalid segment error frame fraction limit")
+        effective_limits.append((hi,lo,peak,fraction))
     last=0
     for w in windows:
         if not isinstance(w,(tuple,list)) or len(w)!=2 or any(type(v) is not int for v in w) or not last<=w[0]<w[1]<=total_samples:raise ValueError("Invalid ordered waveform segment")
@@ -666,7 +671,7 @@ def compare_audio_waveform(path,reference_path,*,sample_rate,total_samples,chann
     path=Path(path).resolve(strict=True);reference_path=Path(reference_path).resolve(strict=True)
     a=decode(path);same=path==reference_path
     b=a if same else decode(reference_path)
-    def new():return [0.,0.,0.,0.,0.,0,0,None]
+    def new():return [0.,0.,0.,0.,0.,0,0,None,0]
     total=new();per=[new() for _ in windows]
     # Partition the same decoded sample pairs at segment boundaries, so each
     # pair contributes to exactly one calculation and the global aggregate.
@@ -681,20 +686,26 @@ def compare_audio_waveform(path,reference_path,*,sample_rate,total_samples,chann
             peak_index=int(delta.argmax()) if include_peak_location else None
             peak=int(delta[peak_index]) if include_peak_location else int(delta.max())
             stats=(float(np.dot(x,x)),float(np.dot(y,y)),float(np.dot(x,y)),float(np.dot(d,d)),float(delta.sum()),peak,len(x))
+            affected=int(np.count_nonzero(np.any(delta.reshape(-1,channels)>error_frame_threshold,axis=1))) if error_frame_threshold is not None else 0
             for acc in (total,) if seg is None else (total,seg):
+                acc[8]+=affected
                 for k in (0,1,2,3,4,6):acc[k]+=stats[k]
                 if peak>acc[5]:
                     acc[5]=peak
                     if include_peak_location:acc[7]=start+peak_index
-    def report(acc,max_error,min_score,max_peak):
-        xx,yy,xy,err,absolute,peak,count,peak_index=acc
+    def report(acc,max_error,min_score,max_peak,max_fraction):
+        xx,yy,xy,err,absolute,peak,count,peak_index,affected=acc
         similarity=max(-1.,min(1.,xy/sqrt(xx*yy))) if xx and yy else 1. if not xx and not yy else 0.
         rmse=sqrt(err/count)
         result={"passed":(max_error is None or rmse<=max_error) and (min_score is None or similarity>=min_score) and (max_peak is None or peak<=max_peak),"rms_error":rmse,"mean_absolute_error":absolute/count,"peak_error":peak,"similarity":similarity}
         if include_peak_location:
             result["peak_error_location"]=None if peak_index is None else {"sample_frame":peak_index//channels,"channel":peak_index%channels}
+        if error_frame_threshold is not None:
+            fraction=affected/(count//channels)
+            result.update(error_sample_frames=affected,error_frame_fraction=fraction)
+            result["passed"] &= max_fraction is None or fraction<=max_fraction
         return result
-    result=report(total,max_rms_error,min_similarity,max_peak_error)
+    result=report(total,max_rms_error,min_similarity,max_peak_error,max_error_frame_fraction)
     result.update(sample_frames=total_samples,channels=channels,decoded_pcm_bytes=2*channels*total_samples*(1 if same else 2),decoded_streams=1 if same else 2)
     if segment_windows is not None:
         result["segments"]=[{"start_sample":w[0],"end_sample_exclusive":w[1],**report(acc,*limits)} for w,acc,limits in zip(windows,per,effective_limits)]

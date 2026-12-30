@@ -46,3 +46,17 @@ class SegmentLimits(unittest.TestCase):
             baseline=compare_audio_waveform(a,b,**kw)
             self.assertEqual(r["peak_error"],baseline["peak_error"])
             self.assertNotIn("peak_error_location",baseline)
+
+    def test_stereo_affected_frame_fraction_and_segment_gate(self):
+        with tempfile.TemporaryDirectory() as d:
+            a,b=Path(d)/"a.wav",Path(d)/"b.wav"
+            for f,values in ((a,[0]*20),(b,[0]*10+[500,500]+[0]*2+[500,0]+[0]*4)):
+                with wave.open(str(f),"wb") as w:
+                    w.setnchannels(2);w.setsampwidth(2);w.setframerate(8000);w.writeframes(struct.pack("<20h",*values))
+            kw=dict(sample_rate=8000,total_samples=10,channels=2,segment_windows=[(0,5),(5,10)],error_frame_threshold=100)
+            r=compare_audio_waveform(a,b,**kw,max_error_frame_fraction=.2,max_segment_error_frame_fraction=.2)
+            self.assertEqual((r["error_sample_frames"],r["error_frame_fraction"]),(2,.2))
+            self.assertFalse(r["passed"]);self.assertEqual(r["segments"][1]["error_frame_fraction"],.4)
+            self.assertTrue(compare_audio_waveform(a,b,**kw,max_segment_error_frame_fraction=.2,segment_limits=[{},{"max_error_frame_fraction":.4}])["passed"])
+            with self.assertRaisesRegex(ValueError,"error frame fraction"):
+                compare_audio_waveform(a,b,sample_rate=8000,total_samples=10,max_error_frame_fraction=.2)
