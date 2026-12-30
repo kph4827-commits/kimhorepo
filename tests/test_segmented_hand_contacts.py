@@ -201,3 +201,16 @@ class SegmentedHandContacts(unittest.TestCase):
         self.assertIsNone(summarize_contact_particle_bounds(sample_contact_particle_window(plan,3,4))["bounds"])
         with self.assertRaisesRegex(ValueError,"particle bounds frame"):
             summarize_contact_particle_bounds({**window,"particle_frames":[{**window["particle_frames"][0],"frame":1}]+window["particle_frames"][1:]})
+
+    def test_merge_particle_camera_bounds_from_summaries_without_points(self):
+        from video_engine.arm_ik3d import merge_particle_camera_bounds
+        base=[[-1,-1,-1],[1,1,1]]
+        a={"schema_version":1,"bounds":[[1,-2,0],[3,.5,.5]],"visible_particle_rows":4,"active_frames":2}
+        b={"schema_version":1,"bounds":[[-3,0,-2],[0,1,0]],"visible_particle_rows":2,"active_frames":1}
+        empty={"schema_version":1,"bounds":None,"visible_particle_rows":0,"active_frames":0}
+        result=merge_particle_camera_bounds(base,[a,b,empty])
+        self.assertEqual(result["camera_bounds"],[[-3,-2,-2],[3,1,1]])
+        self.assertEqual((result["visible_particle_rows"],result["active_frames_sum"],result["windows"]),(6,3,3))
+        self.assertEqual(base,[[-1,-1,-1],[1,1,1]])
+        with self.assertRaisesRegex(ValueError,"particle bounds report"):
+            merge_particle_camera_bounds(base,[{**empty,"visible_particle_rows":1}])

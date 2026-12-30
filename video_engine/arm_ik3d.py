@@ -1048,3 +1048,33 @@ def summarize_contact_particle_bounds(window,*,padding=0.):
         active_frames+=active
     bounds=None if lo is None else [[v-padding for v in lo],[v+padding for v in hi]]
     return {"schema_version":1,"bounds":bounds,"visible_particle_rows":visible,"active_frames":active_frames}
+
+
+def merge_particle_camera_bounds(base_bounds,reports):
+    """Union verified particle point bounds with a character box in O(windows).
+
+    Separate windows may overlap: returned counts are sums, not unique frames.
+    No particle positions are retained or scanned a second time.
+    """
+    def box(value):
+        if not isinstance(value,(list,tuple)) or len(value)!=2 or any(not isinstance(row,(list,tuple)) for row in value):
+            raise ValueError("Invalid camera bounds box")
+        for row in value:_validate_xyz(row)
+        if any(a>b for a,b in zip(*value)):raise ValueError("Invalid camera bounds box")
+        return [list(row) for row in value]
+    lo,hi=box(base_bounds)
+    if not isinstance(reports,(list,tuple)) or not 1<=len(reports)<=1024:raise ValueError("Invalid particle bounds reports")
+    total=active=0
+    for r in reports:
+        if (not isinstance(r,dict) or type(r.get("schema_version")) is not int or r["schema_version"]!=1 or
+            type(r.get("visible_particle_rows")) is not int or not 0<=r["visible_particle_rows"]<=24*2048 or
+            type(r.get("active_frames")) is not int or not 0<=r["active_frames"]<=24 or
+            r["active_frames"]>r["visible_particle_rows"] or (r["visible_particle_rows"]==0)!=(r["active_frames"]==0) or
+            (r.get("bounds") is None)!=(r["visible_particle_rows"]==0)):
+            raise ValueError("Invalid particle bounds report")
+        if r["bounds"] is not None:
+            a,b=box(r["bounds"])
+            for k in range(3):lo[k]=min(lo[k],a[k]);hi[k]=max(hi[k],b[k])
+        total+=r["visible_particle_rows"];active+=r["active_frames"]
+    if not 0<max(b-a for a,b in zip(lo,hi))<=1e5:raise ValueError("Invalid merged camera span")
+    return {"schema_version":1,"camera_bounds":[lo,hi],"visible_particle_rows":total,"active_frames_sum":active,"windows":len(reports)}
