@@ -168,3 +168,22 @@ class DecodedQualityTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,"highlight total"):q.validate_render_delivery(p,max_highlight_total_frames=limit,**opts)
             with self.assertRaisesRegex(ValueError,"highlight total"):
                 q.validate_render_delivery(p,width=16,height=16,frames=6,fps=24,max_highlight_total_frames=1)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_dark_run_gate_localizes_contiguous_blackout_one_decode(self):
+        from video_engine import decoded_quality as q
+        with tempfile.TemporaryDirectory() as d:
+            opts=dict(width=16,height=16,frames=6,fps=24,max_flicker_candidates=6,max_dark_fraction=.5)
+            for name,values,expected,span in (("separate",(90,0,90,90,0,90),1,(1,2)),("consecutive",(90,0,0,90,90,90),2,(1,3))):
+                p=Path(d)/(name+".mp4")
+                encode_mp4([bytes([v,v,v,255])*256 for v in values],p,16,16,24)
+                legacy=q.validate_render_delivery(p,**opts)
+                self.assertTrue(legacy["passed"]);self.assertNotIn("longest_dark_span",legacy["inspection"]["luminance"])
+                with patch.object(q,"_decode_rgb",wraps=q._decode_rgb) as decode:
+                    r=q.validate_render_delivery(p,max_dark_run_frames=1,**opts)
+                self.assertEqual(decode.call_count,1)
+                self.assertEqual(r["reasons"],[] if expected==1 else ["dark_run"])
+                self.assertEqual(r["inspection"]["luminance"]["longest_dark_span"],span)
+                self.assertEqual(r["inspection"]["luminance"]["dark_frames"],2)
+            for bad in (True,-1,7):
+                with self.assertRaisesRegex(ValueError,"dark run"):q.validate_render_delivery("missing.mp4",max_dark_run_frames=bad,**opts)

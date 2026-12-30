@@ -113,13 +113,15 @@ def temporal_gate(report, *, max_static_fraction=.85, max_static_pairs=12,
 
 class LuminanceAccumulator:
     """Incremental global luminance diagnostics for shared decode pipelines."""
-    def __init__(self,*,dark_threshold=.025,flicker_threshold=.18,include_highlights=False,highlight_fraction_limit=None):
+    def __init__(self,*,dark_threshold=.025,flicker_threshold=.18,include_highlights=False,highlight_fraction_limit=None,include_dark_span=False):
         if any(type(v) not in (int,float) or not isfinite(v) or not 0<=v<=1 for v in (dark_threshold,flicker_threshold)) or flicker_threshold==0:
             raise ValueError("Invalid luminance threshold")
         if type(include_highlights) is not bool:raise ValueError("Invalid highlight measurement setting")
         if highlight_fraction_limit is not None and (not include_highlights or type(highlight_fraction_limit) not in (int,float) or not isfinite(highlight_fraction_limit) or not 0<=highlight_fraction_limit<=1):raise ValueError("Invalid highlight fraction limit")
         self.highlight_fraction_limit=highlight_fraction_limit;self.highlight_run=self.longest_highlight_run=self.highlight_frames=0
         self.longest_highlight_span=None
+        if type(include_dark_span) is not bool:raise ValueError("Invalid dark span setting")
+        self.include_dark_span=include_dark_span;self.longest_dark_span=None
         self.dark_threshold=dark_threshold;self.flicker_threshold=flicker_threshold
         self.include_highlights=include_highlights;self.peak_highlight_fraction=0.;self.peak_highlight_frame=0
         self.count=self.dark=self.longest=self.run=self.flicker=0
@@ -156,7 +158,10 @@ class LuminanceAccumulator:
                 else:self.highlight_run=0
         self.count+=1
         if level<=self.dark_threshold:
-            self.dark+=1;self.run+=1;self.longest=max(self.longest,self.run)
+            self.dark+=1;self.run+=1
+            if self.run>self.longest:
+                self.longest=self.run
+                if self.include_dark_span:self.longest_dark_span=(self.count-self.run,self.count)
         else:self.run=0
         if self.previous is not None:
             delta=level-self.previous
@@ -168,6 +173,7 @@ class LuminanceAccumulator:
         if not self.count:raise ValueError("At least one frame required")
         result={"frames":self.count,"dark_frames":self.dark,"longest_dark_run":self.longest,
                 "alternating_brightness_candidates":self.flicker,"dark_fraction":self.dark/self.count}
+        if self.include_dark_span:result["longest_dark_span"]=self.longest_dark_span
         if self.include_highlights:result.update(peak_highlight_fraction=self.peak_highlight_fraction,peak_highlight_frame=self.peak_highlight_frame,highlight_luma_threshold=250)
         if self.highlight_fraction_limit is not None:result.update(highlight_frames=self.highlight_frames,longest_highlight_run=self.longest_highlight_run,longest_highlight_span=self.longest_highlight_span)
         return result
