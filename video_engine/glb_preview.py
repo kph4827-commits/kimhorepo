@@ -14,6 +14,7 @@ from .blender_smoke import _publish_verified_mp4
 from .render_budgeted import _available_cpu_count
 
 _SPARK_RADIUS_FRACTION=.04
+_CAMERA_VIEWS={"three_quarter":(2.8,-4,2.4),"front":(0,-4,.6),"high":(2.8,-4,5),"side":(4,0,.6),"back":(0,4,.6)}
 
 
 _SCRIPT = """
@@ -155,7 +156,7 @@ scene.world.color=(ambient,)*3
 camera=bpy.data.objects.new("Asset camera",bpy.data.cameras.new("Asset camera"))
 scene.collection.objects.link(camera)
 # One deterministic view vector shared by the initial camera and orbit.
-base=Vector({"three_quarter":(2.8,-4,2.4),"front":(0,-4,.6),"high":(2.8,-4,5)}[settings["camera_view"]])*span
+base=Vector(settings["camera_direction"])*span
 target_track=settings.get("camera_target_track")
 camera_target=center+Vector(target_track[0] if target_track else settings["camera_target_offset"])*span
 first_target=list(camera_target);tracked_targets=[]
@@ -401,7 +402,7 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
         return isinstance(row,(tuple,list)) and len(row)==3 and all(type(v) in (int,float) and math.isfinite(v) and abs(v)<=.25 for v in row)
     if not valid_offset(camera_target_offset):
         raise ValueError("Invalid camera target offset")
-    if not isinstance(camera_view,str) or camera_view not in ("three_quarter","front","high"):raise ValueError("Invalid camera view")
+    if not isinstance(camera_view,str) or camera_view not in _CAMERA_VIEWS:raise ValueError("Invalid camera view")
     if not isinstance(material_mode,str) or material_mode not in ("original","clay"):raise ValueError("Invalid material mode")
     if not isinstance(lighting_preset,str) or lighting_preset not in ("studio","soft","dramatic"):raise ValueError("Invalid lighting preset")
     if (not isinstance(resolution,(tuple,list)) or len(resolution)!=2 or
@@ -510,7 +511,7 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
         exe=shutil.which("blender")
         if exe is None or (frames>1 and (not shutil.which("ffmpeg") or not shutil.which("ffprobe"))):return {"status":"unavailable"}
         worker_threads=min(2,_available_cpu_count())
-        (root/"settings.json").write_text(json.dumps({"resolution":list(resolution),"samples":samples,"frames":frames,"orbit_degrees":orbit_degrees,"orbit_angles":orbit_angles,"fps":fps,"animate":animate,"animation_offset_frames":animation_offset_frames,"expression_tracks":expression_tracks,"particle_frames":particle_frames,"camera_bounds":camera_bounds,"lighting_preset":lighting_preset,"material_mode":material_mode,"camera_view":camera_view,"camera_target_offset":list(camera_target_offset),"camera_target_track":camera_target_track,"camera_min_margin":camera_min_margin,"camera_fit_margin":camera_fit_margin,"camera_ortho_scale":camera_ortho_scale,"verify_fixed_camera_bounds":verify_fixed_camera_bounds,"spark_radius_fraction":_SPARK_RADIUS_FRACTION,"particle_envelope":list(particle_envelopes.values()),"reuse_static_frames":reuse_static_frames}))
+        (root/"settings.json").write_text(json.dumps({"resolution":list(resolution),"samples":samples,"frames":frames,"orbit_degrees":orbit_degrees,"orbit_angles":orbit_angles,"fps":fps,"animate":animate,"animation_offset_frames":animation_offset_frames,"expression_tracks":expression_tracks,"particle_frames":particle_frames,"camera_bounds":camera_bounds,"lighting_preset":lighting_preset,"material_mode":material_mode,"camera_view":camera_view,"camera_direction":_CAMERA_VIEWS[camera_view],"camera_target_offset":list(camera_target_offset),"camera_target_track":camera_target_track,"camera_min_margin":camera_min_margin,"camera_fit_margin":camera_fit_margin,"camera_ortho_scale":camera_ortho_scale,"verify_fixed_camera_bounds":verify_fixed_camera_bounds,"spark_radius_fraction":_SPARK_RADIUS_FRACTION,"particle_envelope":list(particle_envelopes.values()),"reuse_static_frames":reuse_static_frames}))
         script=root/"preview.py";script.write_text(_SCRIPT)
         subprocess.run([exe,"-b","-t",str(worker_threads),"--factory-startup","--disable-autoexec","--python-exit-code","1",
                         "--python",str(script),"--",str(root)],capture_output=True,check=True,timeout=timeout)
@@ -559,7 +560,7 @@ def plan_fixed_shot_camera_scale(camera_bounds, jobs, *, resolution=(96,96), mar
     if type(max_preview_frames) is not int or not 1<=max_preview_frames<=96:raise ValueError("Invalid fixed shot frame limit")
     half=[(b-a)/2 for a,b in zip(lo,hi)]
     w,h=resolution;aspect=max(w,h);width=w/aspect;height=h/aspect
-    choices={"three_quarter":(2.8,-4,2.4),"front":(0,-4,.6),"high":(2.8,-4,5)}
+    choices=_CAMERA_VIEWS
     def valid_offset(row):
         return isinstance(row,(list,tuple)) and len(row)==3 and all(type(v) in (int,float) and math.isfinite(v) and abs(v)<=.25 for v in row)
     def support(axis,target):

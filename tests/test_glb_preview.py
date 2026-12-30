@@ -693,3 +693,25 @@ class StaticFrameReuseTests(unittest.TestCase):
             self.assertEqual(nbytes,sum(p.stat().st_size for p in (a,b,c)))
             for path in (a,b,c):
                 with Image.open(path) as out:self.assertEqual(out.tobytes(),expected)
+
+    @unittest.skipUnless(shutil.which("blender"),"Blender required")
+    def test_actual_turnaround_views_share_scale_and_are_distinct(self):
+        from PIL import Image
+        from video_engine.glb_preview import plan_fixed_shot_camera_scale
+        box=[[-1,-1,-1],[1,1,1]]
+        views=("front","side","back")
+        jobs=[{"frames":1,"camera_view":v,"orbit_degrees":0} for v in views]
+        scale=plan_fixed_shot_camera_scale(box,jobs,resolution=(64,64),margin=.1)["camera_ortho_scale"]
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);asset=root/"asset.glb";sample(asset,colored=True)
+            hashes=set()
+            for v in views:
+                png=root/(v+".png")
+                r=render_glb_character_preview(asset,output_path=png,resolution=(64,64),samples=1,camera_view=v,camera_bounds=box,camera_ortho_scale=scale,camera_min_margin=.1)
+                self.assertEqual(r["camera_view"],v)
+                self.assertGreaterEqual(r["camera_coverage"]["min_margin"],.1)
+                with Image.open(png) as img: hashes.add(hashlib.sha256(img.tobytes()).hexdigest())
+            self.assertEqual(len(hashes),3)
+            print("Turnaround: 3 distinct decoded views, one shared framing scale")
+        with self.assertRaisesRegex(ValueError,"camera view"):
+            render_glb_character_preview("missing.glb",camera_view="invalid")
