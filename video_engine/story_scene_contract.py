@@ -70,13 +70,13 @@ def build_character_generation_requests(contract,designs,*,project_seed=0,refere
     result={}
     for cid in sorted(used):
         design=designs[cid]
-        if not isinstance(design,dict) or design.keys()-{"prompt","model_id","model_version","dimension","views","outfit_color","appearance","body_type","outfit","expression","palette","design_revision","seed"}:raise ValueError("Invalid character design")
+        if not isinstance(design,dict) or design.keys()-{"prompt","model_id","model_version","dimension","views","outfit_color","appearance","body_type","outfit","expression","palette","design_revision","seed","face","hair","eyes","required_morph_targets"}:raise ValueError("Invalid character design")
         prompt=design.get("prompt")
         if not isinstance(prompt,str) or not 1<=len(prompt.strip())<=2048:raise ValueError("Invalid character design prompt")
         # Canonical order keeps the prompt/cache identity independent of input
         # mapping order; authored descriptors remain explicit, not invented.
         parts=[prompt.strip()]
-        for key,label in (("appearance","Appearance"),("body_type","Body type"),("outfit","Outfit"),("expression","Expression"),("palette","Palette")):
+        for key,label in (("appearance","Appearance"),("body_type","Body type"),("outfit","Outfit"),("expression","Expression"),("palette","Palette"),("face","Face"),("hair","Hair"),("eyes","Eyes")):
             if key in design:
                 v=design[key]
                 if not isinstance(v,str) or not 1<=len(v.strip())<=256:raise ValueError("Invalid character design descriptor")
@@ -95,6 +95,11 @@ def build_character_generation_requests(contract,designs,*,project_seed=0,refere
         seed=explicit if explicit is not None else int.from_bytes(sha256(seed_input.encode()).digest()[:4],"big")
         result[cid]={"prompt":prompt.strip(),"seed":seed,"model_id":model,"model_version":version,"dimension":dimension,
                      "views":[v for v in ("front","side","back") if v in views],"outfit_color":color.lower() if color else None}
+        if "required_morph_targets" in design:
+            targets=design["required_morph_targets"]
+            if dimension!="3d" or not isinstance(targets,(tuple,list)) or not 1<=len(targets)<=32 or any(not isinstance(n,str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}",n) for n in targets) or len(set(targets))!=len(targets):
+                raise ValueError("Invalid required morph target design")
+            result[cid]["required_morph_targets"]=sorted(targets)
         if cid in references:
             if model=="kimho-procedural-preview":raise ValueError("Reference image requires a compatible adapter")
             result[cid]["reference_path"]=references[cid]

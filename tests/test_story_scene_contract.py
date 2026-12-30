@@ -86,3 +86,15 @@ class SceneContractTests(unittest.TestCase):
             build_character_generation_requests(contract,designs,reference_fingerprints={cid:fp})
         with self.assertRaisesRegex(ValueError,"reference fingerprint"):
             build_character_generation_requests(contract,designs,reference_paths={cid:"ref.png"},reference_fingerprints={cid:{**fp,"sha256":"bad"}})
+
+    def test_design_face_hair_eyes_and_required_morph_targets(self):
+        from video_engine.story_scene_contract import build_character_generation_requests
+        contract=build_scene_contract(["A"],[Scene(Shot("one",1),("A",))])
+        cid=contract["characters"][0]["id"]
+        d={"prompt":"Original explorer","model_id":"local-3d-adapter","dimension":"3d","face":"angular face","hair":"short silver hair","eyes":"amber eyes","required_morph_targets":["Smile","BlinkLeft"]}
+        r=build_character_generation_requests(contract,{cid:d})[cid]
+        self.assertEqual(r["required_morph_targets"],["BlinkLeft","Smile"])
+        for label in ("Face: angular face","Hair: short silver hair","Eyes: amber eyes"):self.assertIn(label,r["prompt"])
+        self.assertEqual(r,build_character_generation_requests(contract,{cid:{**d,"required_morph_targets":["BlinkLeft","Smile"]}})[cid])
+        with self.assertRaisesRegex(ValueError,"morph target design"):
+            build_character_generation_requests(contract,{cid:{**d,"dimension":"2d"}})
