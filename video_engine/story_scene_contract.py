@@ -60,7 +60,7 @@ def build_character_generation_requests(contract,designs,*,project_seed=0):
     result={}
     for cid in sorted(used):
         design=designs[cid]
-        if not isinstance(design,dict) or design.keys()-{"prompt","model_id","model_version","dimension","views","outfit_color","appearance","body_type","outfit","expression","palette"}:raise ValueError("Invalid character design")
+        if not isinstance(design,dict) or design.keys()-{"prompt","model_id","model_version","dimension","views","outfit_color","appearance","body_type","outfit","expression","palette","design_revision","seed"}:raise ValueError("Invalid character design")
         prompt=design.get("prompt")
         if not isinstance(prompt,str) or not 1<=len(prompt.strip())<=2048:raise ValueError("Invalid character design prompt")
         # Canonical order keeps the prompt/cache identity independent of input
@@ -78,7 +78,11 @@ def build_character_generation_requests(contract,designs,*,project_seed=0):
         views=design.get("views",["front","side","back"]);color=design.get("outfit_color")
         if not isinstance(views,(list,tuple)) or not 1<=len(views)<=3 or any(v not in ("front","side","back") for v in views) or len(set(views))!=len(views):raise ValueError("Invalid character design views")
         if color is not None and (not isinstance(color,str) or not re.fullmatch(r"#[0-9a-fA-F]{6}",color)):raise ValueError("Invalid character design color")
-        seed=int.from_bytes(sha256(f"{project_seed}:{cid}".encode()).digest()[:4],"big")
+        revision=design.get("design_revision",0);explicit=design.get("seed")
+        if type(revision) is not int or not 0<=revision<2**32 or (explicit is not None and (type(explicit) is not int or not 0<=explicit<2**32 or revision)):
+            raise ValueError("Invalid character design revision or seed")
+        seed_input=f"{project_seed}:{cid}" if revision==0 else f"{project_seed}:{cid}:revision:{revision}"
+        seed=explicit if explicit is not None else int.from_bytes(sha256(seed_input.encode()).digest()[:4],"big")
         result[cid]={"prompt":prompt.strip(),"seed":seed,"model_id":model,"model_version":version,"dimension":dimension,
                      "views":[v for v in ("front","side","back") if v in views],"outfit_color":color.lower() if color else None}
     return result

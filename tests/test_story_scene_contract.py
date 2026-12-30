@@ -44,3 +44,17 @@ class SceneContractTests(unittest.TestCase):
         self.assertEqual(first[cid]["prompt"],"Original wanderer; Appearance: silver hair; Body type: tall; Outfit: indigo coat; Expression: calm; Palette: cool blue")
         with self.assertRaisesRegex(ValueError,"descriptor"):
             build_character_generation_requests(contract,{cid:{**design,"outfit":""}})
+
+    def test_explicit_revision_changes_only_selected_character_seed(self):
+        from video_engine.story_scene_contract import build_character_generation_requests
+        contract=build_scene_contract(["A","B"],[Scene(Shot("one",1),("A","B"))])
+        a,b=(c["id"] for c in contract["characters"])
+        designs={a:{"prompt":"Original explorer"},b:{"prompt":"Original mechanic"}}
+        first=build_character_generation_requests(contract,designs,project_seed=9)
+        changed=build_character_generation_requests(contract,{**designs,a:{**designs[a],"design_revision":1}},project_seed=9)
+        self.assertNotEqual(first[a]["seed"],changed[a]["seed"])
+        self.assertEqual(first[b],changed[b])
+        fixed=build_character_generation_requests(contract,{**designs,a:{**designs[a],"seed":42}},project_seed=9)
+        self.assertEqual(fixed[a]["seed"],42)
+        with self.assertRaisesRegex(ValueError,"revision or seed"):
+            build_character_generation_requests(contract,{**designs,a:{**designs[a],"design_revision":1,"seed":42}})
