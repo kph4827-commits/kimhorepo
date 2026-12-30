@@ -67,7 +67,7 @@ def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2
                 row[0]!=cursor or not cursor<row[1]<=1000000):
                 raise ValueError("Invalid scene motion window")
             start,end=row;cursor=end
-            motion_rows.append({"start_frame":start,"end_frame_exclusive":end,"pairs":0,"sum_change":0.,"static_pairs":0,"max_static_run":0,"current_static_run":0})
+            motion_rows.append({"start_frame":start,"end_frame_exclusive":end,"pairs":0,"sum_change":0.,"peak_change":None,"peak_frame":None,"static_pairs":0,"max_static_run":0,"current_static_run":0})
             if scene_static_thresholds is not None:motion_rows[-1]["static_threshold"]=scene_static_thresholds[j]
     path,w,h,codec=_metadata(path,max_pixels)
     frame_bytes=w*h*3
@@ -92,6 +92,8 @@ def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2
                     row=motion_rows[motion_index]
                     if index>row["start_frame"]:
                         row["pairs"]+=1;row["sum_change"]+=acc.last_change
+                        if row["peak_change"] is None or acc.last_change>row["peak_change"]:
+                            row["peak_change"]=acc.last_change;row["peak_frame"]=index
                         if acc.last_change<=row.get("static_threshold",static_threshold):
                             row["static_pairs"]+=1;row["current_static_run"]+=1
                             row["max_static_run"]=max(row["max_static_run"],row["current_static_run"])
@@ -425,10 +427,10 @@ def validate_render_delivery(path,*,width,height,frames,fps,max_dark_fraction=0.
             ids={r["scene_id"] for r in scene_review["windows"]}
             if not isinstance(scene_motion_limits,dict) or not set(scene_motion_limits)<=ids:raise ValueError("Invalid scene motion limits")
             for limits in scene_motion_limits.values():
-                if (not isinstance(limits,dict) or not limits or set(limits)-{"min_mean_change","max_mean_change","max_static_fraction","max_static_run","static_threshold"} or
+                if (not isinstance(limits,dict) or not limits or set(limits)-{"min_mean_change","max_mean_change","max_static_fraction","max_static_run","static_threshold","min_peak_change","max_peak_change"} or
                     any(type(v) not in (int,float) or not isfinite(v) or not 0<=v<=1 for k,v in limits.items() if k!="max_static_run") or
                     ("max_static_run" in limits and (type(limits["max_static_run"]) is not int or limits["max_static_run"]<0)) or
-                    limits.get("min_mean_change",0)>limits.get("max_mean_change",1)):
+                    limits.get("min_mean_change",0)>limits.get("max_mean_change",1) or limits.get("min_peak_change",0)>limits.get("max_peak_change",1)):
                     raise ValueError("Invalid scene motion limits")
             if any("static_threshold" in limits for limits in scene_motion_limits.values()):
                 options["scene_static_thresholds"]=[scene_motion_limits.get(r["scene_id"],{}).get("static_threshold",.003) for r in scene_review["windows"]]
@@ -457,7 +459,7 @@ def validate_render_delivery(path,*,width,height,frames,fps,max_dark_fraction=0.
             if scene_motion_limits is not None and sid in scene_motion_limits:
                 limit=scene_motion_limits[sid];value=measured["mean_change"]
                 if set(limit)=={"static_threshold"}:continue
-                if value is None or measured["pairs"]!=measured["end_frame_exclusive"]-measured["start_frame"]-1 or not limit.get("min_mean_change",0)<=value<=limit.get("max_mean_change",1) or measured["static_fraction"]>limit.get("max_static_fraction",1) or measured["max_static_run"]>limit.get("max_static_run",frames):
+                if value is None or measured["pairs"]!=measured["end_frame_exclusive"]-measured["start_frame"]-1 or not limit.get("min_mean_change",0)<=value<=limit.get("max_mean_change",1) or not limit.get("min_peak_change",0)<=measured["peak_change"]<=limit.get("max_peak_change",1) or measured["static_fraction"]>limit.get("max_static_fraction",1) or measured["max_static_run"]>limit.get("max_static_run",frames):
                     reasons.append("scene_motion:"+sid)
     # Opt-in global freeze limit; intentional holds count toward the run.
     if max_longest_static_pairs is not None and r["quality"]["longest_static_pairs"]>max_longest_static_pairs:reasons.append("static_run")
