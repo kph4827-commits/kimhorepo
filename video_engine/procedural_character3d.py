@@ -289,15 +289,17 @@ class ProceduralCharacter3DGenerator:
     samples: int
     lighting_preset: str
     denoise: bool
+    transparent: bool
 
-    def __init__(self,*,resolution=(192,192),samples=4,lighting_preset="studio",denoise=True):
+    def __init__(self,*,resolution=(192,192),samples=4,lighting_preset="studio",denoise=True,transparent=False):
         if (not isinstance(resolution,(tuple,list)) or len(resolution)!=2 or any(type(n) is not int or not 64<=n<=512 or n%2 for n in resolution)
-            or type(samples) is not int or not 1<=samples<=16 or lighting_preset not in ("studio","soft","dramatic") or type(denoise) is not bool):
+            or type(samples) is not int or not 1<=samples<=16 or lighting_preset not in ("studio","soft","dramatic") or type(denoise) is not bool or type(transparent) is not bool):
             raise ValueError("Invalid procedural character preview profile")
         object.__setattr__(self,"resolution",tuple(resolution))
         object.__setattr__(self,"samples",samples)
         object.__setattr__(self,"lighting_preset",lighting_preset)
         object.__setattr__(self,"denoise",denoise)
+        object.__setattr__(self,"transparent",transparent)
 
     @classmethod
     def from_model_version(cls,version):
@@ -305,17 +307,17 @@ class ProceduralCharacter3DGenerator:
         # Cache requests canonicalize to the detailed profile, so alias and
         # explicit quality settings never generate duplicate bundles.
         if version=="1":return cls(resolution=(192,192),samples=4,lighting_preset="studio",denoise=True)
-        match=re.fullmatch(r"1:cpu-preview-v2:([0-9]{2,3})x([0-9]{2,3}):s([0-9]{1,2}):(studio|soft|dramatic):d([01])",version) if isinstance(version,str) else None
+        match=re.fullmatch(r"1:cpu-preview-v2:([0-9]{2,3})x([0-9]{2,3}):s([0-9]{1,2}):(studio|soft|dramatic):d([01])(:a1)?",version) if isinstance(version,str) else None
         if not match:raise ValueError("Invalid procedural 3D model version")
-        w,h,samples,lighting,denoise=match.groups()
-        obj=cls(resolution=(int(w),int(h)),samples=int(samples),lighting_preset=lighting,denoise=denoise=="1")
+        w,h,samples,lighting,denoise,alpha=match.groups()
+        obj=cls(resolution=(int(w),int(h)),samples=int(samples),lighting_preset=lighting,denoise=denoise=="1",transparent=alpha is not None)
         if obj.model_version!=version:raise ValueError("Noncanonical procedural 3D model version")
         return obj
 
     @property
     def model_version(self):
         w,h=self.resolution
-        return f"{GEOMETRY_VERSION}:cpu-preview-v2:{w}x{h}:s{self.samples}:{self.lighting_preset}:d{int(self.denoise)}"
+        return f"{GEOMETRY_VERSION}:cpu-preview-v2:{w}x{h}:s{self.samples}:{self.lighting_preset}:d{int(self.denoise)}"+(":a1" if self.transparent else "")
 
     def __call__(self,request,out,reference_path):
         if (not isinstance(request,dict) or request.get("model_id")!=self.model_id or request.get("model_version")!=self.model_version
@@ -330,10 +332,15 @@ class ProceduralCharacter3DGenerator:
             raise RuntimeError("Procedural 3D generation requires GLB preview contract version 2") from exc
         if GLB_CHARACTER_PREVIEW_CONTRACT_VERSION!=2:
             raise RuntimeError("Procedural 3D generation requires GLB preview contract version 2")
+        if self.transparent:
+            from . import glb_preview
+            if getattr(glb_preview,"GLB_CHARACTER_PREVIEW_ALPHA_PNG_VERSION",None)!=1:
+                raise RuntimeError("Transparent character generation requires alpha PNG contract version 1")
         from .stage_artifact import fingerprint_stage_artifact
         asset=Path(out)/"character.glb"
         build_procedural_character_glb(asset,request["prompt"],request["seed"],outfit_color=request.get("outfit_color"))
         digest=fingerprint_stage_artifact(asset)["sha256"]
         for view in views:
+            extra={"transparent_background":True} if self.transparent else {}
             render_glb_character_preview(asset,expected_sha256=digest,output_path=Path(out)/(view+".png"),resolution=self.resolution,
-                samples=self.samples,lighting_preset=self.lighting_preset,camera_view=view,camera_fit_margin=.12,denoise=self.denoise)
+                samples=self.samples,lighting_preset=self.lighting_preset,camera_view=view,camera_fit_margin=.12,denoise=self.denoise,**extra)

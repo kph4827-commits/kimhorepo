@@ -111,3 +111,18 @@ class ProceduralCharacter3DTests(unittest.TestCase):
                 with self.assertRaises(ValueError):materialize_character_assets(**opts,**extra)
                 self.assertFalse(cache.exists())
             with self.assertRaises(FileNotFoundError):materialize_character_assets(**opts,cache_only=True)
+
+    def test_transparent_profile_roundtrip_and_legacy_identity(self):
+        default=ProceduralCharacter3DGenerator();alpha=ProceduralCharacter3DGenerator(transparent=True)
+        self.assertEqual(default.model_version,"1:cpu-preview-v2:192x192:s4:studio:d1")
+        self.assertEqual(alpha.model_version,default.model_version+":a1")
+        self.assertEqual(ProceduralCharacter3DGenerator.from_model_version(alpha.model_version),alpha)
+        self.assertNotEqual(default,alpha)
+        for version in (default.model_version+":a0",default.model_version+":a2",alpha.model_version+":a1"):
+            with self.assertRaises(ValueError):ProceduralCharacter3DGenerator.from_model_version(version)
+        with self.assertRaises(ValueError):ProceduralCharacter3DGenerator(transparent=1)
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            with self.assertRaisesRegex(ValueError,"profile mismatch"):
+                alpha({"model_id":MODEL_ID,"model_version":default.model_version,"dimension":"3d","reference":None},root,None)
+            self.assertEqual(list(root.iterdir()),[])
