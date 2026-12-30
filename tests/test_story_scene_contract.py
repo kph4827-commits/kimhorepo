@@ -333,3 +333,15 @@ class SceneContractTests(unittest.TestCase):
         for bad in ([{"start_frame":0,"end_frame_exclusive":13,"min_active_pairs":1}],authored[a]*2,[{"start_frame":0,"end_frame_exclusive":3,"min_active_pairs":3}]):
             with self.assertRaisesRegex(ValueError,"authored action"):plan_scene_action_motion_limits(jobs,{a:bad})
 
+
+    def test_authored_static_run_limits_compile_across_split_jobs(self):
+        from video_engine.story_scene_contract import build_frame_scene_contract,scene_render_jobs,plan_scene_action_motion_limits
+        contract=build_frame_scene_contract(["A"],[Scene(Shot("one",1),("A",))])
+        sid=contract["scenes"][0]["id"];jobs=scene_render_jobs(contract,max_frames_per_job=6)
+        authored={sid:[{"start_frame":3,"end_frame_exclusive":13,"max_static_run":2}]}
+        out=plan_scene_action_motion_limits(jobs,authored)
+        self.assertEqual(out["scene_motion_limits"][sid]["action_windows"],[{"start_frame":3,"end_frame_exclusive":13,"min_active_pairs":0,"max_active_pairs":9,"max_static_run":2}])
+        self.assertEqual(len(jobs),4)
+        for bad in (-1,True,10):
+            with self.assertRaisesRegex(ValueError,"static run limit"):
+                plan_scene_action_motion_limits(jobs,{sid:[{**authored[sid][0],"max_static_run":bad}]})

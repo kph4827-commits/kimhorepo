@@ -865,12 +865,16 @@ def plan_scene_action_motion_limits(jobs,authored_windows,*,static_thresholds=No
         if total>1024:raise ValueError("Authored action window budget exceeded")
         length=scene["end_frame_exclusive"]-scene["start_frame"];cursor=0;prepared=[]
         for row in rows:
-            if not isinstance(row,dict) or not {"start_frame","end_frame_exclusive"}<=set(row) or set(row)-{"start_frame","end_frame_exclusive","min_active_pairs","max_active_pairs"} or not ({"min_active_pairs","max_active_pairs"}&set(row)):raise ValueError("Invalid authored action window")
+            if not isinstance(row,dict) or not {"start_frame","end_frame_exclusive"}<=set(row) or set(row)-{"start_frame","end_frame_exclusive","min_active_pairs","max_active_pairs","max_static_run"} or not ({"min_active_pairs","max_active_pairs","max_static_run"}&set(row)):raise ValueError("Invalid authored action window")
             a,b=row["start_frame"],row["end_frame_exclusive"]
             if type(a) is not int or type(b) is not int or not cursor<=a<b<=length or b-a<2:raise ValueError("Invalid authored action window range")
             low=row.get("min_active_pairs",0);high=row.get("max_active_pairs",b-a-1)
             if type(low) is not int or type(high) is not int or not 0<=low<=high<=b-a-1:raise ValueError("Invalid authored action pair limit")
             prepared.append({"start_frame":a,"end_frame_exclusive":b,"min_active_pairs":low,"max_active_pairs":high});cursor=b
+            if "max_static_run" in row:
+                run=row["max_static_run"]
+                if type(run) is not int or not 0<=run<=b-a-1:raise ValueError("Invalid authored action static run limit")
+                prepared[-1]["max_static_run"]=run
         limits[sid]={"action_windows":prepared}
     for sid,value in (static_thresholds or {}).items():limits.setdefault(sid,{})["static_threshold"]=value
     return {"scene_review":review,"scene_motion_limits":limits}
