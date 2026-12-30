@@ -259,3 +259,23 @@ class GLBPreviewTests(unittest.TestCase):
             self.assertTrue(r["animated"])
             self.assertAlmostEqual(r["camera_targets"][1][0]-r["camera_targets"][0][0],.3*r["bounds_span"],places=6)
             self.assertEqual(r["camera_target"],r["camera_targets"][0])
+
+    def test_camera_coverage_margin_preflight(self):
+        for bad in (-.1,.26,True,float("nan")):
+            with self.assertRaisesRegex(ValueError,"coverage margin"):
+                render_glb_character_preview("nonexistent.glb",camera_min_margin=bad)
+
+    @unittest.skipUnless(shutil.which("blender"),"Blender required")
+    def test_actual_camera_coverage_accepts_safe_and_rejects_strict(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d);asset=p/"asset.glb";sample(asset)
+            opts=dict(resolution=(64,64),samples=1,camera_view="front",camera_bounds=[[-1,-1,-1],[1,1,1]],camera_target_offset=(.15,0,0))
+            r=render_glb_character_preview(asset,camera_min_margin=.05,**opts)
+            self.assertEqual(r["camera_coverage"]["corners_checked"],8)
+            self.assertGreaterEqual(r["camera_coverage"]["min_margin"],.05)
+            self.assertEqual(r["bounds_scan_frames"],0)
+            with self.assertRaises(subprocess.CalledProcessError) as err:
+                render_glb_character_preview(asset,output_path=p/"bad.png",camera_min_margin=.25,**opts)
+            self.assertIn(b"Camera bounds outside requested margin",err.exception.stderr+err.exception.stdout)
+            self.assertFalse((p/"bad.png").exists())
