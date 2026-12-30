@@ -1,6 +1,6 @@
 """Deterministic 3D two-bone IK with an explicit elbow pole direction."""
 from dataclasses import dataclass
-from math import isfinite,sqrt,hypot,cos,sin,pi
+from math import isfinite,sqrt,hypot,cos,sin,pi,expm1
 _EASINGS=("smooth","linear","smoother","ease_in","ease_out","sine")
 @dataclass(frozen=True)
 class ArmPose3D:
@@ -905,7 +905,7 @@ def plan_segmented_contact_effects(contract,windows,*,radius=.12,max_events=64,d
     return {"schema_version":1,"fps":contacts["fps"],"frames":contacts["frames"],"checked_pairs":contacts["checked_pairs"],"audio_events":audio,"vfx_events":vfx}
 
 
-def sample_contact_particle_window(plan,start_frame,end_frame_exclusive,*,particles_per_event=8,speed=3.,gravity=9.81,max_particles=512,speed_variation=0.,world_transform=None,gravity_axis="z",gravity_space="local"):
+def sample_contact_particle_window(plan,start_frame,end_frame_exclusive,*,particles_per_event=8,speed=3.,gravity=9.81,max_particles=512,speed_variation=0.,world_transform=None,gravity_axis="z",gravity_space="local",launch_drag=0.):
     """Sample original contact sparks for a bounded half-open render window.
 
     Validate events and calculate stable golden-angle directions once per
@@ -914,6 +914,7 @@ def sample_contact_particle_window(plan,start_frame,end_frame_exclusive,*,partic
     An optional event normal reflects launch directions into its hemisphere
     before gravity and the optional world transform. World-space gravity
     applies acceleration after the axis/scale transform; local is the legacy default.
+    Optional launch_drag damps initial launch velocity (inverse seconds); gravity is unchanged.
     """
     if (not isinstance(plan,dict) or type(plan.get("schema_version")) is not int or plan["schema_version"]!=1 or
         type(plan.get("fps")) is not int or not 24<=plan["fps"]<=60 or type(plan.get("frames")) is not int or
@@ -925,6 +926,7 @@ def sample_contact_particle_window(plan,start_frame,end_frame_exclusive,*,partic
         raise ValueError("Invalid contact particle sampling settings")
     if type(speed_variation) not in (int,float) or not isfinite(speed_variation) or not 0<=speed_variation<=1 or gravity_axis not in ("x","y","z"):
         raise ValueError("Invalid particle trajectory settings")
+    if type(launch_drag) not in (int,float) or not isfinite(launch_drag) or not 0<=launch_drag<=100:raise ValueError("Invalid launch drag")
     if gravity_space not in ("local","world"):raise ValueError("Invalid gravity space")
     gravity_index=("x","y","z").index(gravity_axis)
     transform=None
@@ -985,7 +987,7 @@ def sample_contact_particle_window(plan,start_frame,end_frame_exclusive,*,partic
             if not opacity:continue
             if len(rows)+particles_per_event>max_particles:raise ValueError("Contact particle budget exceeded")
             t=(frame-a)/fps;velocity_radius=speed*strength/1000
-            travel=velocity_radius*t;fall=.5*gravity*t*t
+            travel=velocity_radius*(t if launch_drag*t<1e-8 else -expm1(-launch_drag*t)/launch_drag);fall=.5*gravity*t*t
             for i,delta in enumerate(oriented[normal]):
                 point=[pos[k]+travel*delta[k] for k in range(3)]
                 if gravity_space=="local":point[gravity_index]-=fall
@@ -1001,8 +1003,8 @@ def sample_contact_particle_window(plan,start_frame,end_frame_exclusive,*,partic
     return {"schema_version":1,"fps":fps,"start_frame":start_frame,"end_frame_exclusive":end_frame_exclusive,"particle_frames":samples}
 
 
-def sample_contact_particles(plan,frame,*,particles_per_event=8,speed=3.,gravity=9.81,max_particles=512,speed_variation=0.,world_transform=None,gravity_axis="z",gravity_space="local"):
+def sample_contact_particles(plan,frame,*,particles_per_event=8,speed=3.,gravity=9.81,max_particles=512,speed_variation=0.,world_transform=None,gravity_axis="z",gravity_space="local",launch_drag=0.):
     """Sample one frame through the same window sampler."""
     if type(frame) is not int:raise ValueError("Invalid contact particle sampling settings")
     return sample_contact_particle_window(plan,frame,frame+1,particles_per_event=particles_per_event,
-        speed=speed,gravity=gravity,max_particles=max_particles,speed_variation=speed_variation,world_transform=world_transform,gravity_axis=gravity_axis,gravity_space=gravity_space)["particle_frames"][0]
+        speed=speed,gravity=gravity,max_particles=max_particles,speed_variation=speed_variation,world_transform=world_transform,gravity_axis=gravity_axis,gravity_space=gravity_space,launch_drag=launch_drag)["particle_frames"][0]

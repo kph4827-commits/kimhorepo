@@ -157,3 +157,20 @@ class SegmentedHandContacts(unittest.TestCase):
             self.assertAlmostEqual(b["position"][2],-4-fall)
         self.assertEqual(world,sample_contact_particle_window(plan,0,4,gravity_space="world",**opts)["particle_frames"][1])
         with self.assertRaisesRegex(ValueError,"gravity space"):sample_contact_particles(plan,1,gravity_space="other")
+
+    def test_launch_drag_bounds_speed_and_preserves_frame_sampling(self):
+        from video_engine.arm_ik3d import sample_contact_particles,sample_contact_particle_window
+        from math import dist,expm1
+        plan={"schema_version":1,"fps":24,"frames":8,"vfx_events":[{"id":"v","start_frame":0,"end_frame_exclusive":8,"position":[0,0,0],"normal":[1,0,0]}]}
+        opts=dict(particles_per_event=4,speed=4.,gravity=0)
+        legacy=sample_contact_particles(plan,4,**opts)
+        damped=sample_contact_particles(plan,4,launch_drag=8,**opts)
+        self.assertEqual(legacy,sample_contact_particles(plan,4,launch_drag=0,**opts))
+        self.assertEqual(legacy,sample_contact_particles(plan,4,launch_drag=5e-324,**opts))
+        expected=-expm1(-8*4/24)/8/(4/24)
+        for u,v in zip(legacy["particles"],damped["particles"]):
+            self.assertAlmostEqual(dist([0,0,0],v["position"])/dist([0,0,0],u["position"]),expected)
+            self.assertGreaterEqual(v["position"][0],-1e-12)
+        self.assertEqual(damped,sample_contact_particle_window(plan,0,8,launch_drag=8,**opts)["particle_frames"][4])
+        for value in (-1,101,float("inf"),True):
+            with self.assertRaisesRegex(ValueError,"launch drag"):sample_contact_particles(plan,4,launch_drag=value)
