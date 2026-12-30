@@ -38,8 +38,21 @@ if animated:
     if start+settings["frames"]-1>stop:raise ValueError("Animation shorter than requested preview")
     scene.frame_set(start)
 
-meshes=[o for o in bpy.context.scene.objects if o.type=="MESH"]
-if not meshes:raise ValueError("No imported mesh")
+# Blender's glTF importer can create a hidden-render Icosphere in the
+# glTF_not_exported collection for armature bone custom shapes. Do not
+# scale our camera, floor or pose budget using invisible helper geometry.
+# Traverse visible collection paths (an object linked to both a hidden
+# and a visible collection is still renderable).
+render_collections=[scene.collection];render_objects=set()
+while render_collections:
+    collection=render_collections.pop()
+    if collection.hide_render:continue
+    render_objects.update(o for o in collection.objects if not o.hide_render)
+    render_collections.extend(collection.children)
+all_meshes=[o for o in scene.objects if o.type=="MESH"]
+meshes=[o for o in all_meshes if o in render_objects]
+excluded_render_meshes=len(all_meshes)-len(meshes)
+if not meshes:raise ValueError("No renderable imported mesh")
 # A diagnostic neutral material uses one shared shader, without altering
 # the asset file or the later contact-spark emission material.
 if settings["material_mode"]=="clay":
@@ -284,7 +297,7 @@ for i in range(frames):
         bpy.ops.render.render(write_still=True)
         rendered_frames+=1
         if settings["reuse_static_frames"]:static_outputs[state]=scene.render.filepath
-(root/"report.json").write_text(json.dumps({"rendered_frames":rendered_frames,"reused_static_frames":reused_static_frames,"mesh_objects":len(meshes),"vertices":sum(len(o.data.vertices) for o in meshes),"armature_objects":len(rigs),"animated_pose_frames":len(pose_signatures) if rigs else 0,"morph_mesh_objects":len(shape_meshes),"morph_target_names":shape_names,"animated_morph_frames":len(shape_signatures) if shape_keys else 0,"morph_target_unique_values":{name:len(values) for name,values in target_signatures.items()},"bounds_scan_frames":bound_frames,"evaluated_pose_bounds":[list(observed_lo),list(observed_hi)] if bound_frames else None,"bounds_fit_verified":verify_fixed,"particle_auto_bounds":particle_auto_bounds,"bounds_span":span,"camera_target":first_target,"camera_targets":tracked_targets,"camera_coverage":coverage,"camera_ortho_scale":camera.data.ortho_scale,"default_camera_ortho_scale":default_scale,"bounds_min":list(lo),"bounds_max":list(hi),"animation_start_frame":start if animated else None,"particle_pool_objects":pool_size,"particle_frame_counts":[len(row) for row in particle_frames]}))
+(root/"report.json").write_text(json.dumps({"rendered_frames":rendered_frames,"reused_static_frames":reused_static_frames,"mesh_objects":len(meshes),"excluded_render_meshes":excluded_render_meshes,"vertices":sum(len(o.data.vertices) for o in meshes),"armature_objects":len(rigs),"animated_pose_frames":len(pose_signatures) if rigs else 0,"morph_mesh_objects":len(shape_meshes),"morph_target_names":shape_names,"animated_morph_frames":len(shape_signatures) if shape_keys else 0,"morph_target_unique_values":{name:len(values) for name,values in target_signatures.items()},"bounds_scan_frames":bound_frames,"evaluated_pose_bounds":[list(observed_lo),list(observed_hi)] if bound_frames else None,"bounds_fit_verified":verify_fixed,"particle_auto_bounds":particle_auto_bounds,"bounds_span":span,"camera_target":first_target,"camera_targets":tracked_targets,"camera_coverage":coverage,"camera_ortho_scale":camera.data.ortho_scale,"default_camera_ortho_scale":default_scale,"bounds_min":list(lo),"bounds_max":list(hi),"animation_start_frame":start if animated else None,"particle_pool_objects":pool_size,"particle_frame_counts":[len(row) for row in particle_frames]}))
 """
 
 

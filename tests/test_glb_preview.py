@@ -156,7 +156,13 @@ class GLBPreviewTests(unittest.TestCase):
             raw=json.dumps(data).encode();raw+=b" "*(-len(raw)%4)
             body=struct.pack("<I4s",len(raw),b"JSON")+raw+struct.pack("<I4s",len(blob),b"BIN\0")+blob
             asset.write_bytes(struct.pack("<4sII",b"glTF",2,12+len(body))+body)
-            r=render_glb_character_preview(asset,resolution=(64,64),samples=1,frames=3,fps=24,animate=True,orbit_degrees=0,animation_offset_frames=1,output_path=p/"rig.mp4")
+            r=render_glb_character_preview(asset,resolution=(64,64),samples=1,frames=3,fps=24,animate=True,orbit_degrees=0,animation_offset_frames=1,output_path=p/"rig.mp4",ground_plane_z=0.)
+            # The importer may add a hidden 42-vertex bone display sphere.
+            # It must not inflate reported render geometry or ground bounds.
+            self.assertEqual((r["mesh_objects"],r["vertices"]),(1,3))
+            self.assertGreaterEqual(r["bounds_min"][2],-1e-5)
+            self.assertEqual(r["ground_plane_z"],0.)
+            self.assertIn("excluded_render_meshes",r)
             plan={"schema_version":1,"fps":24,"frames":3,"tracks":{"Smile":[0,1000,0]}}
             blended=render_glb_character_preview(asset,resolution=(64,64),samples=1,frames=3,fps=24,animate=True,orbit_degrees=0,animation_offset_frames=1,expression_plan=plan,camera_bounds=[[-3,-3,-3],[3,3,3]],verify_fixed_camera_bounds=True)
             self.assertTrue(blended["bounds_fit_verified"])
