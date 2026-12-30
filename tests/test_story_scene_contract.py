@@ -431,3 +431,22 @@ class SceneContractTests(unittest.TestCase):
                 p=root/"same";p.write_bytes(b"old1");return rec(p)
             self.assertEqual(run(render_job=unchanged)["status"],"no_progress")
             self.assertFalse(any(e[0]=="assemble" for e in events))
+
+    def test_fact_clear_deltas_are_exported_and_replayable(self):
+        from video_engine.story_scene_contract import build_frame_scene_contract
+        scenes=[Scene(Shot("transfer",1),("Mira",),requires=(("key","held"),),clears=("key",)),
+                Scene(Shot("find",1),("Mira",),updates=(("key","found"),))]
+        c=build_frame_scene_contract(["Mira"],scenes,iter([("key","held"),("place","station")]),fps=24,include_fact_trace=True)
+        restored=json.loads(json.dumps(c))
+        state=dict(restored["initial_facts"])
+        self.assertEqual(restored["scenes"][0]["clears"],["key"])
+        for row in restored["scenes"]:
+            self.assertTrue(all(state[k]==v for k,v in row["requires"].items()))
+            for key in row.get("clears",[]):del state[key]
+            state.update(row["updates"])
+        self.assertEqual(state,restored["final_facts"])
+        self.assertEqual(restored["scenes"][1]["start_frame"],24)
+        legacy=build_scene_contract(["Mira"],[Scene(Shot("a",1),("Mira",))])
+        self.assertNotIn("initial_facts",legacy)
+        self.assertNotIn("clears",legacy["scenes"][0])
+        with self.assertRaisesRegex(ValueError,"fact trace"):build_scene_contract(["Mira"],scenes,include_fact_trace=1)

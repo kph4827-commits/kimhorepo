@@ -5,11 +5,14 @@ from .story_continuity import _compile_story
 def _id(kind,text):
     return kind+"_"+sha256(text.encode("utf-8")).hexdigest()[:24]
 
-def build_scene_contract(characters,scenes,initial_facts=()):
+def build_scene_contract(characters,scenes,initial_facts=(),*,include_fact_trace=False):
     """Validate continuity using existing engine; emit stable IDs and absolute shot times.
     Unknown dialogue intervals remain null rather than guessing.
     No geometry, motion, voice or renderer is generated here.
+    Optional trace stores initial facts once and scene deltas, not full copies.
     """
+    if type(include_fact_trace) is not bool:raise ValueError("Invalid fact trace option")
+    if include_fact_trace:initial_facts=tuple(initial_facts)
     characters=tuple(characters);scenes=tuple(scenes)
     if len(characters)>128 or len(scenes)>512:raise ValueError("Scene contract exceeds bounds")
     story,timings=_compile_story(characters,scenes,initial_facts,collect_timing=True)
@@ -28,10 +31,13 @@ def build_scene_contract(characters,scenes,initial_facts=()):
                          "camera":shot.camera,"transition":shot.transition,
                          "character_ids":[cast_map[c] for c in scene.cast],
                          "requires":dict(scene.requires),"updates":dict(scene.updates),"dialogue":dialogue})
+        if scene.clears:timeline[-1]["clears"]=list(scene.clears)
         start=end
-    return {"schema_version":1,"type":"kimho_scene_contract","duration_seconds":story.duration,
+    result={"schema_version":1,"type":"kimho_scene_contract","duration_seconds":story.duration,
             "characters":[{"id":cast_map[c],"name":c} for c in characters],
             "scenes":timeline,"final_facts":dict(story.final_facts)}
+    if include_fact_trace:result["initial_facts"]=dict(initial_facts)
+    return result
 
 def build_character_generation_requests(contract,designs,*,project_seed=0,reference_paths=None,reference_fingerprints=None):
     """Return portable per-ID character requests for the materialization adapter.
@@ -164,7 +170,7 @@ def plan_character_expression_jobs(request,keyframes,*,fps=24,frames,max_frames_
     return {"schema_version":1,"fps":fps,"frames":frames,"jobs":jobs}
 
 
-def build_frame_scene_contract(characters,scenes,initial_facts=(),*,fps=24):
+def build_frame_scene_contract(characters,scenes,initial_facts=(),*,fps=24,include_fact_trace=False):
     """Convert absolute scene boundaries to half-open integer frame ranges.
 
     Rounding cumulative boundaries (rather than each duration) avoids drift.
@@ -174,7 +180,7 @@ def build_frame_scene_contract(characters,scenes,initial_facts=(),*,fps=24):
     """
     from math import floor
     if type(fps) is not int or not 1<=fps<=120:raise ValueError("Invalid frame rate")
-    result=build_scene_contract(characters,scenes,initial_facts)
+    result=build_scene_contract(characters,scenes,initial_facts,include_fact_trace=include_fact_trace)
     def frame(t):return floor(t*fps+.5)
     for scene in result["scenes"]:
         first,last=frame(scene["start_seconds"]),frame(scene["end_seconds"])
