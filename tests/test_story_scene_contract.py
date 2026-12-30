@@ -110,3 +110,17 @@ class SceneContractTests(unittest.TestCase):
         self.assertEqual(plan_character_expression_preview(req,{"Smile":[(0,123)]},frames=1)["tracks"]["Smile"],[123])
         for keys in ({"Smile":[(1,0),(4,1000)]},{"Smile":[(0,0),(0,1),(4,0)]},{"Smile":[(0,True),(4,0)]},{"Unknown":[(0,0),(4,0)]}):
             with self.assertRaises(ValueError):plan_character_expression_preview(req,keys,frames=5)
+
+    def test_long_expression_track_slices_once_and_preserves_edges(self):
+        from video_engine.story_scene_contract import plan_character_expression_jobs,plan_character_expression_preview
+        req={"dimension":"3d","required_morph_targets":["Smile"]}
+        plan=plan_character_expression_jobs(req,{"Smile":[(0,0),(24,1000),(48,0)]},frames=49,max_frames_per_job=24)
+        self.assertEqual([(j["start_frame"],j["end_frame_exclusive"]) for j in plan["jobs"]],[(0,24),(24,48),(48,49)])
+        vals=[v for job in plan["jobs"] for v in job["expression_plan"]["tracks"]["Smile"]]
+        self.assertEqual(len(vals),49)
+        self.assertEqual((vals[23],vals[24],vals[25],vals[-1]),(958,1000,958,0))
+        small=plan_character_expression_jobs(req,{"Smile":[(0,0),(8,1000)]},frames=9,max_frames_per_job=3)
+        self.assertEqual([v for j in small["jobs"] for v in j["expression_plan"]["tracks"]["Smile"]],
+            plan_character_expression_preview(req,{"Smile":[(0,0),(8,1000)]},frames=9)["tracks"]["Smile"])
+        for options in ({"frames":769},{"frames":49,"max_frames_per_job":25}):
+            with self.assertRaises(ValueError):plan_character_expression_jobs(req,{"Smile":[(0,0),(48,0)]},**options)

@@ -107,7 +107,7 @@ def build_character_generation_requests(contract,designs,*,project_seed=0,refere
     return result
 
 
-def plan_character_expression_preview(request,keyframes,*,fps=24,frames):
+def _compile_character_expression_tracks(request,keyframes,*,fps,frames,max_frames):
     """Build version-1 bounded render tracks from local clip keyframes.
 
     Keys are [local_frame, milliweight] pairs, covering both endpoints.
@@ -115,7 +115,7 @@ def plan_character_expression_preview(request,keyframes,*,fps=24,frames):
     targets required by the 3D character request can be animated.
     """
     import re
-    if type(fps) is not int or not 24<=fps<=60 or type(frames) is not int or not 1<=frames<=24:
+    if type(fps) is not int or not 24<=fps<=60 or type(frames) is not int or not 1<=frames<=max_frames:
         raise ValueError("Invalid expression preview timeline")
     names=request.get("required_morph_targets") if isinstance(request,dict) and request.get("dimension")=="3d" else None
     if (not isinstance(names,list) or not 1<=len(names)<=32 or
@@ -137,7 +137,31 @@ def plan_character_expression_preview(request,keyframes,*,fps=24,frames):
             values.extend((x*(b-i)+y*(i-a)+span//2)//span for i in range(a,b))
         values.append(keys[-1][1])
         tracks[name]=values
+    return tracks
+
+
+def plan_character_expression_preview(request,keyframes,*,fps=24,frames):
+    """Emit one version-1 render clip, at most 24 frames."""
+    tracks=_compile_character_expression_tracks(request,keyframes,fps=fps,frames=frames,max_frames=24)
     return {"schema_version":1,"fps":fps,"frames":frames,"tracks":tracks}
+
+
+def plan_character_expression_jobs(request,keyframes,*,fps=24,frames,max_frames_per_job=24):
+    """Compile one continuous shot then slice it into bounded render jobs.
+
+    Keyframes are shot-local; interpolation is computed once before slicing
+    so resumed jobs exactly match the source timeline without seam drift.
+    Never interpolates across separate shots/cuts. Each child plan is v1.
+    """
+    if type(max_frames_per_job) is not int or not 1<=max_frames_per_job<=24:
+        raise ValueError("Invalid expression job frame limit")
+    tracks=_compile_character_expression_tracks(request,keyframes,fps=fps,frames=frames,max_frames=768)
+    jobs=[]
+    for start in range(0,frames,max_frames_per_job):
+        end=min(frames,start+max_frames_per_job)
+        jobs.append({"start_frame":start,"end_frame_exclusive":end,"expression_plan":{
+            "schema_version":1,"fps":fps,"frames":end-start,"tracks":{name:values[start:end] for name,values in tracks.items()}}})
+    return {"schema_version":1,"fps":fps,"frames":frames,"jobs":jobs}
 
 
 def build_frame_scene_contract(characters,scenes,initial_facts=(),*,fps=24):
