@@ -1156,16 +1156,23 @@ def plan_shot_particle_camera_bounds(base_bounds_by_shot,windows,*,spark_radius_
 
     Windows contain shot_id, start_frame, end_frame_exclusive and an existing
     particle_report. Camera boxes are stored once; contiguous jobs reference
-    them by index. Cut to a different shot to permit different framing.
+    them by index. Optional job character_bounds are unioned with the baseline
+    before computing final-span particle radii. Cut to a different shot to
+    permit different framing.
     """
     if not isinstance(base_bounds_by_shot,dict) or not base_bounds_by_shot or not isinstance(windows,(list,tuple)) or not 1<=len(windows)<=1024:
         raise ValueError("Invalid shot particle plan")
-    shots=[];jobs=[];seen=set();cursor=0;current=None;reports=[]
+    shots=[];jobs=[];seen=set();cursor=0;current=None;reports=[];character_box=None
+    def bounds_box(value):
+        if not isinstance(value,(list,tuple)) or len(value)!=2 or any(not isinstance(row,(list,tuple)) for row in value):raise ValueError("Invalid shot character bounds")
+        for row in value:_validate_xyz(row)
+        if any(a>b for a,b in zip(*value)):raise ValueError("Invalid shot character bounds")
+        return [list(row) for row in value]
     def finish():
-        merged=merge_particle_camera_bounds(base_bounds_by_shot[current],reports,spark_radius_fraction=spark_radius_fraction,tight_spark_bounds=True,use_opacity_envelopes=True)
+        merged=merge_particle_camera_bounds(character_box,reports,spark_radius_fraction=spark_radius_fraction,tight_spark_bounds=True,use_opacity_envelopes=True)
         shots[-1].update(merged);shots[-1]["end_frame_exclusive"]=cursor
     for row in windows:
-        if not isinstance(row,dict) or set(row)!={"shot_id","start_frame","end_frame_exclusive","particle_report"}:
+        if not isinstance(row,dict) or not {"shot_id","start_frame","end_frame_exclusive","particle_report"}<=set(row) or set(row)-{"shot_id","start_frame","end_frame_exclusive","particle_report","character_bounds"}:
             raise ValueError("Invalid shot particle window")
         sid,a,b,r=(row[k] for k in ("shot_id","start_frame","end_frame_exclusive","particle_report"))
         if not isinstance(sid,str) or not 1<=len(sid)<=128 or sid not in base_bounds_by_shot or type(a) is not int or type(b) is not int or a!=cursor or not 1<=b-a<=24 or not isinstance(r,dict) or type(r.get("active_frames")) is not int or not 0<=r["active_frames"]<=b-a:
@@ -1173,8 +1180,11 @@ def plan_shot_particle_camera_bounds(base_bounds_by_shot,windows,*,spark_radius_
         if sid!=current:
             if sid in seen:raise ValueError("Noncontiguous shot particle windows")
             if current is not None:finish()
-            seen.add(sid);current=sid;reports=[]
+            seen.add(sid);current=sid;reports=[];character_box=bounds_box(base_bounds_by_shot[sid])
             shots.append({"shot_id":sid,"start_frame":a})
+        if "character_bounds" in row:
+            aabb=bounds_box(row["character_bounds"])
+            character_box=[[min(x,y) for x,y in zip(character_box[0],aabb[0])],[max(x,y) for x,y in zip(character_box[1],aabb[1])]]
         reports.append(r);jobs.append({"shot_index":len(shots)-1,"start_frame":a,"end_frame_exclusive":b});cursor=b
     finish()
     if seen!=set(base_bounds_by_shot):raise ValueError("Unused shot camera bounds")

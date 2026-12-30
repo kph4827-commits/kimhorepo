@@ -350,3 +350,19 @@ class SegmentedHandContacts(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"window bounds"):
             plan_shot_particle_camera_bounds(base,[windows[0],{**windows[1],"start_frame":5},windows[2]])
 
+
+    def test_shot_box_unions_job_pose_extents_before_particle_padding(self):
+        from video_engine.arm_ik3d import plan_shot_particle_camera_bounds
+        base={"a":[[-1,-1,-1],[1,1,1]]}
+        empty={"schema_version":1,"bounds":None,"visible_particle_rows":0,"active_frames":0}
+        far={"schema_version":1,"bounds":[[4,0,0],[4,0,0]],"visible_particle_rows":1,"active_frames":1,"peak_opacity_milli":1000}
+        windows=[{"shot_id":"a","start_frame":0,"end_frame_exclusive":4,"particle_report":empty,"character_bounds":[[-3,-1,-1],[1,1,1]]},
+                 {"shot_id":"a","start_frame":4,"end_frame_exclusive":8,"particle_report":far,"character_bounds":[[-1,-1,-1],[2,2,2]]}]
+        plan=plan_shot_particle_camera_bounds(base,windows)
+        lo,hi=plan["shots"][0]["camera_bounds"];span=max(b-a for a,b in zip(lo,hi))
+        self.assertEqual(lo[0],-3)
+        self.assertGreaterEqual(hi[0]+1e-9,4+.04*span)
+        self.assertEqual(hi[1],2)
+        self.assertEqual(base["a"],[[-1,-1,-1],[1,1,1]])
+        self.assertEqual([j["shot_index"] for j in plan["jobs"]],[0,0])
+        with self.assertRaises(ValueError):plan_shot_particle_camera_bounds(base,[{**windows[0],"character_bounds":[[2,0,0],[1,0,0]]}])
