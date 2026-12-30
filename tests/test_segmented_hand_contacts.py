@@ -544,3 +544,30 @@ class SegmentedHandContacts(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"floor policy"):
             sample_contact_particles(plan,1,floor_z=.1,**{**opts,"gravity_space":"local"})
         print(f"Remapped world floor penetrations: {below(raw)} -> {below(fixed)}")
+
+    def test_floor_friction_retains_contact_and_stops_tangential_motion(self):
+        from video_engine.arm_ik3d import sample_contact_particle_window,sample_contact_particles
+        plan={"schema_version":1,"fps":24,"frames":24,"vfx_events":[{"id":"hit","start_frame":0,"end_frame_exclusive":24,"position":[.1,0,0]}]}
+        transform={"schema_version":1,"axis_map":["z","y","-x"],"scale":2.,"translation":[0.,0.,.4]}
+        opts=dict(particles_per_event=8,speed=3.,gravity=9.81,world_transform=transform,gravity_space="world",floor_z=.1,floor_restitution=0.)
+        sample=lambda **kw:sample_contact_particle_window(plan,0,24,**opts,**kw)["particle_frames"]
+        legacy=sample();self.assertEqual(legacy,sample(floor_friction=0))
+        half=sample(floor_friction=.5);stop=sample(floor_friction=1.)
+        self.assertEqual(stop[:1],legacy[:1])
+        self.assertEqual(stop[10:],sample_contact_particle_window(plan,10,24,**opts,floor_friction=1)["particle_frames"])
+        self.assertEqual(stop[7],sample_contact_particles(plan,7,**opts,floor_friction=1))
+        for f,a,b in zip(legacy,half,stop):
+            for x,y,z in zip(f["particles"],a["particles"],b["particles"]):
+                self.assertEqual(x["position"][2],z["position"][2])
+                self.assertGreaterEqual(z["position"][2],.1)
+                for j in range(2):self.assertAlmostEqual(y["position"][j],(x["position"][j]+z["position"][j])/2)
+        stationary=moving=0
+        for p,q,a,b in zip(stop[20]["particles"],stop[22]["particles"],legacy[20]["particles"],legacy[22]["particles"]):
+            if p["position"][2]==q["position"][2]==.1:
+                stationary+=p["position"][:2]==q["position"][:2]
+                moving+=a["position"][:2]!=b["position"][:2]
+        self.assertGreater(stationary,0);self.assertGreater(moving,0)
+        print("After-contact moving particles (legacy -> full friction):",moving, "->", moving-stationary)
+        for bad in (True,-1,1.1,float("nan")):
+            with self.assertRaisesRegex(ValueError,"floor friction"):sample(floor_friction=bad)
+        with self.assertRaisesRegex(ValueError,"floor friction"):sample_contact_particles(plan,2,floor_friction=.5)
