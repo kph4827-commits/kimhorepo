@@ -17,7 +17,7 @@ _SPARK_RADIUS_FRACTION=.04
 
 
 _SCRIPT = """
-import bpy, json, math, sys, hashlib, struct
+import bpy, json, math, sys, hashlib, struct, os, shutil
 from mathutils import Vector
 from pathlib import Path
 root=Path(sys.argv[sys.argv.index("--")+1])
@@ -237,6 +237,7 @@ def signature(values):
 
 pose_signatures=set();shape_signatures=set();target_signatures={name:set() for name in shape_names}
 rigs=[o for o in scene.objects if o.type=="ARMATURE"]
+rendered_frames=reused_static_frames=0;last_state=None;last_output=None
 for i in range(frames):
     set_pose(i)
     if animated:
@@ -258,8 +259,16 @@ for i in range(frames):
     camera_target=place_camera(i)
     if target_track:tracked_targets.append(list(camera_target))
     scene.render.filepath=str(root/("preview.png" if frames==1 else f"frame_{i:03d}.png"))
-    bpy.ops.render.render(write_still=True)
-(root/"report.json").write_text(json.dumps({"mesh_objects":len(meshes),"vertices":sum(len(o.data.vertices) for o in meshes),"armature_objects":len(rigs),"animated_pose_frames":len(pose_signatures) if rigs else 0,"morph_mesh_objects":len(shape_meshes),"morph_target_names":shape_names,"animated_morph_frames":len(shape_signatures) if shape_keys else 0,"morph_target_unique_values":{name:len(values) for name,values in target_signatures.items()},"bounds_scan_frames":bound_frames,"evaluated_pose_bounds":[list(observed_lo),list(observed_hi)] if bound_frames else None,"bounds_fit_verified":verify_fixed,"particle_auto_bounds":particle_auto_bounds,"bounds_span":span,"camera_target":first_target,"camera_targets":tracked_targets,"camera_coverage":coverage,"camera_ortho_scale":camera.data.ortho_scale,"default_camera_ortho_scale":default_scale,"bounds_min":list(lo),"bounds_max":list(hi),"animation_start_frame":start if animated else None,"particle_pool_objects":pool_size,"particle_frame_counts":[len(row) for row in particle_frames]}))
+    state=(settings["orbit_angles"][i],tuple(target_track[i] if target_track else settings["camera_target_offset"]))
+    if settings["reuse_static_frames"] and state==last_state:
+        try:os.link(last_output,scene.render.filepath)
+        except OSError:shutil.copyfile(last_output,scene.render.filepath)
+        reused_static_frames+=1
+    else:
+        bpy.ops.render.render(write_still=True)
+        rendered_frames+=1
+        last_state,last_output=state,scene.render.filepath
+(root/"report.json").write_text(json.dumps({"rendered_frames":rendered_frames,"reused_static_frames":reused_static_frames,"mesh_objects":len(meshes),"vertices":sum(len(o.data.vertices) for o in meshes),"armature_objects":len(rigs),"animated_pose_frames":len(pose_signatures) if rigs else 0,"morph_mesh_objects":len(shape_meshes),"morph_target_names":shape_names,"animated_morph_frames":len(shape_signatures) if shape_keys else 0,"morph_target_unique_values":{name:len(values) for name,values in target_signatures.items()},"bounds_scan_frames":bound_frames,"evaluated_pose_bounds":[list(observed_lo),list(observed_hi)] if bound_frames else None,"bounds_fit_verified":verify_fixed,"particle_auto_bounds":particle_auto_bounds,"bounds_span":span,"camera_target":first_target,"camera_targets":tracked_targets,"camera_coverage":coverage,"camera_ortho_scale":camera.data.ortho_scale,"default_camera_ortho_scale":default_scale,"bounds_min":list(lo),"bounds_max":list(hi),"animation_start_frame":start if animated else None,"particle_pool_objects":pool_size,"particle_frame_counts":[len(row) for row in particle_frames]}))
 """
 
 
@@ -318,7 +327,7 @@ def _snapshot_glb(path, snapshot, max_asset_bytes, expected_sha256):
 
 def render_glb_character_preview(asset_path, *, expected_sha256=None, output_path=None,
                                  resolution=(96,96), samples=2, timeout=60,
-                                 max_asset_bytes=64*1024*1024,frames=1,fps=24,orbit_degrees=45,animate=False,animation_offset_frames=0,expression_plan=None,particle_window=None,max_job_raw_rgb_bytes=None,max_job_pixel_samples=None,camera_bounds=None,lighting_preset="studio",material_mode="original",camera_view="three_quarter",camera_target_offset=(0.,0.,0.),camera_target_track=None,camera_min_margin=None,verify_fixed_camera_bounds=False,include_particle_camera_bounds=False,camera_fit_margin=None,camera_ortho_scale=None,orbit_frame_offset=0,orbit_total_frames=None,orbit_easing="linear",max_orbit_step_degrees=None,max_preview_frames=24):
+                                 max_asset_bytes=64*1024*1024,frames=1,fps=24,orbit_degrees=45,animate=False,animation_offset_frames=0,expression_plan=None,particle_window=None,max_job_raw_rgb_bytes=None,max_job_pixel_samples=None,camera_bounds=None,lighting_preset="studio",material_mode="original",camera_view="three_quarter",camera_target_offset=(0.,0.,0.),camera_target_track=None,camera_min_margin=None,verify_fixed_camera_bounds=False,include_particle_camera_bounds=False,camera_fit_margin=None,camera_ortho_scale=None,orbit_frame_offset=0,orbit_total_frames=None,orbit_easing="linear",max_orbit_step_degrees=None,max_preview_frames=24,reuse_static_frames=False):
     """Import and render one trusted local GLB, without overwriting outputs.
 
     A private snapshot is checked before Blender; external buffers and images
@@ -338,9 +347,14 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
     Explicit max_preview_frames (up to 96) permits longer low-resolution jobs
     when both workload budgets are supplied; the absolute pixel-sample and
     timeout caps remain in effect. Shared-scale planning needs the same opt-in.
+    Opt-in reuse_static_frames only for static assets without animation,
+    expressions or particle windows: identical consecutive camera states
+    reuse the rendered PNG, preserving the requested timeline and cadence.
     Particle windows use Blender world coordinates and 128 visible sparks
     per frame at most. This is a bounded preview, not a full untrusted-file sandbox.
     """
+    if type(reuse_static_frames) is not bool or (reuse_static_frames and (animate or expression_plan is not None or particle_window is not None)):
+        raise ValueError("Static frame reuse requires a static asset without expression or particle tracks")
     if type(include_particle_camera_bounds) is not bool or (include_particle_camera_bounds and (camera_bounds is not None or particle_window is None)):raise ValueError("Automatic particle bounds require a particle window and no fixed camera bounds")
     if type(verify_fixed_camera_bounds) is not bool or (verify_fixed_camera_bounds and camera_bounds is None):raise ValueError("Fixed bounds verification requires camera bounds")
     if camera_min_margin is not None and (type(camera_min_margin) not in (int,float) or not math.isfinite(camera_min_margin) or not 0<=camera_min_margin<=.25):raise ValueError("Invalid camera coverage margin")
@@ -459,7 +473,7 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
         exe=shutil.which("blender")
         if exe is None or (frames>1 and (not shutil.which("ffmpeg") or not shutil.which("ffprobe"))):return {"status":"unavailable"}
         worker_threads=min(2,_available_cpu_count())
-        (root/"settings.json").write_text(json.dumps({"resolution":list(resolution),"samples":samples,"frames":frames,"orbit_degrees":orbit_degrees,"orbit_angles":orbit_angles,"fps":fps,"animate":animate,"animation_offset_frames":animation_offset_frames,"expression_tracks":expression_tracks,"particle_frames":particle_frames,"camera_bounds":camera_bounds,"lighting_preset":lighting_preset,"material_mode":material_mode,"camera_view":camera_view,"camera_target_offset":list(camera_target_offset),"camera_target_track":camera_target_track,"camera_min_margin":camera_min_margin,"camera_fit_margin":camera_fit_margin,"camera_ortho_scale":camera_ortho_scale,"verify_fixed_camera_bounds":verify_fixed_camera_bounds,"spark_radius_fraction":_SPARK_RADIUS_FRACTION,"particle_envelope":list(particle_envelopes.values())}))
+        (root/"settings.json").write_text(json.dumps({"resolution":list(resolution),"samples":samples,"frames":frames,"orbit_degrees":orbit_degrees,"orbit_angles":orbit_angles,"fps":fps,"animate":animate,"animation_offset_frames":animation_offset_frames,"expression_tracks":expression_tracks,"particle_frames":particle_frames,"camera_bounds":camera_bounds,"lighting_preset":lighting_preset,"material_mode":material_mode,"camera_view":camera_view,"camera_target_offset":list(camera_target_offset),"camera_target_track":camera_target_track,"camera_min_margin":camera_min_margin,"camera_fit_margin":camera_fit_margin,"camera_ortho_scale":camera_ortho_scale,"verify_fixed_camera_bounds":verify_fixed_camera_bounds,"spark_radius_fraction":_SPARK_RADIUS_FRACTION,"particle_envelope":list(particle_envelopes.values()),"reuse_static_frames":reuse_static_frames}))
         script=root/"preview.py";script.write_text(_SCRIPT)
         subprocess.run([exe,"-b","-t",str(worker_threads),"--factory-startup","--disable-autoexec","--python-exit-code","1",
                         "--python",str(script),"--",str(root)],capture_output=True,check=True,timeout=timeout)

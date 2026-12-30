@@ -596,3 +596,25 @@ class LongCameraPlannerTests(unittest.TestCase):
                 max_job_raw_rgb_bytes=25*64*64*3,max_job_pixel_samples=25*64*64,timeout=120)
             self.assertEqual(r["frames"],25)
             self.assertGreaterEqual(r["camera_coverage"]["min_margin"],.1)
+
+class StaticFrameReuseTests(unittest.TestCase):
+    def test_static_reuse_rejects_dynamic_inputs_before_io(self):
+        missing=Path("not-a-model.glb")
+        for opts in ({"animate":True},{"expression_plan":{}},{"particle_window":{}},{"reuse_static_frames":1}):
+            with self.subTest(opts=opts),self.assertRaisesRegex(ValueError,"Static frame reuse"):
+                render_glb_character_preview(missing,**{"reuse_static_frames":True,**opts})
+
+    @unittest.skipUnless(shutil.which("blender") and shutil.which("ffmpeg"),"Blender/FFmpeg required")
+    def test_actual_static_camera_hold_reuses_identical_frames(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d);asset=p/"asset.glb";sample(asset)
+            track=[(0,0,0),(0,0,0),(.1,0,0),(.1,0,0)]
+            opts=dict(resolution=(64,64),samples=1,frames=4,fps=24,orbit_degrees=0,camera_target_track=track)
+            legacy=render_glb_character_preview(asset,output_path=p/"legacy.mp4",**opts)
+            r=render_glb_character_preview(asset,output_path=p/"reuse.mp4",reuse_static_frames=True,**opts)
+            def decoded(path):
+                return subprocess.check_output(["ffmpeg","-v","error","-i",str(path),"-f","rawvideo","-pix_fmt","rgb24","-"])
+            self.assertEqual(decoded(p/"legacy.mp4"),decoded(p/"reuse.mp4"))
+            self.assertEqual((legacy["rendered_frames"],r["rendered_frames"],r["reused_static_frames"],r["frames"]),(4,2,2,4))
+            self.assertGreaterEqual(r["unique_rgb_frames"],2)
