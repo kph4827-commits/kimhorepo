@@ -33,7 +33,7 @@ def build_scene_contract(characters,scenes,initial_facts=()):
             "characters":[{"id":cast_map[c],"name":c} for c in characters],
             "scenes":timeline,"final_facts":dict(story.final_facts)}
 
-def build_character_generation_requests(contract,designs,*,project_seed=0,reference_paths=None):
+def build_character_generation_requests(contract,designs,*,project_seed=0,reference_paths=None,reference_fingerprints=None):
     """Return portable per-ID character requests for the materialization adapter.
 
     All used characters must have an authored original design prompt. Stable
@@ -61,6 +61,12 @@ def build_character_generation_requests(contract,designs,*,project_seed=0,refere
         any(not isinstance(v,str) or not 1<=len(v.strip())<=4096 or "\0" in v for v in reference_paths.values())):
         raise ValueError("Invalid local character reference mapping")
     references=reference_paths or {}
+    fingerprints=reference_fingerprints or {}
+    if reference_fingerprints is not None and (not isinstance(reference_fingerprints,dict) or reference_fingerprints.keys()-references.keys()):
+        raise ValueError("Invalid character reference fingerprint mapping")
+    for fp in fingerprints.values():
+        if not isinstance(fp,dict) or set(fp)!={"schema_version","bytes","sha256"} or type(fp["schema_version"]) is not int or fp["schema_version"]!=1 or type(fp["bytes"]) is not int or not 1<=fp["bytes"]<=16*1024*1024 or not isinstance(fp["sha256"],str) or not re.fullmatch(r"[0-9a-f]{64}",fp["sha256"]):
+            raise ValueError("Invalid character reference fingerprint")
     result={}
     for cid in sorted(used):
         design=designs[cid]
@@ -92,6 +98,7 @@ def build_character_generation_requests(contract,designs,*,project_seed=0,refere
         if cid in references:
             if model=="kimho-procedural-preview":raise ValueError("Reference image requires a compatible adapter")
             result[cid]["reference_path"]=references[cid]
+            if cid in fingerprints:result[cid]["expected_reference_fingerprint"]=dict(fingerprints[cid])
     return result
 
 

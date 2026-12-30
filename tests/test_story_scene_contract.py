@@ -72,3 +72,17 @@ class SceneContractTests(unittest.TestCase):
         self.assertEqual(first[a]["seed"],refs[a]["seed"])
         for mapping in ({b:"ref.png"},{"unknown":"ref.png"},{a:""}):
             with self.assertRaises(ValueError):build_character_generation_requests(contract,designs,reference_paths=mapping)
+
+    def test_reference_fingerprint_binding_is_canonical_and_explicit(self):
+        from video_engine.story_scene_contract import build_character_generation_requests
+        contract=build_scene_contract(["A"],[Scene(Shot("one",1),("A",))])
+        cid=contract["characters"][0]["id"]
+        designs={cid:{"prompt":"Original explorer","model_id":"local-reference-adapter","design_revision":2}}
+        fp={"schema_version":1,"bytes":32,"sha256":"a"*64}
+        result=build_character_generation_requests(contract,designs,reference_paths={cid:"ref.png"},reference_fingerprints={cid:fp})
+        self.assertEqual(result[cid]["expected_reference_fingerprint"],fp)
+        self.assertIsNot(result[cid]["expected_reference_fingerprint"],fp)
+        with self.assertRaisesRegex(ValueError,"fingerprint mapping"):
+            build_character_generation_requests(contract,designs,reference_fingerprints={cid:fp})
+        with self.assertRaisesRegex(ValueError,"reference fingerprint"):
+            build_character_generation_requests(contract,designs,reference_paths={cid:"ref.png"},reference_fingerprints={cid:{**fp,"sha256":"bad"}})
