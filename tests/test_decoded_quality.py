@@ -50,3 +50,17 @@ class DecodedQualityTests(unittest.TestCase):
             self.assertIn("static_run",r["reasons"])
             self.assertNotIn("longest_static_span",q.inspect_mp4(p)["quality"])
             with self.assertRaisesRegex(ValueError,"static span"):q.inspect_mp4(p,include_static_span=1)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_multiple_static_spans_one_decode(self):
+        from video_engine import decoded_quality as q
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"multi.mp4"
+            values=(64,64,128,128,90,90,90,120)
+            encode_mp4([bytes([x,x,x,255])*256 for x in values],p,16,16,4)
+            with patch.object(q,"_decode_rgb",wraps=q._decode_rgb) as decode:
+                r=q.validate_render_delivery(p,width=16,height=16,frames=len(values),fps=4,static_span_limit=4,max_longest_static_pairs=1)
+            self.assertEqual(decode.call_count,1)
+            self.assertEqual(r["inspection"]["quality"]["static_spans"],[(0,1),(2,3),(4,6)])
+            self.assertFalse(r["inspection"]["quality"]["static_spans_truncated"])
+            self.assertIn("static_run",r["reasons"])

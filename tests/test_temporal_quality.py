@@ -43,3 +43,21 @@ class TemporalTests(unittest.TestCase):
             self.assertEqual(q.temporal_report(frames),plain.report())
         self.assertEqual(len(buffers),5)
         self.assertTrue(all(b is buffers[0] and b is not None for b in buffers))
+
+    def test_bounded_multiple_static_runs_and_repeated_report(self):
+        from video_engine.temporal_quality import TemporalAccumulator
+        a=TemporalAccumulator(static_span_limit=2)
+        for v in [0,0,255,255,128,128,128]:a.add(solid(v))
+        r=a.report(include_static_span=True)
+        self.assertEqual(r["static_spans"],[(0,1),(2,3)])
+        self.assertEqual(r["static_span_count"],3)
+        self.assertTrue(r["static_spans_truncated"])
+        self.assertEqual(r["longest_static_span"],(4,6))
+        self.assertEqual(a.report(include_static_span=True),r)
+        a.add(solid(90))
+        self.assertEqual(a.report()["static_span_count"],3)
+        b=temporal_report([solid(v) for v in [10,20,20,30,30]],static_span_limit=4)
+        self.assertEqual(b["static_spans"],[(1,2),(3,4)])
+        self.assertFalse(b["static_spans_truncated"])
+        self.assertNotIn("static_spans",temporal_report([solid(1),solid(1)]))
+        with self.assertRaises(ValueError):TemporalAccumulator(static_span_limit=0)

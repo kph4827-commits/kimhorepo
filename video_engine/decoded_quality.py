@@ -39,12 +39,13 @@ def _decode_rgb(path,w,h):
             if proc.poll() is None:proc.kill()
             raise
 
-def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2160,expected_fps=None,tolerance_ms=1.,av_tolerance_ms=None,require_audio=True,vfr_gap_limits=None,reference_timestamps=None,relative_timestamps=True,luminance=False,regions=None,region_active_thresholds=None,region_motion_windows=None,hold_ranges=None,max_hold_change=.003,max_frames=None,max_decoded_rgb_bytes=None,seam_boundaries=None,max_seam_change=.08,seam_boundary_limits=None,seam_context_pairs=0,max_seam_context_ratio=None,seam_boundary_context_limits=None,scene_motion_windows=None,scene_static_thresholds=None,scene_action_windows=None,include_static_span=False):
+def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2160,expected_fps=None,tolerance_ms=1.,av_tolerance_ms=None,require_audio=True,vfr_gap_limits=None,reference_timestamps=None,relative_timestamps=True,luminance=False,regions=None,region_active_thresholds=None,region_motion_windows=None,hold_ranges=None,max_hold_change=.003,max_frames=None,max_decoded_rgb_bytes=None,seam_boundaries=None,max_seam_change=.08,seam_boundary_limits=None,seam_context_pairs=0,max_seam_context_ratio=None,seam_boundary_context_limits=None,scene_motion_windows=None,scene_static_thresholds=None,scene_action_windows=None,include_static_span=False,static_span_limit=None):
     """Inspect a full video; optional budget limits RGB payload processed by metrics.
     include_static_span returns inclusive zero-based global freeze bounds in the
     existing one-pass report (earliest tie); no second decode is needed.
     """
     if type(include_static_span) is not bool:raise ValueError("Invalid static span setting")
+    if static_span_limit is not None and (type(static_span_limit) is not int or not 1<=static_span_limit<=256):raise ValueError("Invalid static span limit")
     if max_frames is not None and (type(max_frames) is not int or max_frames<2):raise ValueError("Invalid inspection frame limit")
     if max_decoded_rgb_bytes is not None and (type(max_decoded_rgb_bytes) is not int or max_decoded_rgb_bytes<1):raise ValueError("Invalid decoded RGB budget")
     if expected_fps is not None and vfr_gap_limits is not None:raise ValueError("Choose CFR or VFR timing policy")
@@ -97,7 +98,7 @@ def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2
     frame_bytes=w*h*3
     rgb_frame_limit=None if max_decoded_rgb_bytes is None else max_decoded_rgb_bytes//frame_bytes
     if rgb_frame_limit is not None and rgb_frame_limit<2:raise ValueError("Decoded RGB budget exceeded")
-    acc=TemporalAccumulator(static_threshold=static_threshold,cut_threshold=cut_threshold,reuse_difference_buffer=True)
+    acc=TemporalAccumulator(static_threshold=static_threshold,cut_threshold=cut_threshold,reuse_difference_buffer=True,static_span_limit=static_span_limit)
     if type(luminance) is not bool:raise ValueError("Invalid luminance option")
     luma=LuminanceAccumulator() if luminance else None
     _validate_region_thresholds(regions,region_active_thresholds)
@@ -448,7 +449,7 @@ def _delivery_scene_cuts(review,frames,fps):
     if cursor!=frames:raise ValueError("Incomplete delivery scene review")
     return cuts
 
-def validate_render_delivery(path,*,width,height,frames,fps,max_dark_fraction=0.,max_flicker_candidates=0,regions=None,region_active_thresholds=None,region_motion_windows=None,hold_ranges=None,max_hold_change=.003,max_longest_static_pairs=None,max_decoded_rgb_bytes=None,min_region_active_fraction=None,max_region_active_fraction=None,max_candidate_cut_fraction=None,seam_boundaries=None,max_seam_change=.08,av_tolerance_ms=None,seam_boundary_limits=None,seam_context_pairs=0,max_seam_context_ratio=None,seam_boundary_context_limits=None,scene_review=None,scene_motion_limits=None,include_static_span=False):
+def validate_render_delivery(path,*,width,height,frames,fps,max_dark_fraction=0.,max_flicker_candidates=0,regions=None,region_active_thresholds=None,region_motion_windows=None,hold_ranges=None,max_hold_change=.003,max_longest_static_pairs=None,max_decoded_rgb_bytes=None,min_region_active_fraction=None,max_region_active_fraction=None,max_candidate_cut_fraction=None,seam_boundaries=None,max_seam_change=.08,av_tolerance_ms=None,seam_boundary_limits=None,seam_context_pairs=0,max_seam_context_ratio=None,seam_boundary_context_limits=None,scene_review=None,scene_motion_limits=None,include_static_span=False,static_span_limit=None):
     """Check actual decoded delivery against a requested CFR video format."""
     if type(include_static_span) is not bool:raise ValueError("Invalid static span setting")
     from math import isfinite
@@ -491,6 +492,7 @@ def validate_render_delivery(path,*,width,height,frames,fps,max_dark_fraction=0.
     if seam_boundary_limits is not None:options["seam_boundary_limits"]=seam_boundary_limits
     options.update(seam_context_pairs=seam_context_pairs,max_seam_context_ratio=max_seam_context_ratio,seam_boundary_context_limits=seam_boundary_context_limits)
     if include_static_span:options["include_static_span"]=True
+    if static_span_limit is not None:options["static_span_limit"]=static_span_limit
     r=inspect_mp4(path,expected_fps=fps,luminance=True,regions=regions,region_active_thresholds=region_active_thresholds,region_motion_windows=region_motion_windows,hold_ranges=hold_ranges,max_hold_change=max_hold_change,**options)
     reasons=[];action_repairs=[]
     if (r["width"],r["height"])!=(width,height):reasons.append("resolution")

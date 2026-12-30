@@ -12,7 +12,7 @@ def rgb_difference(current,previous,*,out=None):
 
 class TemporalAccumulator:
     """Incremental diagnostic; stores only the previous frame and counters."""
-    def __init__(self,*,static_threshold=.003,cut_threshold=.32,reuse_difference_buffer=False):
+    def __init__(self,*,static_threshold=.003,cut_threshold=.32,reuse_difference_buffer=False,static_span_limit=None):
         if not all(isfinite(v) for v in (static_threshold,cut_threshold)) or not (
             0 <= static_threshold < cut_threshold <= 1
         ):
@@ -25,6 +25,15 @@ class TemporalAccumulator:
         self.count=self.static=self.cuts=self.run=self.longest=0
         self.motion_total=0.
         self._longest_span=None
+        if static_span_limit is not None and (type(static_span_limit) is not int or not 1<=static_span_limit<=256):raise ValueError("Invalid static span limit")
+        self._span_limit=static_span_limit;self._finished_spans=[];self._finished_span_count=0
+
+    def _finish_static_run(self):
+        if self._span_limit is not None and self.run:
+            self._finished_span_count+=1
+            if len(self._finished_spans)<self._span_limit:
+                self._finished_spans.append((self.count-1-self.run,self.count-1))
+        self.run=0
 
     def add(self,frame):
         current=np.asarray(frame if frame.mode=="RGB" else frame.convert("RGB"),dtype=np.uint8)
@@ -39,7 +48,7 @@ class TemporalAccumulator:
             difference=rgb_difference(current,self.previous,out=self._difference)
             change=float(difference.mean()/255);self.last_change=change
             if change>=self.cut_threshold:
-                self.cuts+=1;self.run=0
+                self.cuts+=1;self._finish_static_run()
             else:
                 self.motion_total+=change
                 if change<=self.static_threshold:
@@ -47,7 +56,7 @@ class TemporalAccumulator:
                     if self.run>self.longest:
                         self.longest=self.run
                         self._longest_span=(self.count-self.run,self.count)
-                else:self.run=0
+                else:self._finish_static_run()
         self.previous=current
         self.count+=1
         return difference
@@ -61,12 +70,18 @@ class TemporalAccumulator:
                 "longest_static_pairs":self.longest,
                 "mean_noncut_change":self.motion_total/noncuts if noncuts else None}
         if include_static_span:result["longest_static_span"]=self._longest_span
+        if self._span_limit is not None:
+            spans=list(self._finished_spans);count=self._finished_span_count
+            if self.run:
+                count+=1
+                if len(spans)<self._span_limit:spans.append((self.count-1-self.run,self.count-1))
+            result.update(static_spans=spans,static_span_count=count,static_spans_truncated=count>len(spans))
         return result
 
 
-def temporal_report(frames, *, static_threshold=.003, cut_threshold=.32, include_static_span=False):
+def temporal_report(frames, *, static_threshold=.003, cut_threshold=.32, include_static_span=False,static_span_limit=None):
     """Normalized RGB diagnostics; optional inclusive zero-based static span (earliest tie)."""
-    acc=TemporalAccumulator(static_threshold=static_threshold,cut_threshold=cut_threshold,reuse_difference_buffer=True)
+    acc=TemporalAccumulator(static_threshold=static_threshold,cut_threshold=cut_threshold,reuse_difference_buffer=True,static_span_limit=static_span_limit)
     for frame in frames:acc.add(frame)
     return acc.report(include_static_span=include_static_span)
 
