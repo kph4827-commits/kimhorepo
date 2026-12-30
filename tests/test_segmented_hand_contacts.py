@@ -110,3 +110,21 @@ class SegmentedHandContacts(unittest.TestCase):
         self.assertEqual(dst,sample_contact_particle_window(plan,0,4,particles_per_event=4,speed_variation=.5,gravity_axis="y",world_transform=transform)["particle_frames"][1])
         for bad in ({**transform,"axis_map":["x","x","z"]},{**transform,"scale":0}):
             with self.assertRaises(ValueError):sample_contact_particles(plan,1,world_transform=bad)
+
+    def test_particle_contact_normal_hemisphere_and_validation(self):
+        from video_engine import arm_ik3d as a
+        event={"id":"a","start_frame":0,"end_frame_exclusive":4,"position":[0,0,0],"normal":[2,0,0]}
+        plan={"schema_version":1,"fps":24,"frames":4,"vfx_events":[event]}
+        from unittest.mock import patch
+        repeated={**plan,"vfx_events":[event,{**event,"id":"b"}]}
+        with patch.object(a,"_dot",wraps=a._dot) as dot:
+            a.sample_contact_particle_window(repeated,0,4,particles_per_event=8,gravity=0)
+            self.assertEqual(dot.call_count,8) # one orientation per distinct normal, not per event/frame
+        sample=a.sample_contact_particle_window(plan,0,4,particles_per_event=8,gravity=0)
+        row=sample["particle_frames"][1]["particles"]
+        self.assertTrue(all(p["position"][0]>=-1e-12 for p in row))
+        self.assertEqual(sample["particle_frames"][1],a.sample_contact_particles(plan,1,particles_per_event=8,gravity=0))
+        self.assertEqual(sample["particle_frames"][-1]["particles"],[])
+        for normal in ([0,0,0],[1,2],None,[float("nan"),0,0]):
+            with self.assertRaises(ValueError):
+                a.sample_contact_particles({**plan,"vfx_events":[{**event,"normal":normal}]},1)

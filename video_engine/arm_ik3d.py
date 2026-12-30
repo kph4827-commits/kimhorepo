@@ -903,6 +903,8 @@ def sample_contact_particle_window(plan,start_frame,end_frame_exclusive,*,partic
     Validate events and calculate stable golden-angle directions once per
     window, not once per frame or active event. Frame-local rows are identical
     to single-frame sampling; world coordinates, opacity and cut safety remain.
+    An optional event normal reflects launch directions into its hemisphere
+    before gravity and the optional world transform.
     """
     if (not isinstance(plan,dict) or type(plan.get("schema_version")) is not int or plan["schema_version"]!=1 or
         type(plan.get("fps")) is not int or not 24<=plan["fps"]<=60 or type(plan.get("frames")) is not int or
@@ -941,7 +943,12 @@ def sample_contact_particle_window(plan,start_frame,end_frame_exclusive,*,partic
             type(strength) is not int or not 0<=strength<=1000 or not isinstance(pos,(list,tuple))):
             raise ValueError("Invalid contact particle event")
         _validate_xyz(pos)
-        if strength and a<end_frame_exclusive and b>start_frame:active.append((e["id"],a,b,strength,pos))
+        normal=None
+        if "normal" in e:
+            if not isinstance(e["normal"],(list,tuple)):raise ValueError("Invalid contact particle normal")
+            normal=_unit(_vec(e["normal"]))
+            if normal is None:raise ValueError("Invalid contact particle normal")
+        if strength and a<end_frame_exclusive and b>start_frame:active.append((e["id"],a,b,strength,pos,normal))
     directions=[]
     if active:
         angle_step=pi*(3-sqrt(5))
@@ -950,16 +957,25 @@ def sample_contact_particle_window(plan,start_frame,end_frame_exclusive,*,partic
             # Deterministic per-particle speed spread, no RNG or per-frame work.
             spread=1+speed_variation*(2*((i*.6180339887498949)%1)-1)
             directions.append((r*cos(angle)*spread,r*sin(angle)*spread,z*spread))
+    # Reflect inward directions about the contact plane; cache one oriented
+    # direction list per distinct normal in the entire window.
+    oriented={None:directions}
+    for *_,normal in active:
+        if normal not in oriented:
+            oriented[normal]=[]
+            for delta in directions:
+                dot=_dot(delta,normal)
+                oriented[normal].append(_sub(delta,_scale(normal,2*dot)) if dot<0 else delta)
     samples=[]
     for frame in range(start_frame,end_frame_exclusive):
         rows=[]
-        for eid,a,b,strength,pos in active:
+        for eid,a,b,strength,pos,normal in active:
             if not a<=frame<b:continue
             opacity=strength if b-a==1 else (strength*(b-1-frame)+(b-a-1)//2)//(b-a-1)
             if not opacity:continue
             if len(rows)+particles_per_event>max_particles:raise ValueError("Contact particle budget exceeded")
             t=(frame-a)/fps;velocity_radius=speed*strength/1000
-            for i,delta in enumerate(directions):
+            for i,delta in enumerate(oriented[normal]):
                 point=[pos[k]+velocity_radius*t*delta[k] for k in range(3)]
                 point[gravity_index]-=.5*gravity*t*t
                 if transform is not None:
