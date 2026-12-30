@@ -80,3 +80,29 @@ class GLBPreviewTests(unittest.TestCase):
             self.assertGreater(r["animation_start_frame"],0)
             with self.assertRaisesRegex(ValueError,"budget"):
                 render_glb_character_preview(asset,animation_offset_frames=1)
+
+    def test_actual_animated_named_morph_weights(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d);asset=p/"morph.glb";blob=bytearray();views=[];accessors=[]
+            def add(raw,kind,count,**extra):
+                offset=len(blob);blob.extend(raw);blob.extend(bytes(-len(blob)%4))
+                views.append({"buffer":0,"byteOffset":offset,"byteLength":len(raw)})
+                accessors.append({"bufferView":len(views)-1,"type":kind,"componentType":5126,"count":count,**extra})
+                return len(accessors)-1
+            pos=add(struct.pack("<9f",-.5,0,0,.5,0,0,0,1,0),"VEC3",3,min=[-.5,0,0],max=[.5,1,0])
+            delta=add(struct.pack("<9f",0,0,0,0,0,0,0,.5,0),"VEC3",3,min=[0,0,0],max=[0,.5,0])
+            time=add(struct.pack("<2f",0,.125),"SCALAR",2,min=[0],max=[.125])
+            weights=add(struct.pack("<2f",0,1),"SCALAR",2)
+            data={"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
+                "meshes":[{"primitives":[{"attributes":{"POSITION":pos},"targets":[{"POSITION":delta}]}],"weights":[0],"extras":{"targetNames":["Smile"]}}],
+                "animations":[{"samplers":[{"input":time,"output":weights,"interpolation":"LINEAR"}],
+                "channels":[{"sampler":0,"target":{"node":0,"path":"weights"}}]}],
+                "buffers":[{"byteLength":len(blob)}],"bufferViews":views,"accessors":accessors}
+            raw=json.dumps(data).encode();raw+=b" "*(-len(raw)%4)
+            body=struct.pack("<I4s",len(raw),b"JSON")+raw+struct.pack("<I4s",len(blob),b"BIN\0")+blob
+            asset.write_bytes(struct.pack("<4sII",b"glTF",2,12+len(body))+body)
+            r=render_glb_character_preview(asset,resolution=(64,64),samples=1,frames=3,fps=24,animate=True,orbit_degrees=0)
+            self.assertEqual(r["morph_mesh_objects"],1)
+            self.assertEqual(r["morph_target_names"],["Smile"])
+            self.assertEqual(r["animated_morph_frames"],3)
+            self.assertGreaterEqual(r["unique_rgb_frames"],2)

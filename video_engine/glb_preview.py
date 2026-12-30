@@ -82,20 +82,25 @@ for i,(direction,energy) in enumerate((((2,-4,5),1000),((-3,-1,2),650),((2,3,4),
     obj.rotation_euler=(center-obj.location).to_track_quat("-Z","Y").to_euler()
 frames=settings["frames"]
 base=Vector((2.8,-4,2.4))*span
-pose_signatures=set()
+pose_signatures=set();shape_signatures=set()
 rigs=[o for o in scene.objects if o.type=="ARMATURE"]
+shape_meshes=[o for o in meshes if o.data.shape_keys is not None and len(o.data.shape_keys.key_blocks)>1]
+shape_keys=[k for o in shape_meshes for k in o.data.shape_keys.key_blocks if k!=o.data.shape_keys.reference_key]
+if len(shape_keys)>4096:raise ValueError("Morph target preview budget exceeded")
+shape_names=sorted({k.name for k in shape_keys})
 for i in range(frames):
     if animated:
         scene.frame_set(start+i)
         # Track actual imported pose matrices independently of rendered pixel noise.
         pose_signatures.add(tuple(round(v,6) for o in rigs for bone in o.pose.bones for row in bone.matrix for v in row))
+        shape_signatures.add(tuple(round(k.value,6) for k in shape_keys))
     angle=math.radians(settings["orbit_degrees"])*i/max(1,frames-1)
     x,y,z=base
     camera.location=center+Vector((x*math.cos(angle)-y*math.sin(angle),x*math.sin(angle)+y*math.cos(angle),z))
     camera.rotation_euler=(center-camera.location).to_track_quat("-Z","Y").to_euler()
     scene.render.filepath=str(root/("preview.png" if frames==1 else f"frame_{i:03d}.png"))
     bpy.ops.render.render(write_still=True)
-(root/"report.json").write_text(json.dumps({"mesh_objects":len(meshes),"vertices":sum(len(o.data.vertices) for o in meshes),"armature_objects":len(rigs),"animated_pose_frames":len(pose_signatures) if rigs else 0,"bounds_scan_frames":bound_frames,"bounds_span":span,"bounds_min":list(lo),"bounds_max":list(hi),"animation_start_frame":start if animated else None}))
+(root/"report.json").write_text(json.dumps({"mesh_objects":len(meshes),"vertices":sum(len(o.data.vertices) for o in meshes),"armature_objects":len(rigs),"animated_pose_frames":len(pose_signatures) if rigs else 0,"morph_mesh_objects":len(shape_meshes),"morph_target_names":shape_names,"animated_morph_frames":len(shape_signatures) if shape_keys else 0,"bounds_scan_frames":bound_frames,"bounds_span":span,"bounds_min":list(lo),"bounds_max":list(hi),"animation_start_frame":start if animated else None}))
 """
 
 
