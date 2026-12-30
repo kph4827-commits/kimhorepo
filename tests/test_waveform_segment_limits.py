@@ -29,3 +29,20 @@ class SegmentLimits(unittest.TestCase):
             self.assertFalse(r["segments"][1]["passed"]);self.assertEqual(r["peak_error"],1000)
             self.assertTrue(compare_audio_waveform(a,b,**kw,max_segment_peak_error=500,segment_limits=[{},{"max_peak_error":1000}])["passed"])
             self.assertFalse(compare_audio_waveform(a,b,**kw,max_peak_error=999)["passed"])
+
+
+    def test_stereo_peak_location_and_ties(self):
+        with tempfile.TemporaryDirectory() as d:
+            a,b=Path(d)/"a.wav",Path(d)/"b.wav"
+            for f,values in ((a,[0]*20),(b,[0]*5+[1000]+[0]*10+[1000]+[0]*3)):
+                with wave.open(str(f),"wb") as w:
+                    w.setnchannels(2);w.setsampwidth(2);w.setframerate(8000);w.writeframes(struct.pack("<20h",*values))
+            kw=dict(sample_rate=8000,total_samples=10,channels=2,segment_windows=[(0,2),(2,5),(5,10)])
+            r=compare_audio_waveform(a,b,**kw,include_peak_location=True)
+            self.assertEqual(r["peak_error_location"],{"sample_frame":2,"channel":1})
+            self.assertIsNone(r["segments"][0]["peak_error_location"])
+            self.assertEqual(r["segments"][2]["peak_error_location"],{"sample_frame":8,"channel":0})
+            self.assertEqual(r["metric_scan_sample_frames"],10)
+            baseline=compare_audio_waveform(a,b,**kw)
+            self.assertEqual(r["peak_error"],baseline["peak_error"])
+            self.assertNotIn("peak_error_location",baseline)
