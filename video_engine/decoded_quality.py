@@ -1017,3 +1017,65 @@ def compare_scene_audio_waveform(path,reference_path,review,*,scene_limits=None,
         result["timeline_duration"]={"expected_seconds":expected,"error_ms":errors,"passed":ok}
         result["passed"]=result["passed"] and ok
     return result
+
+
+def assemble_verified_video_jobs(clips,output_path,*,width,height,fps,delivery_options=None,audio_path=None,timeout=60):
+    """Remux trusted, verified video-only job snapshots, gate, then publish.
+
+    A private candidate is decoded once by the existing delivery gate.
+    Incompatible stream metadata or failed delivery never replaces an output.
+    Audio is optional and independently supplied; no soundtrack is generated.
+    Caller must keep input snapshots immutable throughout this operation.
+    """
+    import os,stat,tempfile
+    from fractions import Fraction
+    if (type(width) is not int or type(height) is not int or not 2<=width<=3840 or not 2<=height<=2160 or width%2 or height%2 or
+        type(fps) is not int or not 24<=fps<=60 or type(timeout) is not int or not 1<=timeout<=120):
+        raise ValueError("Invalid assembly profile")
+    if not isinstance(clips,(list,tuple)) or not 1<=len(clips)<=32:raise ValueError("Invalid assembly jobs")
+    if delivery_options is not None and (not isinstance(delivery_options,dict) or set(delivery_options)&{"path","width","height","frames","fps"}):raise ValueError("Invalid assembly delivery options")
+    options=dict(delivery_options or {});target=Path(output_path)
+    if target.suffix.lower()!=".mp4" or not target.parent.is_dir():raise ValueError("Invalid assembly output")
+    if target.exists() or target.is_symlink():raise FileExistsError(target)
+    paths=[];total=0;signature=None
+    def trusted_file(value):
+        p=Path(value)
+        if not stat.S_ISREG(p.lstat().st_mode) or not 0<p.stat().st_size<=512*1024*1024:raise ValueError("Invalid assembly input")
+        return p.resolve(strict=True)
+    for row in clips:
+        if not isinstance(row,dict) or set(row)!={"path","frames"} or type(row["frames"]) is not int or not 2<=row["frames"]<=24:raise ValueError("Invalid assembly job")
+        p=trusted_file(row["path"]);total+=row["frames"]
+        if p in paths:raise ValueError("Duplicate assembly input")
+        meta=json.loads(subprocess.check_output(["ffprobe","-v","error","-show_data_hash","sha256","-show_entries",
+            "stream=codec_type,codec_name,width,height,pix_fmt,avg_frame_rate,r_frame_rate,time_base,nb_frames,profile,level,extradata_hash","-of","json",str(p)],timeout=timeout))
+        streams=meta.get("streams",[])
+        if len(streams)!=1:raise ValueError("Assembly job must contain only video")
+        stream=streams[0]
+        try:
+            valid=(stream["codec_type"]=="video" and stream["codec_name"]=="h264" and stream["pix_fmt"]=="yuv420p" and (stream["width"],stream["height"])==(width,height) and
+                Fraction(stream["avg_frame_rate"])==fps and Fraction(stream["r_frame_rate"])==fps and int(stream["nb_frames"])==row["frames"] and bool(stream["extradata_hash"]))
+        except (KeyError,ValueError,ZeroDivisionError,TypeError):valid=False
+        if not valid:raise ValueError("Assembly job stream mismatch")
+        match=tuple(stream.get(k) for k in ("time_base","profile","level","extradata_hash"))
+        if signature is not None and match!=signature:raise ValueError("Assembly jobs have incompatible codec configuration")
+        signature=match;paths.append(p)
+    audio=None if audio_path is None else trusted_file(audio_path)
+    if audio is not None:
+        options.setdefault("av_tolerance_ms",5.)
+    if total<2:raise ValueError("Invalid assembly timeline")
+    options.setdefault("max_decoded_rgb_bytes",width*height*3*total)
+    with tempfile.TemporaryDirectory(dir=target.parent) as d:
+        root=Path(d);manifest=root/"jobs.txt"
+        # Only controlled filenames enter the concat manifest. The immutable
+        # private snapshots are linked without copying/encoding video pixels.
+        for i,p in enumerate(paths):(root/f"job{i}.mp4").symlink_to(p)
+        manifest.write_text("".join(f"file 'job{i}.mp4'\n" for i in range(len(paths))),encoding="utf-8")
+        candidate=root/"candidate.mp4"
+        args=["ffmpeg","-nostdin","-v","error","-f","concat","-safe","1","-i",str(manifest)]
+        if audio is not None:args+=["-i",str(audio),"-map","0:v:0","-map","1:a:0","-c:a","aac"]
+        else:args+=["-map","0:v:0","-an"]
+        args+=["-c:v","copy","-movflags","+faststart",str(candidate)]
+        subprocess.run(args,check=True,capture_output=True,timeout=timeout)
+        delivery=validate_render_delivery(candidate,width=width,height=height,frames=total,fps=fps,**options)
+        if delivery["passed"]:os.link(candidate,target)
+    return {"published":delivery["passed"],"jobs":len(paths),"frames":total,"video_reencoded":False,"delivery":delivery}

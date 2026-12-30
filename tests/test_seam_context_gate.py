@@ -233,3 +233,25 @@ class ContextGate(unittest.TestCase):
             self.assertEqual(decode.call_count,1)
             ok=q.validate_render_delivery("x",scene_motion_limits={"b":policy["b"]},**opts)
             self.assertEqual(ok["action_repair_windows"],[])
+
+    @unittest.skipUnless(__import__("shutil").which("ffmpeg") and __import__("shutil").which("ffprobe"),"FFmpeg required")
+    def test_assemble_validated_jobs_remux_once_and_reject_bad_output(self):
+        import tempfile,subprocess
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);clips=[]
+            for i,color in enumerate(("red","blue")):
+                p=root/f"part{i}.mp4"
+                subprocess.run(["ffmpeg","-nostdin","-v","error","-f","lavfi","-i",f"color={color}:s=64x64:r=24","-frames:v","3","-c:v","libx264","-threads","2","-pix_fmt","yuv420p",str(p)],check=True)
+                clips.append({"path":p,"frames":3})
+            with patch.object(q,"_decode_rgb",wraps=q._decode_rgb) as decode:
+                out=q.assemble_verified_video_jobs(clips,root/"joined.mp4",width=64,height=64,fps=24,delivery_options={"max_dark_fraction":1,"max_flicker_candidates":6})
+                self.assertTrue(out["published"]);self.assertEqual(out["frames"],6)
+                self.assertFalse(out["video_reencoded"]);self.assertEqual(decode.call_count,1)
+            self.assertTrue((root/"joined.mp4").is_file())
+            with self.assertRaises(FileExistsError):
+                q.assemble_verified_video_jobs(clips,root/"joined.mp4",width=64,height=64,fps=24)
+            reject=q.assemble_verified_video_jobs(clips,root/"reject.mp4",width=64,height=64,fps=24,delivery_options={"seam_boundaries":[3],"max_seam_change":0})
+            self.assertFalse(reject["published"]);self.assertIn("seam_change",reject["delivery"]["reasons"])
+            self.assertFalse((root/"reject.mp4").exists())
+            with self.assertRaisesRegex(ValueError,"stream mismatch"):
+                q.assemble_verified_video_jobs([{**clips[0],"frames":4},clips[1]],root/"wrong.mp4",width=64,height=64,fps=24)
