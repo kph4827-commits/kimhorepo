@@ -12,6 +12,8 @@ import tempfile
 
 from .blender_smoke import _publish_verified_mp4
 
+_SPARK_RADIUS_FRACTION=.04
+
 
 _SCRIPT = """
 import bpy, json, math, sys
@@ -216,7 +218,7 @@ for i in range(frames):
         else:
             particle=particle_frames[i][j];obj.hide_render=False
             obj.location=particle["position"]
-            radius=span*.04*math.sqrt(particle["opacity_milli"]/1000)
+            radius=span*settings["spark_radius_fraction"]*math.sqrt(particle["opacity_milli"]/1000)
             obj.scale=(radius,radius,radius)
     camera_target=place_camera(i)
     if target_track:tracked_targets.append(list(camera_target))
@@ -236,8 +238,9 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
     partial overrides preserve unplanned targets on supported legacy actions.
     An optional trusted pair of world-space min/max bounds locks framing
     across chunks and skips the evaluated-pose bounds scan; caller must
-    cover all poses to avoid cropping. Opt-in verification scans evaluated
-    pose bounds before rendering without changing the supplied framing.
+    cover all poses to avoid cropping. Opt-in verification checks visible
+    spark spheres during input validation and scans evaluated pose bounds
+    before rendering without changing the supplied framing.
     Particle windows use Blender world coordinates and 128 visible sparks
     per frame at most. This is a bounded preview, not a full untrusted-file sandbox.
     """
@@ -293,7 +296,9 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
                 any(type(v) is not int or not 0<=v<=1000 for v in values)
                 for name,values in expression_tracks.items())):
             raise ValueError("Invalid expression plan tracks")
-    particle_frames=None
+    particle_frames=None;verified_particles=0
+    if verify_fixed_camera_bounds:
+        lo,hi=camera_bounds;span=max(b-a for a,b in zip(lo,hi));tol=max(1e-7,span*1e-6)
     if particle_window is not None:
         if (not isinstance(particle_window,dict) or set(particle_window)!={"schema_version","fps","start_frame","end_frame_exclusive","particle_frames"} or
             type(particle_window["schema_version"]) is not int or particle_window["schema_version"]!=1 or
@@ -322,7 +327,12 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
                 key=(particle["event_id"],particle["particle"])
                 if key in seen:raise ValueError("Duplicate particle preview identity")
                 seen.add(key)
-                if particle["opacity_milli"]:visible.append(particle)
+                if particle["opacity_milli"]:
+                    if verify_fixed_camera_bounds:
+                        radius=span*_SPARK_RADIUS_FRACTION*math.sqrt(particle["opacity_milli"]/1000)
+                        if any(v-radius<a-tol or v+radius>b+tol for v,a,b in zip(particle["position"],lo,hi)):raise ValueError("Fixed camera bounds do not contain visible spark radius")
+                        verified_particles+=1
+                    visible.append(particle)
             particle_frames.append(visible)
     target=Path(output_path) if output_path is not None else None
     if target is not None and target.suffix.lower()!=(".png" if frames==1 else ".mp4"):
@@ -353,7 +363,7 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
         root=Path(d)
         (root/"character.glb").write_bytes(raw)
         del raw
-        (root/"settings.json").write_text(json.dumps({"resolution":list(resolution),"samples":samples,"frames":frames,"orbit_degrees":orbit_degrees,"fps":fps,"animate":animate,"animation_offset_frames":animation_offset_frames,"expression_tracks":expression_tracks,"particle_frames":particle_frames,"camera_bounds":camera_bounds,"lighting_preset":lighting_preset,"material_mode":material_mode,"camera_view":camera_view,"camera_target_offset":list(camera_target_offset),"camera_target_track":camera_target_track,"camera_min_margin":camera_min_margin,"verify_fixed_camera_bounds":verify_fixed_camera_bounds}))
+        (root/"settings.json").write_text(json.dumps({"resolution":list(resolution),"samples":samples,"frames":frames,"orbit_degrees":orbit_degrees,"fps":fps,"animate":animate,"animation_offset_frames":animation_offset_frames,"expression_tracks":expression_tracks,"particle_frames":particle_frames,"camera_bounds":camera_bounds,"lighting_preset":lighting_preset,"material_mode":material_mode,"camera_view":camera_view,"camera_target_offset":list(camera_target_offset),"camera_target_track":camera_target_track,"camera_min_margin":camera_min_margin,"verify_fixed_camera_bounds":verify_fixed_camera_bounds,"spark_radius_fraction":_SPARK_RADIUS_FRACTION}))
         script=root/"preview.py";script.write_text(_SCRIPT)
         subprocess.run([exe,"-b","-t","2","--factory-startup","--disable-autoexec","--python-exit-code","1",
                         "--python",str(script),"--",str(root)],capture_output=True,check=True,timeout=timeout)
@@ -368,6 +378,7 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
                 hashes.add(hashlib.sha256(image.tobytes()).hexdigest())
             png_bytes+=output.stat().st_size
         info=json.loads((root/"report.json").read_text())
+        info["particle_bounds_rows_verified"]=verified_particles
         report={"status":"pass","device":"CPU","resolution":list(resolution),"samples":samples,
                 "asset_sha256":digest,"png_bytes":png_bytes,"lighting_preset":lighting_preset,"material_mode":material_mode,"camera_view":camera_view,"camera_target_offset":list(camera_target_offset),**info}
         output=paths[0]
