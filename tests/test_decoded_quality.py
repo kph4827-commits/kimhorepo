@@ -91,3 +91,22 @@ class DecodedQualityTests(unittest.TestCase):
             both=q.validate_render_delivery(p,action_static_span_limit=4,**{**opts,"scene_motion_limits":mixed})
             self.assertEqual(both["action_repair_windows"][0]["causes"],["insufficient_motion","static_run"])
             self.assertEqual(both["localized_action_repair_windows"],r["localized_action_repair_windows"])
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_long_job_assembly_is_opt_in_and_bounded(self):
+        from video_engine.decoded_quality import assemble_verified_video_jobs
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);source=root/"long.mp4";target=root/"out.mp4"
+            encode_mp4([bytes([80+i,100,120,255])*256 for i in range(28)],source,16,16,24)
+            clips=[{"path":source,"frames":28}]
+            opts=dict(width=16,height=16,fps=24,delivery_options={"max_flicker_candidates":28})
+            with self.assertRaisesRegex(ValueError,"assembly job"):
+                assemble_verified_video_jobs(clips,target,**opts)
+            self.assertFalse(target.exists())
+            with patch("video_engine.decoded_quality.subprocess.check_output",side_effect=AssertionError("unexpected probe")):
+                with self.assertRaisesRegex(ValueError,"timeline frame limit"):
+                    assemble_verified_video_jobs([{"path":"missing","frames":96}]*9,target,max_job_frames=96,**opts)
+            result=assemble_verified_video_jobs(clips,target,max_job_frames=48,**opts)
+            self.assertTrue(result["published"])
+            self.assertEqual((result["frames"],result["jobs"],result["video_reencoded"]),(28,1,False))
+            self.assertEqual(result["delivery"]["inspection"]["quality"]["frames"],28)

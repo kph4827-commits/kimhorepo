@@ -1068,13 +1068,15 @@ def _stage_assembly_job(source,destination,remaining_copy_bytes):
     return size
 
 
-def assemble_verified_video_jobs(clips,output_path,*,width,height,fps,delivery_options=None,audio_path=None,timeout=60,max_staging_copy_bytes=512*1024*1024):
+def assemble_verified_video_jobs(clips,output_path,*,width,height,fps,delivery_options=None,audio_path=None,timeout=60,max_staging_copy_bytes=512*1024*1024,max_job_frames=24):
     """Remux trusted, verified video-only job snapshots, gate, then publish.
 
     A private candidate is decoded once by the existing delivery gate.
     Incompatible stream metadata or failed delivery never replaces an output.
     Audio is optional and independently supplied; no soundtrack is generated.
     Caller must keep input snapshots immutable throughout this operation.
+    Opt in to longer jobs (up to 96 frames) while retaining the total
+    768-frame assembly cap; this matches bounded long preview jobs.
     """
     import os,stat,tempfile
     from fractions import Fraction
@@ -1083,6 +1085,9 @@ def assemble_verified_video_jobs(clips,output_path,*,width,height,fps,delivery_o
         raise ValueError("Invalid assembly profile")
     if type(max_staging_copy_bytes) is not int or not 0<=max_staging_copy_bytes<=8*1024*1024*1024:raise ValueError("Invalid assembly staging copy budget")
     if not isinstance(clips,(list,tuple)) or not 1<=len(clips)<=32:raise ValueError("Invalid assembly jobs")
+    if type(max_job_frames) is not int or not 2<=max_job_frames<=96:raise ValueError("Invalid assembly job frame limit")
+    if any(not isinstance(row,dict) or set(row)!={"path","frames"} or type(row["frames"]) is not int or not 2<=row["frames"]<=max_job_frames for row in clips):raise ValueError("Invalid assembly job")
+    if sum(row["frames"] for row in clips)>768:raise ValueError("Assembly timeline frame limit exceeded")
     if delivery_options is not None and (not isinstance(delivery_options,dict) or set(delivery_options)&{"path","width","height","frames","fps"}):raise ValueError("Invalid assembly delivery options")
     options=dict(delivery_options or {});target=Path(output_path)
     if target.suffix.lower()!=".mp4" or not target.parent.is_dir():raise ValueError("Invalid assembly output")
@@ -1093,7 +1098,6 @@ def assemble_verified_video_jobs(clips,output_path,*,width,height,fps,delivery_o
         if not stat.S_ISREG(p.lstat().st_mode) or not 0<p.stat().st_size<=512*1024*1024:raise ValueError("Invalid assembly input")
         return p.resolve(strict=True)
     for row in clips:
-        if not isinstance(row,dict) or set(row)!={"path","frames"} or type(row["frames"]) is not int or not 2<=row["frames"]<=24:raise ValueError("Invalid assembly job")
         p=trusted_file(row["path"]);total+=row["frames"]
         if p in paths:raise ValueError("Duplicate assembly input")
         meta=json.loads(subprocess.check_output(["ffprobe","-v","error","-show_data_hash","sha256","-show_entries",
