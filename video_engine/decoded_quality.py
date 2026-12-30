@@ -39,7 +39,7 @@ def _decode_rgb(path,w,h):
             if proc.poll() is None:proc.kill()
             raise
 
-def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2160,expected_fps=None,tolerance_ms=1.,av_tolerance_ms=None,require_audio=True,vfr_gap_limits=None,reference_timestamps=None,relative_timestamps=True,luminance=False,regions=None,region_active_thresholds=None,region_motion_windows=None,hold_ranges=None,max_hold_change=.003,max_frames=None,max_decoded_rgb_bytes=None,seam_boundaries=None,max_seam_change=.08,seam_boundary_limits=None,seam_context_pairs=0,max_seam_context_ratio=None,seam_boundary_context_limits=None):
+def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2160,expected_fps=None,tolerance_ms=1.,av_tolerance_ms=None,require_audio=True,vfr_gap_limits=None,reference_timestamps=None,relative_timestamps=True,luminance=False,regions=None,region_active_thresholds=None,region_motion_windows=None,hold_ranges=None,max_hold_change=.003,max_frames=None,max_decoded_rgb_bytes=None,seam_boundaries=None,max_seam_change=.08,seam_boundary_limits=None,seam_context_pairs=0,max_seam_context_ratio=None,seam_boundary_context_limits=None,scene_motion_windows=None):
     """Inspect a full video; optional budget limits RGB payload processed by metrics."""
     if max_frames is not None and (type(max_frames) is not int or max_frames<2):raise ValueError("Invalid inspection frame limit")
     if max_decoded_rgb_bytes is not None and (type(max_decoded_rgb_bytes) is not int or max_decoded_rgb_bytes<1):raise ValueError("Invalid decoded RGB budget")
@@ -56,7 +56,17 @@ def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2
     if seam_context_pairs and points is None:raise ValueError("Seam context requires boundaries")
     _validate_boundary_context_limits(points,seam_context_pairs,seam_boundary_context_limits)
     context_indices=_seam_pair_indices(points,seam_context_pairs) if seam_context_pairs else set()
-    changes={};seams=[]
+    changes={};seams=[];motion_rows=[];motion_index=0
+    if scene_motion_windows is not None:
+        if not isinstance(scene_motion_windows,(list,tuple)) or not 1<=len(scene_motion_windows)<=257:
+            raise ValueError("Invalid scene motion windows")
+        cursor=0
+        for row in scene_motion_windows:
+            if (not isinstance(row,(list,tuple)) or len(row)!=2 or any(type(i) is not int for i in row) or
+                row[0]!=cursor or not cursor<row[1]<=1000000):
+                raise ValueError("Invalid scene motion window")
+            start,end=row;cursor=end
+            motion_rows.append({"start_frame":start,"end_frame_exclusive":end,"pairs":0,"sum_change":0.})
     path,w,h,codec=_metadata(path,max_pixels)
     frame_bytes=w*h*3
     rgb_frame_limit=None if max_decoded_rgb_bytes is None else max_decoded_rgb_bytes//frame_bytes
@@ -73,6 +83,12 @@ def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2
             if max_frames is not None and acc.count>=max_frames:raise ValueError("Inspection frame limit exceeded")
             if rgb_frame_limit is not None and acc.count>=rgb_frame_limit:raise ValueError("Decoded RGB budget exceeded")
             difference=acc.add(frame)
+            if motion_rows:
+                index=acc.count-1
+                while motion_index<len(motion_rows) and index>=motion_rows[motion_index]["end_frame_exclusive"]:motion_index+=1
+                if motion_index<len(motion_rows):
+                    row=motion_rows[motion_index]
+                    if index>row["start_frame"]:row["pairs"]+=1;row["sum_change"]+=acc.last_change
             if acc.count-1 in context_indices:changes[acc.count-1]=acc.last_change
             if points is not None and acc.count-1 in points:
                 limit=limits.get(acc.count-1,max_seam_change)
@@ -84,6 +100,10 @@ def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2
             if holds is not None:holds.add(difference,change=acc.last_change)
     result={"width":w,"height":h,"codec":codec,"quality":acc.report()}
     if max_decoded_rgb_bytes is not None:result["processed_rgb_bytes"]=acc.count*frame_bytes
+    if scene_motion_windows is not None:
+        for row in motion_rows:
+            total=row.pop("sum_change");row["mean_change"]=total/row["pairs"] if row["pairs"] else None
+        result["scene_motion"]=motion_rows
     if luma is not None:result["luminance"]=luma.report()
     if regional is not None:result["regions"]=regional.report()
     if region_motion_windows is not None:result["region_motion_windows"]=regional.report_windows()
@@ -350,7 +370,29 @@ def compare_timed_mp4(path,reference,*,tolerance_ms=1.,max_frame_mae=8.,relative
         result.update(shots.report());result["passed"]=result["passed"] and result["shot_coverage"]["coverage_passed"]
     return result
 
-def validate_render_delivery(path,*,width,height,frames,fps,max_dark_fraction=0.,max_flicker_candidates=0,regions=None,region_active_thresholds=None,region_motion_windows=None,hold_ranges=None,max_hold_change=.003,max_longest_static_pairs=None,max_decoded_rgb_bytes=None,min_region_active_fraction=None,max_region_active_fraction=None,max_candidate_cut_fraction=None,seam_boundaries=None,max_seam_change=.08,av_tolerance_ms=None,seam_boundary_limits=None,seam_context_pairs=0,max_seam_context_ratio=None,seam_boundary_context_limits=None):
+def _delivery_scene_cuts(review,frames,fps):
+    """Validate the shared story scene_review_windows contract before decoding."""
+    if (not isinstance(review,dict) or type(review.get("frames")) is not int or review["frames"]!=frames or
+        type(review.get("fps")) is not int or review["fps"]!=fps or
+        type(review.get("sample_rate")) is not int or not 8000<=review["sample_rate"]<=48000 or
+        not isinstance(review.get("windows"),list) or not 1<=len(review["windows"])<=257):
+        raise ValueError("Invalid delivery scene review")
+    rate=review["sample_rate"];cursor=0;cuts=[]
+    def sample(frame):return (frame*rate+fps//2)//fps
+    if type(review.get("total_samples")) is not int or review["total_samples"]!=sample(frames):
+        raise ValueError("Invalid delivery scene sample timeline")
+    for row in review["windows"]:
+        if (not isinstance(row,dict) or not isinstance(row.get("scene_id"),str) or not 1<=len(row["scene_id"])<=128 or
+            any(type(row.get(k)) is not int for k in ("start_frame","end_frame_exclusive","start_sample","end_sample_exclusive")) or
+            row["start_frame"]!=cursor or not cursor<row["end_frame_exclusive"]<=frames or
+            row["start_sample"]!=sample(cursor) or row["end_sample_exclusive"]!=sample(row["end_frame_exclusive"])):
+            raise ValueError("Invalid delivery scene window")
+        if cursor:cuts.append(cursor)
+        cursor=row["end_frame_exclusive"]
+    if cursor!=frames:raise ValueError("Incomplete delivery scene review")
+    return cuts
+
+def validate_render_delivery(path,*,width,height,frames,fps,max_dark_fraction=0.,max_flicker_candidates=0,regions=None,region_active_thresholds=None,region_motion_windows=None,hold_ranges=None,max_hold_change=.003,max_longest_static_pairs=None,max_decoded_rgb_bytes=None,min_region_active_fraction=None,max_region_active_fraction=None,max_candidate_cut_fraction=None,seam_boundaries=None,max_seam_change=.08,av_tolerance_ms=None,seam_boundary_limits=None,seam_context_pairs=0,max_seam_context_ratio=None,seam_boundary_context_limits=None,scene_review=None,scene_motion_limits=None):
     """Check actual decoded delivery against a requested CFR video format."""
     from math import isfinite
     if any(type(v) is not int or v<1 for v in (width,height,frames,fps)) or frames<2 or fps>120:
@@ -366,6 +408,21 @@ def validate_render_delivery(path,*,width,height,frames,fps,max_dark_fraction=0.
     if av_tolerance_ms is not None:
         if type(av_tolerance_ms) not in (int,float) or not isfinite(av_tolerance_ms) or av_tolerance_ms<0:raise ValueError("Invalid AV boundary tolerance")
         options.update(av_tolerance_ms=av_tolerance_ms,require_audio=True)
+    if scene_motion_limits is not None and scene_review is None:raise ValueError("Scene motion limits require scene review")
+    if scene_review is not None:
+        authored=_delivery_scene_cuts(scene_review,frames,fps)
+        options["scene_motion_windows"]=[(r["start_frame"],r["end_frame_exclusive"]) for r in scene_review["windows"]]
+        if scene_motion_limits is not None:
+            ids={r["scene_id"] for r in scene_review["windows"]}
+            if not isinstance(scene_motion_limits,dict) or not set(scene_motion_limits)<=ids:raise ValueError("Invalid scene motion limits")
+            for limits in scene_motion_limits.values():
+                if (not isinstance(limits,dict) or not limits or set(limits)-{"min_mean_change","max_mean_change"} or
+                    any(type(v) not in (int,float) or not isfinite(v) or not 0<=v<=1 for v in limits.values()) or
+                    limits.get("min_mean_change",0)>limits.get("max_mean_change",1)):
+                    raise ValueError("Invalid scene motion limits")
+        if seam_boundaries is not None and (not isinstance(seam_boundaries,(list,tuple)) or list(seam_boundaries)!=authored):
+            raise ValueError("Delivery seams disagree with scene review")
+        seam_boundaries=authored
     if seam_boundaries is not None:
         if not isinstance(seam_boundaries,(list,tuple)) or any(type(i) is not int or not 1<=i<frames for i in seam_boundaries):raise ValueError("Invalid delivery seam boundaries")
         options.update(seam_boundaries=seam_boundaries,max_seam_change=max_seam_change)
@@ -382,6 +439,13 @@ def validate_render_delivery(path,*,width,height,frames,fps,max_dark_fraction=0.
     if hold_ranges is not None and not r["holds"]["passed"]:reasons.append("hold_motion")
     if seam_boundaries is not None and not r["seams"]["passed"]:reasons.append("seam_change")
     if av_tolerance_ms is not None and not r["av_alignment"]["passed"]:reasons.append("av_alignment")
+    if scene_review is not None:
+        for authored,measured in zip(scene_review["windows"],r["scene_motion"]):
+            sid=authored["scene_id"];measured["scene_id"]=sid
+            if scene_motion_limits is not None and sid in scene_motion_limits:
+                limit=scene_motion_limits[sid];value=measured["mean_change"]
+                if value is None or measured["pairs"]!=measured["end_frame_exclusive"]-measured["start_frame"]-1 or not limit.get("min_mean_change",0)<=value<=limit.get("max_mean_change",1):
+                    reasons.append("scene_motion:"+sid)
     # Opt-in global freeze limit; intentional holds count toward the run.
     if max_longest_static_pairs is not None and r["quality"]["longest_static_pairs"]>max_longest_static_pairs:reasons.append("static_run")
     if max_candidate_cut_fraction is not None and r["quality"]["candidate_cuts"]/(r["quality"]["frames"]-1)>max_candidate_cut_fraction:reasons.append("candidate_cut_fraction")

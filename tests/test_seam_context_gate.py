@@ -70,3 +70,37 @@ class ContextGate(unittest.TestCase):
         with patch.object(q,"_metadata",side_effect=AssertionError("unneeded probe")):
             for limits in ({3:2},{True:2},{2:.5},{2:float("nan")}):
                 with self.assertRaisesRegex(ValueError,"per-boundary context"):q.inspect_mp4("x",seam_boundaries=[2],seam_context_pairs=1,seam_boundary_context_limits=limits)
+
+    def test_delivery_derives_seams_from_story_review_and_checks_sample_timeline(self):
+        imgs=[Image.new("RGB",(4,4),(i,i,i)) for i in (80,81,95,96)]
+        review={"fps":24,"frames":4,"sample_rate":48000,"total_samples":8000,"windows":[
+            {"scene_id":"a","start_frame":0,"end_frame_exclusive":2,"start_sample":0,"end_sample_exclusive":4000},
+            {"scene_id":"b","start_frame":2,"end_frame_exclusive":4,"start_sample":4000,"end_sample_exclusive":8000}]}
+        opts=dict(width=4,height=4,frames=4,fps=24,max_flicker_candidates=4)
+        with patch.object(q,"_metadata",return_value=(Path("x"),4,4,"h264")),patch.object(q,"_decode_rgb",side_effect=lambda *a:(f for f in imgs)) as decode,patch.object(q,"inspect_frame_timing",return_value={"passed":True}):
+            out=q.validate_render_delivery("x",scene_review=review,seam_boundary_limits={2:.1},**opts)
+            self.assertTrue(out["passed"])
+            self.assertEqual([m["frame"] for m in out["inspection"]["seams"]["measurements"]],[2])
+            self.assertEqual(decode.call_count,1)
+        with patch.object(q,"_metadata",side_effect=AssertionError("unneeded probe")):
+            with self.assertRaisesRegex(ValueError,"disagree"):q.validate_render_delivery("x",scene_review=review,seam_boundaries=[1],**opts)
+            with self.assertRaisesRegex(ValueError,"sample timeline"):q.validate_render_delivery("x",scene_review={**review,"total_samples":7999},**opts)
+            bad={**review,"windows":[review["windows"][0],{**review["windows"][1],"start_frame":3}]}
+            with self.assertRaisesRegex(ValueError,"scene window"):q.validate_render_delivery("x",scene_review=bad,**opts)
+
+    def test_scene_motion_gate_excludes_hard_cut_and_reuses_decode(self):
+        imgs=[Image.new("RGB",(4,4),(i,i,i)) for i in (80,81,180,190)]
+        review={"fps":24,"frames":4,"sample_rate":48000,"total_samples":8000,"windows":[
+            {"scene_id":"a","start_frame":0,"end_frame_exclusive":2,"start_sample":0,"end_sample_exclusive":4000},
+            {"scene_id":"b","start_frame":2,"end_frame_exclusive":4,"start_sample":4000,"end_sample_exclusive":8000}]}
+        opts=dict(width=4,height=4,frames=4,fps=24,scene_review=review,max_flicker_candidates=4,max_seam_change=.5)
+        with patch.object(q,"_metadata",return_value=(Path("x"),4,4,"h264")),patch.object(q,"_decode_rgb",side_effect=lambda *a:(f for f in imgs)) as decode,patch.object(q,"inspect_frame_timing",return_value={"passed":True}):
+            out=q.validate_render_delivery("x",scene_motion_limits={"a":{"min_mean_change":.01},"b":{"max_mean_change":.05}},**opts)
+            self.assertEqual(out["reasons"],["scene_motion:a"])
+            rows=out["inspection"]["scene_motion"]
+            self.assertEqual([r["pairs"] for r in rows],[1,1])
+            self.assertAlmostEqual(rows[0]["mean_change"],1/255)
+            self.assertAlmostEqual(rows[1]["mean_change"],10/255)
+            self.assertEqual(decode.call_count,1)
+        with patch.object(q,"_metadata",side_effect=AssertionError("unneeded probe")):
+            with self.assertRaisesRegex(ValueError,"scene motion limits"):q.validate_render_delivery("x",scene_motion_limits={"z":{"min_mean_change":.1}},**opts)
