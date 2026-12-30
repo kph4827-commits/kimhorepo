@@ -16,3 +16,19 @@ class SceneContractTests(unittest.TestCase):
         s=Scene(Shot("s",1),("A",),dialogue=(Dialogue("A","hi"),))
         self.assertIsNone(build_scene_contract(["A"],[s])["scenes"][0]["dialogue"][0]["start_seconds"])
         with self.assertRaises(ValueError):build_scene_contract(["A"],[Scene(Shot("s",1),("A",),requires=(("place","unknown"),))])
+
+
+    def test_generation_requests_stable_for_reordered_scenes(self):
+        from video_engine.story_scene_contract import build_character_generation_requests,build_scene_contract
+        from video_engine.storyboard import Shot
+        from video_engine.story_continuity import Scene
+        contract=build_scene_contract(["A","B"],[Scene(Shot("one",1),("A","B")),Scene(Shot("two",1),("A",))])
+        a,b=(row["id"] for row in contract["characters"])
+        designs={a:{"prompt":"Original blue explorer","outfit_color":"#AABBCC","views":["side","front"]},b:{"prompt":"Original mechanic"}}
+        first=build_character_generation_requests(contract,designs,project_seed=42)
+        again=build_character_generation_requests({**contract,"scenes":list(reversed(contract["scenes"]))},designs,project_seed=42)
+        self.assertEqual(first,again);self.assertNotEqual(first[a]["seed"],first[b]["seed"])
+        self.assertEqual(first[a]["views"],["front","side"]);self.assertEqual(first[a]["outfit_color"],"#aabbcc")
+        self.assertNotEqual(first[a]["seed"],build_character_generation_requests(contract,designs,project_seed=43)[a]["seed"])
+        with self.assertRaisesRegex(ValueError,"Missing or unexpected"):
+            build_character_generation_requests(contract,{a:designs[a]})

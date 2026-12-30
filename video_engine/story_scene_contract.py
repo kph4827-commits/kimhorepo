@@ -33,6 +33,47 @@ def build_scene_contract(characters,scenes,initial_facts=()):
             "characters":[{"id":cast_map[c],"name":c} for c in characters],
             "scenes":timeline,"final_facts":dict(story.final_facts)}
 
+def build_character_generation_requests(contract,designs,*,project_seed=0):
+    """Return portable per-ID character requests for the materialization adapter.
+
+    All used characters must have an authored original design prompt. Stable
+    seed derives from project seed and character ID, not scene or list order.
+    No images/models are generated or downloaded here.
+    """
+    import re
+    if type(project_seed) is not int or not 0<=project_seed<2**32:raise ValueError("Invalid character project seed")
+    if not isinstance(contract,dict) or contract.get("schema_version")!=1 or contract.get("type")!="kimho_scene_contract" or not isinstance(designs,dict):
+        raise ValueError("Invalid character design contract")
+    chars=contract.get("characters");scenes=contract.get("scenes")
+    if not isinstance(chars,list) or len(chars)>128 or not isinstance(scenes,list) or not 1<=len(scenes)<=512:raise ValueError("Invalid character design bounds")
+    declared=set()
+    for char in chars:
+        cid=char.get("id") if isinstance(char,dict) else None
+        if not isinstance(cid,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}",cid) or cid in declared:raise ValueError("Invalid character design identity")
+        declared.add(cid)
+    used=set()
+    for scene in scenes:
+        cast=scene.get("character_ids") if isinstance(scene,dict) else None
+        if not isinstance(cast,list) or len(cast)>len(declared) or any(not isinstance(cid,str) or cid not in declared for cid in cast) or len(set(cast))!=len(cast):raise ValueError("Invalid scene design cast")
+        used.update(cast)
+    if set(designs)!=used:raise ValueError("Missing or unexpected character design")
+    result={}
+    for cid in sorted(used):
+        design=designs[cid]
+        if not isinstance(design,dict) or design.keys()-{"prompt","model_id","model_version","dimension","views","outfit_color"}:raise ValueError("Invalid character design")
+        prompt=design.get("prompt")
+        if not isinstance(prompt,str) or not 1<=len(prompt.strip())<=2048:raise ValueError("Invalid character design prompt")
+        model=design.get("model_id","kimho-procedural-preview");version=design.get("model_version","1");dimension=design.get("dimension","2d")
+        if any(not isinstance(v,str) or not 1<=len(v.strip())<=128 for v in (model,version)) or dimension not in ("2d","3d") or (model=="kimho-procedural-preview" and (dimension!="2d" or version!="1")):raise ValueError("Invalid character design backend")
+        views=design.get("views",["front","side","back"]);color=design.get("outfit_color")
+        if not isinstance(views,(list,tuple)) or not 1<=len(views)<=3 or any(v not in ("front","side","back") for v in views) or len(set(views))!=len(views):raise ValueError("Invalid character design views")
+        if color is not None and (not isinstance(color,str) or not re.fullmatch(r"#[0-9a-fA-F]{6}",color)):raise ValueError("Invalid character design color")
+        seed=int.from_bytes(sha256(f"{project_seed}:{cid}".encode()).digest()[:4],"big")
+        result[cid]={"prompt":prompt.strip(),"seed":seed,"model_id":model,"model_version":version,"dimension":dimension,
+                     "views":[v for v in ("front","side","back") if v in views],"outfit_color":color.lower() if color else None}
+    return result
+
+
 def build_frame_scene_contract(characters,scenes,initial_facts=(),*,fps=24):
     """Convert absolute scene boundaries to half-open integer frame ranges.
 
