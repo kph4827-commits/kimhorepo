@@ -527,3 +527,20 @@ class SegmentedHandContacts(unittest.TestCase):
         for extra in ({"floor_z":True},{"floor_z":0,"launch_drag":1},{"floor_z":.1},{"floor_z":0,"gravity_axis":"y"},{"floor_z":0,"floor_restitution":1.1}):
             with self.assertRaisesRegex(ValueError,"floor"):sample_contact_particles(plan,3,**opts,**extra)
         print(f"Below-floor particle rows: {below(raw)} -> {below(fixed)}")
+
+    def test_world_floor_after_axis_remap_and_scale(self):
+        from video_engine.arm_ik3d import sample_contact_particle_window,sample_contact_particles
+        plan={"schema_version":1,"fps":24,"frames":24,"vfx_events":[{"id":"hit","start_frame":0,"end_frame_exclusive":24,"position":[.1,0,0]}]}
+        transform={"schema_version":1,"axis_map":["z","y","-x"],"scale":2.,"translation":[0.,0.,.4]}
+        opts=dict(particles_per_event=8,speed=3.,gravity=9.81,world_transform=transform,gravity_space="world")
+        raw=sample_contact_particle_window(plan,0,24,**opts)["particle_frames"]
+        fixed=sample_contact_particle_window(plan,0,24,floor_z=.1,**opts)["particle_frames"]
+        below=lambda rows:sum(p["position"][2]<.1 for f in rows for p in f["particles"])
+        self.assertGreater(below(raw),0);self.assertEqual(below(fixed),0)
+        self.assertEqual(fixed[10:],sample_contact_particle_window(plan,10,24,floor_z=.1,**opts)["particle_frames"])
+        self.assertEqual(fixed[7],sample_contact_particles(plan,7,floor_z=.1,**opts))
+        self.assertEqual([[p["position"][:2] for p in f["particles"]] for f in raw],[[p["position"][:2] for p in f["particles"]] for f in fixed])
+        self.assertAlmostEqual(fixed[0]["particles"][0]["position"][2],.2)
+        with self.assertRaisesRegex(ValueError,"floor policy"):
+            sample_contact_particles(plan,1,floor_z=.1,**{**opts,"gravity_space":"local"})
+        print(f"Remapped world floor penetrations: {below(raw)} -> {below(fixed)}")

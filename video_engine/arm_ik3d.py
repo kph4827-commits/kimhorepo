@@ -920,7 +920,7 @@ def sample_contact_particle_window(plan,start_frame,end_frame_exclusive,*,partic
     applies acceleration after the axis/scale transform; local is the legacy default.
     Optional launch_drag damps initial launch velocity (inverse seconds); gravity is unchanged.
     Optional floor_z enables a single analytic rebound followed by rest on a
-    Z-up floor (untransformed, no launch drag); X/Y stay ballistic.
+    Z-up floor (world-space gravity for transformed assets, no launch drag); X/Y stay ballistic.
     max_particle_life_frames optionally shortens each effect and its fade.
     Opt-in adaptive_particle_count scales density with authored intensity,
     selecting evenly spaced stable particle IDs within the full direction set.
@@ -942,7 +942,7 @@ def sample_contact_particle_window(plan,start_frame,end_frame_exclusive,*,partic
     if type(launch_drag) not in (int,float) or not isfinite(launch_drag) or not 0<=launch_drag<=100:raise ValueError("Invalid launch drag")
     if gravity_space not in ("local","world"):raise ValueError("Invalid gravity space")
     if type(floor_restitution) not in (int,float) or not isfinite(floor_restitution) or not 0<=floor_restitution<=1:raise ValueError("Invalid floor restitution")
-    if floor_z is not None and (type(floor_z) not in (int,float) or not isfinite(floor_z) or abs(floor_z)>1000000 or gravity_axis!="z" or world_transform is not None or launch_drag!=0):raise ValueError("Invalid particle floor policy")
+    if floor_z is not None and (type(floor_z) not in (int,float) or not isfinite(floor_z) or abs(floor_z)>1000000 or gravity_axis!="z" or (world_transform is not None and gravity_space!="world") or launch_drag!=0):raise ValueError("Invalid particle floor policy")
     gravity_index=("x","y","z").index(gravity_axis)
     transform=None
     if world_transform is not None:
@@ -957,6 +957,7 @@ def sample_contact_particle_window(plan,start_frame,end_frame_exclusive,*,partic
         _validate_xyz(world_transform["translation"])
         axes=[(("x","y","z").index(axis[-1]),(-1 if axis[0]=="-" else 1)*world_transform["scale"]) for axis in world_transform["axis_map"]]
         transform=(axes,world_transform["translation"])
+    floor_axis,floor_scale,floor_translation=(transform[0][2][0],transform[0][2][1],transform[1][2]) if transform is not None else (2,1.,0.)
     events=plan.get("vfx_events")
     if not isinstance(events,list) or len(events)>64:raise ValueError("Invalid contact particle events")
     fps=plan["fps"];seen=set();active=[]
@@ -970,7 +971,7 @@ def sample_contact_particle_window(plan,start_frame,end_frame_exclusive,*,partic
             type(strength) is not int or not 0<=strength<=1000 or not isinstance(pos,(list,tuple))):
             raise ValueError("Invalid contact particle event")
         _validate_xyz(pos)
-        if floor_z is not None and pos[2]<floor_z:raise ValueError("Particle starts below floor")
+        if floor_z is not None and pos[floor_axis]*floor_scale+floor_translation<floor_z:raise ValueError("Particle starts below floor")
         normal=None
         if "normal" in e:
             if not isinstance(e["normal"],(list,tuple)):raise ValueError("Invalid contact particle normal")
@@ -1027,7 +1028,7 @@ def sample_contact_particle_window(plan,start_frame,end_frame_exclusive,*,partic
                 if floor_z is not None:
                     key=(eid,i)
                     if key not in floor_hits:
-                        vz=velocity_radius*delta[2];height=pos[2]-floor_z
+                        vz=velocity_radius*delta[floor_axis]*floor_scale;height=pos[floor_axis]*floor_scale+floor_translation-floor_z
                         if gravity:
                             root=sqrt(vz*vz+2*gravity*height)
                             hit=(2*height/(root-vz) if vz<0 else (vz+root)/gravity)
