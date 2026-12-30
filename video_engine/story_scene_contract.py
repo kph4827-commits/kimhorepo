@@ -922,3 +922,46 @@ def plan_scene_action_repair_jobs(jobs,repair_windows,*,context_frames=0,max_tot
         else:reused.append(job["id"])
     return {"schema_version":1,"fps":review["fps"],"frames":review["frames"],"repair_windows":len(repair_windows),
             "selected_job_ids":selected,"unselected_job_ids":reused,"selected_frames":selected_frames,"unselected_frames":review["frames"]-selected_frames}
+
+
+def execute_scene_action_repair_jobs(jobs,repair_windows,artifacts,*,render_job,snapshot_job,context_frames=0,max_total_frames=768):
+    """Render selected jobs and prepare verified snapshots for ordered assembly.
+
+    Trusted callbacks: render_job(job) creates a new artifact record; snapshot_job
+    (job_id, record) verifies the supplied fingerprint and creates a private copy,
+    returning its path. The caller owns the private workspace and final quality
+    gate. Preflight all original records and snapshot unchanged jobs before
+    rendering; never request replacement of original files.
+    """
+    from pathlib import Path
+    from copy import deepcopy
+    from itertools import islice
+    if not callable(render_job) or not callable(snapshot_job):raise ValueError("Invalid repair callbacks")
+    rows=list(islice(jobs,33))
+    plan=plan_scene_action_repair_jobs(rows,repair_windows,context_frames=context_frames,max_total_frames=max_total_frames)
+    selected=set(plan["selected_job_ids"]);ids={r["id"] for r in rows}
+    if not isinstance(artifacts,dict) or set(artifacts)!=ids:raise ValueError("Invalid repair artifact mapping")
+    def record(value):
+        if not isinstance(value,dict) or set(value)!={"path","fingerprint"} or not isinstance(value["path"],str) or not value["path"]:raise ValueError("Invalid repair artifact record")
+        fp=value["fingerprint"]
+        if not isinstance(fp,dict) or set(fp)!={"schema_version","bytes","sha256"} or type(fp["schema_version"]) is not int or fp["schema_version"]!=1 or type(fp["bytes"]) is not int or not 0<fp["bytes"]<=512*1024*1024 or not isinstance(fp["sha256"],str) or len(fp["sha256"])!=64 or any(c not in "0123456789abcdef" for c in fp["sha256"]):raise ValueError("Invalid repair artifact fingerprint")
+        return Path(value["path"]).resolve()
+    original={key:record(value) for key,value in artifacts.items()}
+    if len(set(original.values()))!=len(original):raise ValueError("Duplicate repair artifact path")
+    occupied=set(original.values());snapshots={}
+    def snapshot(jid,value):
+        # Enforce independent snapshots, not a direct reference to old outputs.
+        path=Path(snapshot_job(jid,deepcopy(value))).resolve(strict=True)
+        if not path.is_file() or path in occupied:raise ValueError("Repair snapshot must be independent")
+        occupied.add(path);snapshots[jid]=str(path)
+    for row in rows:
+        jid=row["id"]
+        if jid not in selected:snapshot(jid,artifacts[jid])
+    for row in rows:
+        jid=row["id"]
+        if jid not in selected:continue
+        result=render_job(deepcopy(row));new=record(result)
+        if new in occupied:raise ValueError("Repair render must create an independent artifact")
+        occupied.add(new);snapshot(jid,result)
+    return {**plan,"rendered_jobs":len(selected),"reused_jobs":len(rows)-len(selected),
+            "clips":[{"path":snapshots[r["id"]],"frames":r["frames"]} for r in rows]}

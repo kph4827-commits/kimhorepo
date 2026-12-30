@@ -360,3 +360,35 @@ class SceneContractTests(unittest.TestCase):
         self.assertEqual(plan_scene_action_repair_jobs(jobs,[])["selected_frames"],0)
         with self.assertRaisesRegex(ValueError,"repair window range"):plan_scene_action_repair_jobs(jobs,[{**repair[0],"end_frame_exclusive":25}])
         with self.assertRaisesRegex(ValueError,"repair job IDs"):plan_scene_action_repair_jobs([{**j,"id":"duplicate"} for j in jobs],repair)
+
+    def test_selective_repair_executes_only_failed_job_and_preserves_order(self):
+        import tempfile,hashlib
+        from pathlib import Path
+        from video_engine.story_scene_contract import build_frame_scene_contract,scene_render_jobs,execute_scene_action_repair_jobs
+        contract=build_frame_scene_contract(["A"],[Scene(Shot("one",.75),("A",))])
+        sid=contract["scenes"][0]["id"];jobs=scene_render_jobs(contract,max_frames_per_job=6)
+        repair=[{"scene_id":sid,"start_frame":6,"end_frame_exclusive":12,"causes":["static_run"]}]
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);events=[]
+            def rec(path):return {"path":str(path),"fingerprint":{"schema_version":1,"bytes":path.stat().st_size,"sha256":hashlib.sha256(path.read_bytes()).hexdigest()}}
+            artifacts={}
+            for i,row in enumerate(jobs):
+                p=root/f"old{i}";p.write_bytes(f"old{i}".encode());artifacts[row["id"]]=rec(p)
+            def render(job):
+                events.append(("render",job["id"]))
+                p=root/"new";p.write_bytes(b"repaired");return rec(p)
+            def snap(jid,value):
+                events.append(("snapshot",jid))
+                data=Path(value["path"]).read_bytes()
+                if hashlib.sha256(data).hexdigest()!=value["fingerprint"]["sha256"]:raise ValueError("changed")
+                p=root/(jid+".copy");p.write_bytes(data);return p
+            out=execute_scene_action_repair_jobs(jobs,repair,artifacts,render_job=render,snapshot_job=snap)
+            self.assertEqual((out["rendered_jobs"],out["reused_jobs"]),(1,2))
+            self.assertEqual([Path(r["path"]).read_bytes() for r in out["clips"]],[b"old0",b"repaired",b"old2"])
+            self.assertEqual(events[:2],[("snapshot",jobs[0]["id"]),("snapshot",jobs[2]["id"])])
+            self.assertEqual([x for x in events if x[0]=="render"],[("render",jobs[1]["id"])])
+            self.assertEqual((root/"old1").read_bytes(),b"old1")
+            (root/"old0").write_bytes(b"changed")
+            events.clear()
+            with self.assertRaisesRegex(ValueError,"changed"):execute_scene_action_repair_jobs(jobs,repair,artifacts,render_job=render,snapshot_job=snap)
+            self.assertFalse(any(e[0]=="render" for e in events))
