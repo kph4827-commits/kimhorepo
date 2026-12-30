@@ -384,7 +384,7 @@ def scene_render_jobs(contract,*,max_frames_per_job=24,min_frames_per_job=1,max_
     return jobs
 
 
-def bind_scene_expression_jobs(contract,jobs,requests,expressions,*,max_track_samples=24576,animation_bindings=None,animation_asset_timing=None,require_animation_fingerprint=False,required_animation_paths=None):
+def bind_scene_expression_jobs(contract,jobs,requests,expressions,*,max_track_samples=24576,animation_bindings=None,animation_asset_timing=None,require_animation_fingerprint=False,required_animation_paths=None,required_scene_animation_paths=None):
     """Attach per-character shot-local expressions to existing render job IDs.
 
     Compile each used character/shot track once, then slice exact existing
@@ -396,6 +396,7 @@ def bind_scene_expression_jobs(contract,jobs,requests,expressions,*,max_track_sa
     continue_previous derives offsets from an adjacent matching character asset.
     Optional verified asset timing map derives clip lengths once per asset at scene fps;
     available asset fingerprints are forwarded to the renderer for identity checks.
+    Optional scene/character path policy requires a matching verified binding.
     """
     if (not isinstance(contract,dict) or type(contract.get("schema_version")) is not int or contract["schema_version"]!=1 or
         type(contract.get("fps")) is not int or not 24<=contract["fps"]<=60 or
@@ -416,13 +417,19 @@ def bind_scene_expression_jobs(contract,jobs,requests,expressions,*,max_track_sa
     if cursor!=contract["frame_count"] or not set(expressions)<=set(scenes):raise ValueError("Invalid expression scene mapping")
     if type(require_animation_fingerprint) is not bool or (require_animation_fingerprint and animation_asset_timing is None):
         raise ValueError("Animation fingerprint policy requires verified timing")
+    def valid_paths(paths):
+        return isinstance(paths,(list,tuple)) and 1<=len(paths)<=4 and all(isinstance(p,str) and p in ("translation","rotation","scale","weights") for p in paths) and len(set(paths))==len(paths)
+    if required_scene_animation_paths is not None:
+        if animation_asset_timing is None or not isinstance(required_scene_animation_paths,dict) or not required_scene_animation_paths or not set(required_scene_animation_paths)<=set(scenes) or not isinstance(animation_bindings,dict):raise ValueError("Invalid scene animation path policy")
+        for sid,rows in required_scene_animation_paths.items():
+            authored=animation_bindings.get(sid)
+            if not isinstance(rows,dict) or not rows or not isinstance(authored,dict) or not set(rows)<=set(authored) or not set(rows)<=set(scenes[sid]["character_ids"]) or not all(valid_paths(paths) for paths in rows.values()):raise ValueError("Invalid or missing required scene animation binding")
     if required_animation_paths is not None:
         if animation_asset_timing is None or not isinstance(required_animation_paths,dict) or not 1<=len(required_animation_paths)<=4096:
             raise ValueError("Animation path policy requires verified timing")
         for key,paths in required_animation_paths.items():
             if (not isinstance(key,str) or len(key)!=64 or any(c not in "0123456789abcdef" for c in key) or
-                not isinstance(paths,(list,tuple)) or not 1<=len(paths)<=4 or
-                any(not isinstance(p,str) or p not in ("translation","rotation","scale","weights") for p in paths) or len(set(paths))!=len(paths)):
+                not valid_paths(paths)):
                 raise ValueError("Invalid required animation paths")
     bindings={};verified_lengths={};verified_digests={};verified_paths={}
     if animation_asset_timing is not None:
@@ -484,6 +491,8 @@ def bind_scene_expression_jobs(contract,jobs,requests,expressions,*,max_track_sa
                     if require_animation_fingerprint and key not in verified_digests:raise ValueError("Missing verified animation asset fingerprint")
                     if required_animation_paths is not None and key in required_animation_paths and not set(required_animation_paths[key])<=verified_paths.get(key,set()):
                         raise ValueError("Missing required animation paths")
+                    scene_paths=(required_scene_animation_paths or {}).get(sid,{}).get(cid,())
+                    if not set(scene_paths)<=verified_paths.get(key,set()):raise ValueError("Missing required scene animation paths")
                     verified=verified_lengths[key]
                     if length is not None and length!=verified:raise ValueError("Authored clip length differs from verified timing")
                     length=verified
