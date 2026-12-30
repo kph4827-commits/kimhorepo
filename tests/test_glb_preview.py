@@ -652,3 +652,44 @@ class StaticFrameReuseTests(unittest.TestCase):
             Image.new("RGB",(64,64)).save(bad)
             with self.assertRaisesRegex(ValueError,"Uniform"):
                 _validate_preview_pngs([a,b,bad],(64,64),reuse_static_frames=True)
+
+    def test_denoise_setting_preflight(self):
+        for value in (1,"yes",None):
+            with self.assertRaisesRegex(ValueError,"denoising"):
+                render_glb_character_preview("missing.glb",denoise=value)
+
+    @unittest.skipUnless(shutil.which("blender"),"Blender required")
+    def test_cpu_denoise_preserves_geometry_and_sample_budget(self):
+        from PIL import Image,ImageChops,ImageStat
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);asset=root/"asset.glb";sample(asset,colored=True)
+            reports=[]
+            for name,samples,denoise in (("raw",1,False),("clean",1,True),("reference",16,False)):
+                reports.append(render_glb_character_preview(asset,output_path=root/(name+".png"),resolution=(64,64),samples=samples,denoise=denoise,lighting_preset="dramatic"))
+            with Image.open(root/"reference.png") as ref,Image.open(root/"raw.png") as raw,Image.open(root/"clean.png") as clean:
+                mae=lambda img:sum(ImageStat.Stat(ImageChops.difference(img,ref)).mean)/3
+                raw_error,clean_error=mae(raw),mae(clean)
+                print(f"\nLow-sample reference MAE (raw -> denoised): {raw_error:.5f} -> {clean_error:.5f}")
+                self.assertNotEqual(raw.tobytes(),clean.tobytes())
+            self.assertEqual((reports[0]["samples"],reports[1]["samples"]),(1,1))
+            self.assertTrue(reports[1]["denoise"])
+            self.assertEqual(reports[0]["bounds_min"],reports[1]["bounds_min"])
+            self.assertEqual(reports[0]["bounds_max"],reports[1]["bounds_max"])
+            self.assertEqual(reports[0]["asset_sha256"],reports[1]["asset_sha256"])
+
+    def test_denoise_validates_and_filters_hardlinked_frame_once(self):
+        import os
+        from PIL import Image,ImageFilter,ImageDraw
+        from video_engine.glb_preview import _validate_preview_pngs
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);a=root/"a.png";b=root/"b.png";c=root/"c.png"
+            im=Image.new("RGB",(64,64),"black")
+            ImageDraw.Draw(im).rectangle((12,12,48,48),fill="white")
+            im.putpixel((5,5),(255,0,0));im.save(a)
+            expected=im.filter(ImageFilter.MedianFilter(3)).tobytes()
+            os.link(a,b);shutil.copyfile(a,c)
+            hashes,nbytes,checked=_validate_preview_pngs([a,b,c],(64,64),reuse_static_frames=True,denoise=True)
+            self.assertEqual((len(hashes),checked),(1,2))
+            self.assertEqual(nbytes,sum(p.stat().st_size for p in (a,b,c)))
+            for path in (a,b,c):
+                with Image.open(path) as out:self.assertEqual(out.tobytes(),expected)
