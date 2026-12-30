@@ -45,16 +45,33 @@ if set(tracks)-set(shape_names):raise ValueError("Expression target missing from
 # Bind target handles once; matching targets on separate mesh parts move together.
 bindings=[(k,tracks[k.name]) for k in shape_keys if k.name in tracks]
 if bindings:
-    # Imported weight animation would otherwise overwrite explicit values.
-    # For blended previews, only clear a datablock when the plan owns every
-    # named target on it. Skeletal/node animation is left intact.
+    # A full override can clear the weight action. Partial overrides on
+    # legacy Blender actions mute only the exact controlled value curves.
+    # Keep other shape targets and skeletal animation independently active.
+    visited=set()
     for mesh in shape_meshes:
         keys=mesh.data.shape_keys
+        if keys.as_pointer() in visited:continue
+        visited.add(keys.as_pointer())
         target_names={k.name for k in keys.key_blocks if k!=keys.reference_key}
-        if target_names & set(tracks):
-            if animated and keys.animation_data is not None and not target_names<=set(tracks):
-                raise ValueError("Blended expression preview must own all animated targets on each affected mesh")
+        if not target_names & set(tracks):continue
+        ad=keys.animation_data
+        if not animated or ad is None or target_names<=set(tracks):
             keys.animation_data_clear()
+            continue
+        controlled={k.path_from_id("value") for k in keys.key_blocks if k!=keys.reference_key and k.name in tracks}
+        actions={ad.action} if ad.action is not None else set()
+        for track in ad.nla_tracks:
+            for strip in track.strips:
+                if strip.type!="CLIP" or strip.action is None:raise ValueError("Unsupported partial shape animation strip")
+                actions.add(strip.action)
+        for action in actions:
+            if getattr(action,"is_action_layered",False) and not getattr(action,"is_action_legacy",False):
+                raise ValueError("Unsupported layered partial shape animation")
+            for fc in action.fcurves:
+                if fc.data_path in controlled:fc.mute=True
+        for fc in ad.drivers:
+            if fc.data_path in controlled:fc.mute=True
 def set_pose(i):
     if animated:scene.frame_set(start+i)
     if bindings:
@@ -125,7 +142,7 @@ if pool_size:
     for i in range(pool_size):
         obj=bpy.data.objects.new("Contact spark "+str(i),mesh);scene.collection.objects.link(obj);particles.append(obj)
 base=Vector((2.8,-4,2.4))*span
-pose_signatures=set();shape_signatures=set()
+pose_signatures=set();shape_signatures=set();target_signatures={name:set() for name in shape_names}
 rigs=[o for o in scene.objects if o.type=="ARMATURE"]
 for i in range(frames):
     set_pose(i)
@@ -134,6 +151,9 @@ for i in range(frames):
         pose_signatures.add(tuple(round(v,6) for o in rigs for bone in o.pose.bones for row in bone.matrix for v in row))
     if animated or bindings:
         shape_signatures.add(tuple(round(k.value,6) for k in shape_keys))
+        per_name={name:[] for name in shape_names}
+        for key in shape_keys:per_name[key.name].append(round(key.value,6))
+        for name,values in per_name.items():target_signatures[name].add(tuple(values))
     for j,obj in enumerate(particles):
         if j>=len(particle_frames[i]):
             obj.hide_render=True
@@ -148,23 +168,23 @@ for i in range(frames):
     camera.rotation_euler=(center-camera.location).to_track_quat("-Z","Y").to_euler()
     scene.render.filepath=str(root/("preview.png" if frames==1 else f"frame_{i:03d}.png"))
     bpy.ops.render.render(write_still=True)
-(root/"report.json").write_text(json.dumps({"mesh_objects":len(meshes),"vertices":sum(len(o.data.vertices) for o in meshes),"armature_objects":len(rigs),"animated_pose_frames":len(pose_signatures) if rigs else 0,"morph_mesh_objects":len(shape_meshes),"morph_target_names":shape_names,"animated_morph_frames":len(shape_signatures) if shape_keys else 0,"bounds_scan_frames":bound_frames,"bounds_span":span,"bounds_min":list(lo),"bounds_max":list(hi),"animation_start_frame":start if animated else None,"particle_pool_objects":pool_size,"particle_frame_counts":[len(row) for row in particle_frames]}))
+(root/"report.json").write_text(json.dumps({"mesh_objects":len(meshes),"vertices":sum(len(o.data.vertices) for o in meshes),"armature_objects":len(rigs),"animated_pose_frames":len(pose_signatures) if rigs else 0,"morph_mesh_objects":len(shape_meshes),"morph_target_names":shape_names,"animated_morph_frames":len(shape_signatures) if shape_keys else 0,"morph_target_unique_values":{name:len(values) for name,values in target_signatures.items()},"bounds_scan_frames":bound_frames,"bounds_span":span,"bounds_min":list(lo),"bounds_max":list(hi),"animation_start_frame":start if animated else None,"particle_pool_objects":pool_size,"particle_frame_counts":[len(row) for row in particle_frames]}))
 """
 
 
 def render_glb_character_preview(asset_path, *, expected_sha256=None, output_path=None,
                                  resolution=(96,96), samples=2, timeout=60,
-                                 max_asset_bytes=64*1024*1024,frames=1,fps=24,orbit_degrees=45,animate=False,animation_offset_frames=0,expression_plan=None,particle_window=None):
+                                 max_asset_bytes=64*1024*1024,frames=1,fps=24,orbit_degrees=45,animate=False,animation_offset_frames=0,expression_plan=None,particle_window=None,max_job_raw_rgb_bytes=None,max_job_pixel_samples=None):
     """Import and render one trusted local GLB, without overwriting outputs.
 
     A private snapshot is checked before Blender; external buffers and images
     are rejected. Explicit expression tracks may accompany imported motion:
-    the plan must own all shape targets on any affected animated datablock.
+    partial overrides preserve unplanned targets on supported legacy actions.
     Particle windows use Blender world coordinates and 128 visible sparks
     per frame at most. This is a bounded preview, not a full untrusted-file sandbox.
     """
     if (not isinstance(resolution,(tuple,list)) or len(resolution)!=2 or
-        any(type(n) is not int or not 64<=n<=512 or n%2 for n in resolution) or
+        any(type(n) is not int or not 64<=n<=1920 or n%2 for n in resolution) or resolution[0]*resolution[1]>1920*1080 or
         type(samples) is not int or not 1<=samples<=16 or type(timeout) is not int or not 1<=timeout<=120 or
         type(max_asset_bytes) is not int or not 20<=max_asset_bytes<=64*1024*1024):
         raise ValueError("Invalid GLB preview budget")
@@ -174,6 +194,12 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
         type(orbit_degrees) not in (int,float) or not (0 if animate or expression_plan is not None or particle_window is not None else 1)<=abs(orbit_degrees)<=360 or
         frames*resolution[0]*resolution[1]*samples>10000000):
         raise ValueError("Invalid GLB turntable budget")
+    # High-resolution previews require both explicit per-job workload caps.
+    if max(resolution)>512 and (max_job_raw_rgb_bytes is None or max_job_pixel_samples is None):
+        raise ValueError("HD preview requires explicit workload budgets")
+    pixels=frames*resolution[0]*resolution[1]
+    for limit,required in ((max_job_raw_rgb_bytes,pixels*3),(max_job_pixel_samples,pixels*samples)):
+        if limit is not None and (type(limit) is not int or limit<required):raise ValueError("GLB preview workload budget exceeded")
     expression_tracks=None
     if expression_plan is not None:
         if (not isinstance(expression_plan,dict) or set(expression_plan)!={"schema_version","fps","frames","tracks"} or

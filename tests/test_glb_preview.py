@@ -29,7 +29,12 @@ class GLBPreviewTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             p=Path(d);asset=p/"asset.glb";sample(asset)
             digest=hashlib.sha256(asset.read_bytes()).hexdigest()
-            result=render_glb_character_preview(asset,expected_sha256=digest,output_path=p/"preview.png",resolution=(64,64),samples=1)
+            with self.assertRaisesRegex(ValueError,"HD preview"):
+                render_glb_character_preview(asset,resolution=(1280,720))
+            with self.assertRaisesRegex(ValueError,"workload budget"):
+                render_glb_character_preview(asset,resolution=(1280,720),max_job_raw_rgb_bytes=1,max_job_pixel_samples=1280*720)
+            result=render_glb_character_preview(asset,expected_sha256=digest,output_path=p/"preview.png",resolution=(1280,720),samples=1,max_job_raw_rgb_bytes=1280*720*3,max_job_pixel_samples=1280*720)
+            self.assertEqual(result["resolution"],[1280,720])
             self.assertEqual((result["status"],result["mesh_objects"],result["vertices"]),("pass",1,4))
             self.assertEqual(result["asset_sha256"],digest)
             self.assertTrue((p/"preview.png").is_file())
@@ -99,9 +104,10 @@ class GLBPreviewTests(unittest.TestCase):
             pos=add(struct.pack("<9f",-.5,0,0,.5,0,0,0,1,0),"VEC3",3,min=[-.5,0,0],max=[.5,1,0])
             delta=add(struct.pack("<9f",0,0,0,0,0,0,0,.5,0),"VEC3",3,min=[0,0,0],max=[0,.5,0])
             time=add(struct.pack("<2f",0,.125),"SCALAR",2,min=[0],max=[.125])
-            weights=add(struct.pack("<2f",0,1),"SCALAR",2)
+            blink_delta=add(struct.pack("<9f",0,0,0,0,0,0,.15,0,0),"VEC3",3,min=[0,0,0],max=[.15,0,0])
+            weights=add(struct.pack("<4f",0,0,1,1),"SCALAR",4)
             data={"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
-                "meshes":[{"primitives":[{"attributes":{"POSITION":pos},"targets":[{"POSITION":delta}]}],"weights":[0],"extras":{"targetNames":["Smile"]}}],
+                "meshes":[{"primitives":[{"attributes":{"POSITION":pos},"targets":[{"POSITION":delta},{"POSITION":blink_delta}]}],"weights":[0,0],"extras":{"targetNames":["Smile","Blink"]}}],
                 "animations":[{"samplers":[{"input":time,"output":weights,"interpolation":"LINEAR"}],
                 "channels":[{"sampler":0,"target":{"node":0,"path":"weights"}}]}],
                 "buffers":[{"byteLength":len(blob)}],"bufferViews":views,"accessors":accessors}
@@ -110,7 +116,7 @@ class GLBPreviewTests(unittest.TestCase):
             asset.write_bytes(struct.pack("<4sII",b"glTF",2,12+len(body))+body)
             r=render_glb_character_preview(asset,resolution=(64,64),samples=1,frames=3,fps=24,animate=True,orbit_degrees=0)
             self.assertEqual(r["morph_mesh_objects"],1)
-            self.assertEqual(r["morph_target_names"],["Smile"])
+            self.assertEqual(r["morph_target_names"],["Blink","Smile"])
             self.assertEqual(r["animated_morph_frames"],3)
             self.assertGreaterEqual(r["unique_rgb_frames"],2)
 
@@ -119,6 +125,9 @@ class GLBPreviewTests(unittest.TestCase):
             plan={"schema_version":1,"fps":24,"frames":3,"tracks":{"Smile":[0,1000,0]}}
             driven=render_glb_character_preview(asset,resolution=(64,64),samples=1,frames=3,fps=24,orbit_degrees=0,expression_plan=plan)
             self.assertEqual(driven["animated_morph_frames"],2)
+            partial=render_glb_character_preview(asset,resolution=(64,64),samples=1,frames=3,fps=24,animate=True,orbit_degrees=0,expression_plan=plan)
+            self.assertEqual(partial["morph_target_unique_values"],{"Blink":3,"Smile":2})
+            self.assertGreaterEqual(partial["unique_rgb_frames"],2)
             self.assertEqual(driven["bounds_scan_frames"],3)
             self.assertTrue(driven["animated"])
             self.assertGreaterEqual(driven["unique_rgb_frames"],2)
