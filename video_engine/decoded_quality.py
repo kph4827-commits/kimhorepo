@@ -39,13 +39,22 @@ def _decode_rgb(path,w,h):
             if proc.poll() is None:proc.kill()
             raise
 
-def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2160,expected_fps=None,tolerance_ms=1.,av_tolerance_ms=None,require_audio=True,vfr_gap_limits=None,reference_timestamps=None,relative_timestamps=True,luminance=False,regions=None,region_active_thresholds=None,region_motion_windows=None,hold_ranges=None,max_hold_change=.003,max_frames=None,max_decoded_rgb_bytes=None,seam_boundaries=None,max_seam_change=.08,seam_boundary_limits=None,seam_context_pairs=0,max_seam_context_ratio=None,seam_boundary_context_limits=None,scene_motion_windows=None,scene_static_thresholds=None,scene_action_windows=None,include_static_span=False,static_span_limit=None):
+def _record_action_static_span(window,end_exclusive,cap):
+    run=window["current_static_run"]
+    if cap is None or run<=window["max_static_run_limit"]:return
+    window["static_repair_span_count"]+=1
+    if len(window["static_repair_spans"])<cap:
+        window["static_repair_spans"].append([end_exclusive-1-run,end_exclusive])
+
+
+def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2160,expected_fps=None,tolerance_ms=1.,av_tolerance_ms=None,require_audio=True,vfr_gap_limits=None,reference_timestamps=None,relative_timestamps=True,luminance=False,regions=None,region_active_thresholds=None,region_motion_windows=None,hold_ranges=None,max_hold_change=.003,max_frames=None,max_decoded_rgb_bytes=None,seam_boundaries=None,max_seam_change=.08,seam_boundary_limits=None,seam_context_pairs=0,max_seam_context_ratio=None,seam_boundary_context_limits=None,scene_motion_windows=None,scene_static_thresholds=None,scene_action_windows=None,include_static_span=False,static_span_limit=None,action_static_span_limit=None):
     """Inspect a full video; optional budget limits RGB payload processed by metrics.
     include_static_span returns inclusive zero-based global freeze bounds in the
     existing one-pass report (earliest tie); no second decode is needed.
     """
     if type(include_static_span) is not bool:raise ValueError("Invalid static span setting")
     if static_span_limit is not None and (type(static_span_limit) is not int or not 1<=static_span_limit<=256):raise ValueError("Invalid static span limit")
+    if action_static_span_limit is not None and (type(action_static_span_limit) is not int or not 1<=action_static_span_limit<=32 or scene_action_windows is None):raise ValueError("Invalid action static span limit")
     if max_frames is not None and (type(max_frames) is not int or max_frames<2):raise ValueError("Invalid inspection frame limit")
     if max_decoded_rgb_bytes is not None and (type(max_decoded_rgb_bytes) is not int or max_decoded_rgb_bytes<1):raise ValueError("Invalid decoded RGB budget")
     if expected_fps is not None and vfr_gap_limits is not None:raise ValueError("Choose CFR or VFR timing policy")
@@ -93,6 +102,7 @@ def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2
                     limit=window["max_static_run"]
                     if type(limit) is not int or not 0<=limit<=b-a-1:raise ValueError("Invalid scene action static run limit")
                     prepared[-1].update(max_static_run_limit=limit,max_static_run=0,max_static_run_start_frame=None,current_static_run=0)
+                    if action_static_span_limit is not None:prepared[-1].update(static_repair_spans=[],static_repair_span_count=0)
             scene["action_windows"]=prepared;scene["action_index"]=0
     path,w,h,codec=_metadata(path,max_pixels)
     frame_bytes=w*h*3
@@ -127,7 +137,10 @@ def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2
                             if j<len(windows) and index>windows[j]["start_frame"]:
                                 window=windows[j];window["pairs"]+=1;window["active_pairs"]+=int(active)
                                 if "max_static_run_limit" in window:
-                                    window["current_static_run"]=0 if active else window["current_static_run"]+1
+                                    if active:
+                                        _record_action_static_span(window,index,action_static_span_limit)
+                                        window["current_static_run"]=0
+                                    else:window["current_static_run"]+=1
                                     if window["current_static_run"]>window["max_static_run"]:
                                         window["max_static_run"]=window["current_static_run"];window["max_static_run_start_frame"]=index-window["max_static_run"]+1
                         if not active:
@@ -159,6 +172,9 @@ def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2
                 for window in row["action_windows"]:
                     window["passed"]=window["pairs"]==window["end_frame_exclusive"]-window["start_frame"]-1 and window["min_active_pairs"]<=window["active_pairs"]<=window["max_active_pairs"]
                     if "max_static_run_limit" in window:
+                        if action_static_span_limit is not None:
+                            _record_action_static_span(window,window["start_frame"]+window["pairs"]+1,action_static_span_limit)
+                            window["static_repair_spans_truncated"]=window["static_repair_span_count"]>len(window["static_repair_spans"])
                         window.pop("current_static_run");window["passed"] &= window["max_static_run"]<=window["max_static_run_limit"]
         result["scene_motion"]=motion_rows
     if luma is not None:result["luminance"]=luma.report()
@@ -449,7 +465,7 @@ def _delivery_scene_cuts(review,frames,fps):
     if cursor!=frames:raise ValueError("Incomplete delivery scene review")
     return cuts
 
-def validate_render_delivery(path,*,width,height,frames,fps,max_dark_fraction=0.,max_flicker_candidates=0,regions=None,region_active_thresholds=None,region_motion_windows=None,hold_ranges=None,max_hold_change=.003,max_longest_static_pairs=None,max_decoded_rgb_bytes=None,min_region_active_fraction=None,max_region_active_fraction=None,max_candidate_cut_fraction=None,seam_boundaries=None,max_seam_change=.08,av_tolerance_ms=None,seam_boundary_limits=None,seam_context_pairs=0,max_seam_context_ratio=None,seam_boundary_context_limits=None,scene_review=None,scene_motion_limits=None,include_static_span=False,static_span_limit=None):
+def validate_render_delivery(path,*,width,height,frames,fps,max_dark_fraction=0.,max_flicker_candidates=0,regions=None,region_active_thresholds=None,region_motion_windows=None,hold_ranges=None,max_hold_change=.003,max_longest_static_pairs=None,max_decoded_rgb_bytes=None,min_region_active_fraction=None,max_region_active_fraction=None,max_candidate_cut_fraction=None,seam_boundaries=None,max_seam_change=.08,av_tolerance_ms=None,seam_boundary_limits=None,seam_context_pairs=0,max_seam_context_ratio=None,seam_boundary_context_limits=None,scene_review=None,scene_motion_limits=None,include_static_span=False,static_span_limit=None,action_static_span_limit=None):
     """Check actual decoded delivery against a requested CFR video format."""
     if type(include_static_span) is not bool:raise ValueError("Invalid static span setting")
     from math import isfinite
@@ -493,8 +509,9 @@ def validate_render_delivery(path,*,width,height,frames,fps,max_dark_fraction=0.
     options.update(seam_context_pairs=seam_context_pairs,max_seam_context_ratio=max_seam_context_ratio,seam_boundary_context_limits=seam_boundary_context_limits)
     if include_static_span:options["include_static_span"]=True
     if static_span_limit is not None:options["static_span_limit"]=static_span_limit
+    if action_static_span_limit is not None:options["action_static_span_limit"]=action_static_span_limit
     r=inspect_mp4(path,expected_fps=fps,luminance=True,regions=regions,region_active_thresholds=region_active_thresholds,region_motion_windows=region_motion_windows,hold_ranges=hold_ranges,max_hold_change=max_hold_change,**options)
-    reasons=[];action_repairs=[]
+    reasons=[];action_repairs=[];localized=[]
     if (r["width"],r["height"])!=(width,height):reasons.append("resolution")
     if r["codec"]!="h264":reasons.append("codec")
     if r["quality"]["frames"]!=frames:reasons.append("frame_count")
@@ -520,6 +537,8 @@ def validate_render_delivery(path,*,width,height,frames,fps,max_dark_fraction=0.
                         # Retain the entire failed window for repair, since a
                         # longest-run locator alone may miss additional freezes.
                         action_repairs.append({"scene_id":sid,"start_frame":window["start_frame"],"end_frame_exclusive":window["end_frame_exclusive"],"causes":causes})
+                        if causes==["static_run"] and window.get("static_repair_spans") and not window.get("static_repair_spans_truncated",True):
+                            localized.append({"scene_id":sid,"source_start_frame":window["start_frame"],"source_end_frame_exclusive":window["end_frame_exclusive"],"spans":window["static_repair_spans"]})
                 if set(limit)<={"static_threshold","action_windows"}:continue
                 if value is None or measured["pairs"]!=measured["end_frame_exclusive"]-measured["start_frame"]-1 or not limit.get("min_mean_change",0)<=value<=limit.get("max_mean_change",1) or not limit.get("min_peak_change",0)<=measured["peak_change"]<=limit.get("max_peak_change",1) or measured["static_fraction"]>limit.get("max_static_fraction",1) or measured["max_static_run"]>limit.get("max_static_run",frames) or not limit.get("min_active_run",0)<=measured["max_active_run"]<=limit.get("max_active_run",frames):
                     reasons.append("scene_motion:"+sid)
@@ -538,6 +557,7 @@ def validate_render_delivery(path,*,width,height,frames,fps,max_dark_fraction=0.
     result={"passed":not reasons,"reasons":reasons,"inspection":r}
     if scene_motion_limits is not None and any("action_windows" in limit for limit in scene_motion_limits.values()):
         result["action_repair_windows"]=action_repairs
+        if action_static_span_limit is not None:result["localized_action_repair_windows"]=localized
     return result
 
 def _seam_boundary_limits(wanted,limits):

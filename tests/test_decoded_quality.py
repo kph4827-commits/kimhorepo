@@ -64,3 +64,23 @@ class DecodedQualityTests(unittest.TestCase):
             self.assertEqual(r["inspection"]["quality"]["static_spans"],[(0,1),(2,3),(4,6)])
             self.assertFalse(r["inspection"]["quality"]["static_spans_truncated"])
             self.assertIn("static_run",r["reasons"])
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_localize_all_failed_action_static_runs_and_truncation(self):
+        from video_engine import decoded_quality as q
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"localized.mp4"
+            values=(64,64,64,80,90,100,110,120,120,120,140,150)
+            encode_mp4([bytes([x,x,x,255])*256 for x in values],p,16,16,4)
+            review={"fps":4,"frames":12,"sample_rate":8000,"total_samples":24000,"windows":[{"scene_id":"a","start_frame":0,"end_frame_exclusive":12,"start_sample":0,"end_sample_exclusive":24000}]}
+            limits={"a":{"action_windows":[{"start_frame":0,"end_frame_exclusive":12,"max_static_run":1}]}}
+            opts=dict(width=16,height=16,frames=12,fps=4,scene_review=review,scene_motion_limits=limits)
+            with patch.object(q,"_decode_rgb",wraps=q._decode_rgb) as decode:
+                r=q.validate_render_delivery(p,action_static_span_limit=4,**opts)
+            self.assertEqual(decode.call_count,1)
+            self.assertEqual(r["reasons"],["scene_action_window:a:0"])
+            self.assertEqual(r["action_repair_windows"],[{"scene_id":"a","start_frame":0,"end_frame_exclusive":12,"causes":["static_run"]}])
+            self.assertEqual(r["localized_action_repair_windows"],[{"scene_id":"a","source_start_frame":0,"source_end_frame_exclusive":12,"spans":[[0,3],[7,10]]}])
+            short=q.validate_render_delivery(p,action_static_span_limit=1,**opts)
+            self.assertEqual(short["localized_action_repair_windows"],[])
+            self.assertTrue(short["inspection"]["scene_motion"][0]["action_windows"][0]["static_repair_spans_truncated"])
