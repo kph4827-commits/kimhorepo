@@ -491,3 +491,19 @@ class SegmentedHandContacts(unittest.TestCase):
         self.assertEqual((len(long["jobs"]),len(short["jobs"])),(1,2))
         with self.assertRaises(ValueError):
             plan_shot_particle_camera_bounds(base,[full])
+
+    def test_adaptive_particle_density_preserves_ids_and_chunk_parity(self):
+        from video_engine.arm_ik3d import sample_contact_particle_window,sample_contact_particles
+        plan={"schema_version":1,"fps":24,"frames":4,"vfx_events":[
+          {"id":"weak","start_frame":0,"end_frame_exclusive":4,"position":[0.,0.,0.],"intensity_milli":250},
+          {"id":"strong","start_frame":0,"end_frame_exclusive":4,"position":[1.,0.,0.],"intensity_milli":1000}]}
+        opts=dict(particles_per_event=8,gravity=0)
+        baseline=sample_contact_particle_window(plan,0,4,**opts)["particle_frames"]
+        fast=sample_contact_particle_window(plan,0,4,adaptive_particle_count=True,**opts)["particle_frames"]
+        self.assertEqual((sum(len(x["particles"]) for x in baseline),sum(len(x["particles"]) for x in fast)),(48,30))
+        for a,b in zip(baseline,fast):
+            self.assertEqual([p for p in a["particles"] if p["event_id"]=="strong" or p["particle"] in (0,4)],b["particles"])
+            self.assertEqual(b,sample_contact_particles(plan,b["frame"],adaptive_particle_count=True,**opts))
+        self.assertEqual(fast[:2]+fast[2:],sample_contact_particle_window(plan,0,2,adaptive_particle_count=True,**opts)["particle_frames"]+sample_contact_particle_window(plan,2,4,adaptive_particle_count=True,**opts)["particle_frames"])
+        with self.assertRaisesRegex(ValueError,"adaptive"):
+            sample_contact_particle_window(plan,0,4,adaptive_particle_count=1,**opts)

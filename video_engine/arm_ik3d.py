@@ -909,7 +909,7 @@ def plan_segmented_contact_effects(contract,windows,*,radius=.12,max_events=64,d
     return {"schema_version":1,"fps":contacts["fps"],"frames":contacts["frames"],"checked_pairs":contacts["checked_pairs"],"audio_events":audio,"vfx_events":vfx}
 
 
-def sample_contact_particle_window(plan,start_frame,end_frame_exclusive,*,particles_per_event=8,speed=3.,gravity=9.81,max_particles=512,speed_variation=0.,world_transform=None,gravity_axis="z",gravity_space="local",launch_drag=0.,max_particle_life_frames=None,max_window_frames=24):
+def sample_contact_particle_window(plan,start_frame,end_frame_exclusive,*,particles_per_event=8,speed=3.,gravity=9.81,max_particles=512,speed_variation=0.,world_transform=None,gravity_axis="z",gravity_space="local",launch_drag=0.,max_particle_life_frames=None,max_window_frames=24,adaptive_particle_count=False):
     """Sample original contact sparks for a bounded half-open render window.
 
     Validate events and calculate stable golden-angle directions once per
@@ -920,6 +920,8 @@ def sample_contact_particle_window(plan,start_frame,end_frame_exclusive,*,partic
     applies acceleration after the axis/scale transform; local is the legacy default.
     Optional launch_drag damps initial launch velocity (inverse seconds); gravity is unchanged.
     max_particle_life_frames optionally shortens each effect and its fade.
+    Opt-in adaptive_particle_count scales density with authored intensity,
+    selecting evenly spaced stable particle IDs within the full direction set.
     Explicit max_window_frames up to 96 allows a long job while keeping the
     prior absolute output cap of 49152 particle rows.
     """
@@ -931,6 +933,7 @@ def sample_contact_particle_window(plan,start_frame,end_frame_exclusive,*,partic
         type(max_particles) is not int or not 1<=max_particles<=2048 or
         any(type(x) not in (int,float) or not isfinite(x) or not 0<=x<=1000 for x in (speed,gravity))):
         raise ValueError("Invalid contact particle sampling settings")
+    if type(adaptive_particle_count) is not bool:raise ValueError("Invalid adaptive particle count setting")
     if type(speed_variation) not in (int,float) or not isfinite(speed_variation) or not 0<=speed_variation<=1 or gravity_axis not in ("x","y","z"):
         raise ValueError("Invalid particle trajectory settings")
     if max_particle_life_frames is not None and (type(max_particle_life_frames) is not int or not 1<=max_particle_life_frames<=24):raise ValueError("Invalid particle lifetime")
@@ -993,17 +996,20 @@ def sample_contact_particle_window(plan,start_frame,end_frame_exclusive,*,partic
     for event in active:
         for frame in range(max(start_frame,event[1]),min(end_frame_exclusive,event[2])):
             buckets[frame-start_frame].append(event)
-    samples=[];total_rows=0
+    samples=[];total_rows=0;index_sets={}
     for frame,events_here in enumerate(buckets,start_frame):
         rows=[]
         for eid,a,b,strength,pos,normal in events_here:
             opacity=strength if b-a==1 else (strength*(b-1-frame)+(b-a-1)//2)//(b-a-1)
             if not opacity:continue
-            if len(rows)+particles_per_event>max_particles or total_rows+particles_per_event>49152:raise ValueError("Contact particle budget exceeded")
-            total_rows+=particles_per_event
+            count=max(1,(particles_per_event*strength+999)//1000) if adaptive_particle_count else particles_per_event
+            if len(rows)+count>max_particles or total_rows+count>49152:raise ValueError("Contact particle budget exceeded")
+            total_rows+=count
+            if count not in index_sets:index_sets[count]=tuple(i*particles_per_event//count for i in range(count))
             t=(frame-a)/fps;velocity_radius=speed*strength/1000
             travel=velocity_radius*(t if launch_drag*t<1e-8 else -expm1(-launch_drag*t)/launch_drag);fall=.5*gravity*t*t
-            for i,delta in enumerate(oriented[normal]):
+            for i in index_sets[count]:
+                delta=oriented[normal][i]
                 point=[pos[k]+travel*delta[k] for k in range(3)]
                 if gravity_space=="local":point[gravity_index]-=fall
                 if transform is not None:
@@ -1018,11 +1024,11 @@ def sample_contact_particle_window(plan,start_frame,end_frame_exclusive,*,partic
     return {"schema_version":1,"fps":fps,"start_frame":start_frame,"end_frame_exclusive":end_frame_exclusive,"particle_frames":samples}
 
 
-def sample_contact_particles(plan,frame,*,particles_per_event=8,speed=3.,gravity=9.81,max_particles=512,speed_variation=0.,world_transform=None,gravity_axis="z",gravity_space="local",launch_drag=0.,max_particle_life_frames=None):
+def sample_contact_particles(plan,frame,*,particles_per_event=8,speed=3.,gravity=9.81,max_particles=512,speed_variation=0.,world_transform=None,gravity_axis="z",gravity_space="local",launch_drag=0.,max_particle_life_frames=None,adaptive_particle_count=False):
     """Sample one frame through the same window sampler."""
     if type(frame) is not int:raise ValueError("Invalid contact particle sampling settings")
     return sample_contact_particle_window(plan,frame,frame+1,particles_per_event=particles_per_event,
-        speed=speed,gravity=gravity,max_particles=max_particles,speed_variation=speed_variation,world_transform=world_transform,gravity_axis=gravity_axis,gravity_space=gravity_space,launch_drag=launch_drag,max_particle_life_frames=max_particle_life_frames)["particle_frames"][0]
+        speed=speed,gravity=gravity,max_particles=max_particles,speed_variation=speed_variation,world_transform=world_transform,gravity_axis=gravity_axis,gravity_space=gravity_space,launch_drag=launch_drag,max_particle_life_frames=max_particle_life_frames,adaptive_particle_count=adaptive_particle_count)["particle_frames"][0]
 
 
 def summarize_contact_particle_bounds(window,*,padding=0.,include_peak_opacity=False,include_opacity_envelopes=False,max_window_frames=24):
