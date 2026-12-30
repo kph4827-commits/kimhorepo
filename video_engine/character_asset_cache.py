@@ -15,7 +15,7 @@ from contextlib import contextmanager
 from math import isfinite
 from pathlib import Path
 
-from .stage_artifact import fingerprint_stage_artifact, stage_cache_key, verify_stage_artifact
+from .stage_artifact import fingerprint_stage_artifact, stage_cache_key, verify_stage_artifact, snapshot_verified_stage_artifact
 
 _VIEWS = ("front", "side", "back")
 _CPU_MODEL = "kimho-procedural-preview"
@@ -868,6 +868,39 @@ def materialize_character_assets(cache_root, character_id, prompt, seed, *,
                 "manifest": manifest, "assets": {name: dest/name for name in names}}
         if capabilities is not None:result["glb_capabilities"]=capabilities
         return result
+
+
+def materialize_local_glb_character(cache_root,character_id,prompt,seed,*,asset_path=None,expected_asset_fingerprint=None,view_profile="v1",render_view=None,views=_VIEWS,cache_only=False,max_asset_bytes=_MAX_ASSET_BYTES,**validation):
+    """Adapt an owned/authorized local GLB into the existing character cache.
+
+    render_view(asset, view, png, sha256) is a trusted versioned render adapter.
+    The source digest and view_profile bind immutable identity; change the
+    profile when render settings change. Cache-only resume needs no renderer
+    or source file, but requires the exact previously recorded fingerprint.
+    This is asset integration, not text-to-mesh inference.
+    """
+    if type(cache_only) is not bool or type(max_asset_bytes) is not int or not 1<=max_asset_bytes<=_MAX_ASSET_BYTES:raise ValueError("Invalid local asset budget")
+    if not isinstance(view_profile,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,40}",view_profile):raise ValueError("Invalid view profile")
+    if set(validation)-{"outfit_color","lease_store","lease_owner","lease_ttl","require_rig_metadata","require_skin_weights","required_skin_mesh_nodes","required_morph_targets","required_view_size","require_distinct_views","require_distinct_view_pixels","min_view_opacity_milli","min_outfit_color_milli"}:raise ValueError("Invalid local asset policy")
+    source=Path(asset_path) if asset_path is not None else None
+    fp=expected_asset_fingerprint
+    if source is not None:
+        if source.suffix.lower()!=".glb":raise ValueError("Local character must be GLB")
+        actual=fingerprint_stage_artifact(source,max_bytes=max_asset_bytes)
+        if fp is not None and fp!=actual:raise ValueError("Local asset fingerprint mismatch")
+        if fp is None:fp=actual
+    elif not cache_only:raise ValueError("Local asset required for generation")
+    if (not isinstance(fp,dict) or set(fp)!={"schema_version","bytes","sha256"} or type(fp["schema_version"]) is not int or fp["schema_version"]!=1 or type(fp["bytes"]) is not int or not 1<=fp["bytes"]<=max_asset_bytes or not isinstance(fp["sha256"],str) or not re.fullmatch(r"[0-9a-f]{64}",fp["sha256"])):raise ValueError("Invalid local asset fingerprint")
+    fp=dict(fp)
+    def generate(request,root,reference):
+        if not callable(render_view):raise ValueError("Local character render adapter unavailable")
+        staged=root/"character.glb"
+        snapshot_verified_stage_artifact(source,fp,staged,max_bytes=max_asset_bytes)
+        _check_format(staged)
+        for view in request["views"]:
+            render_view(staged,view,root/(view+".png"),fp["sha256"])
+        if not verify_stage_artifact(staged,fp,max_bytes=max_asset_bytes):raise ValueError("Local character snapshot changed during rendering")
+    return materialize_character_assets(cache_root,character_id,prompt,seed,model_id="kimho-local-glb",model_version="1:"+fp["sha256"]+":"+view_profile,dimension="3d",views=views,generator=generate,cache_only=cache_only,max_asset_bytes=max_asset_bytes,**validation)
 
 
 def _validate_scene_asset_policy(max_total_asset_bytes,required_dimension,require_rig_metadata,require_skin_weights=False):

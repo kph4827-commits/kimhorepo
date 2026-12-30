@@ -637,3 +637,34 @@ class SceneCharacterBindingTests(unittest.TestCase):
             self.assertEqual(c.bind_scene_character_assets(d,self.contract,ids,min_outfit_color_milli=50)["verified_characters"],2)
             with self.assertRaisesRegex(ValueError,"outfit color coverage"):
                 c.bind_scene_character_assets(d,self.contract,ids,min_outfit_color_milli=1000)
+
+    def test_local_glb_adapter_offline_resume_and_snapshot_protection(self):
+        import struct
+        from pathlib import Path
+        from PIL import Image
+        from video_engine.stage_artifact import fingerprint_stage_artifact
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);asset=root/"owned.glb";cache=root/"cache"
+            binary=struct.pack("<9f",0,0,0,1,0,0,0,1,0)
+            data={"asset":{"version":"2.0"},"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"nodes":[{"mesh":0}],"scenes":[{"nodes":[0]}],"scene":0,"buffers":[{"byteLength":len(binary)}],"bufferViews":[{"buffer":0,"byteLength":len(binary)}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}]}
+            raw=json.dumps(data).encode();raw+=b" "*(-len(raw)%4)
+            body=struct.pack("<I4s",len(raw),b"JSON")+raw+struct.pack("<I4s",len(binary),b"BIN\0")+binary
+            asset.write_bytes(struct.pack("<4sII",b"glTF",2,len(body)+12)+body)
+            fp=fingerprint_stage_artifact(asset);calls=[]
+            def render(snapshot,view,dest,digest):
+                self.assertNotEqual(snapshot,asset);self.assertEqual(fingerprint_stage_artifact(snapshot),fp);self.assertEqual(digest,fp["sha256"])
+                calls.append(view);Image.new("RGB",(16,16),{"front":"red","side":"blue","back":"green"}[view]).save(dest)
+            opts=dict(cache_root=cache,character_id="character_a",prompt="Original explorer",seed=42,expected_asset_fingerprint=fp,required_view_size=(16,16),require_distinct_view_pixels=True)
+            first=c.materialize_local_glb_character(asset_path=asset,render_view=render,**opts)
+            self.assertFalse(first["cache_hit"]);self.assertEqual(calls,["front","side","back"])
+            hit=c.materialize_local_glb_character(cache_only=True,**opts)
+            self.assertTrue(hit["cache_hit"]);self.assertEqual(hit["cache_key"],first["cache_key"]);self.assertEqual(len(calls),3)
+            def corrupt(snapshot,view,dest,digest):
+                render(snapshot,view,dest,digest);snapshot.write_bytes(b"modified")
+            with self.assertRaisesRegex(ValueError,"snapshot changed"):
+                c.materialize_local_glb_character(asset_path=asset,views=["front"],view_profile="changed",render_view=corrupt,**opts)
+            with self.assertRaises(ValueError):
+                c.materialize_local_glb_character(asset_path=asset,view_profile="changed",expected_asset_fingerprint={**fp,"bytes":True},**{k:v for k,v in opts.items() if k!="expected_asset_fingerprint"})
+            asset.unlink()
+            self.assertTrue(c.materialize_local_glb_character(cache_only=True,**opts)["cache_hit"])
+            print("Offline cache render calls: 3 first use -> 0 reuse")
