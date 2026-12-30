@@ -120,3 +120,22 @@ class ContextGate(unittest.TestCase):
             self.assertEqual(decode.call_count,1)
         with patch.object(q,"_metadata",side_effect=AssertionError("unneeded probe")):
             with self.assertRaisesRegex(ValueError,"scene motion limits"):q.validate_render_delivery("x",scene_motion_limits={"a":{"max_static_run":True}},**opts)
+
+    def test_scene_specific_freeze_thresholds_use_one_decode(self):
+        imgs=[Image.new("RGB",(4,4),(i,i,i)) for i in (80,81,81,180,181,181)]
+        review={"fps":24,"frames":6,"sample_rate":48000,"total_samples":12000,"windows":[
+            {"scene_id":"a","start_frame":0,"end_frame_exclusive":3,"start_sample":0,"end_sample_exclusive":6000},
+            {"scene_id":"b","start_frame":3,"end_frame_exclusive":6,"start_sample":6000,"end_sample_exclusive":12000}]}
+        opts=dict(width=4,height=4,frames=6,fps=24,scene_review=review,max_flicker_candidates=6,max_seam_change=.5)
+        with patch.object(q,"_metadata",return_value=(Path("x"),4,4,"h264")),patch.object(q,"_decode_rgb",side_effect=lambda *a:(f for f in imgs)) as decode,patch.object(q,"inspect_frame_timing",return_value={"passed":True}):
+            out=q.validate_render_delivery("x",scene_motion_limits={"a":{"static_threshold":.005,"max_static_fraction":.5},"b":{"static_threshold":.001,"max_static_fraction":.5}},**opts)
+            self.assertEqual(out["reasons"],["scene_motion:a"])
+            rows=out["inspection"]["scene_motion"]
+            self.assertEqual([r["static_fraction"] for r in rows],[1,.5])
+            self.assertEqual([r["static_threshold"] for r in rows],[.005,.001])
+            self.assertEqual(decode.call_count,1)
+        with patch.object(q,"_metadata",side_effect=AssertionError("unneeded probe")):
+            for thresholds in ([True],[.5,.5],[float("nan")]):
+                with self.assertRaisesRegex(ValueError,"scene static thresholds"):
+                    q.inspect_mp4("x",scene_motion_windows=[(0,3)],scene_static_thresholds=thresholds)
+

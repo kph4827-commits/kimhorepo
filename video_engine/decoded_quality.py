@@ -4,7 +4,7 @@ import subprocess
 from contextlib import closing
 from itertools import zip_longest
 from pathlib import Path
-from math import log10
+from math import log10,isfinite
 import numpy as np
 from PIL import Image
 from .temporal_quality import TemporalAccumulator,LuminanceAccumulator,rgb_difference
@@ -39,14 +39,13 @@ def _decode_rgb(path,w,h):
             if proc.poll() is None:proc.kill()
             raise
 
-def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2160,expected_fps=None,tolerance_ms=1.,av_tolerance_ms=None,require_audio=True,vfr_gap_limits=None,reference_timestamps=None,relative_timestamps=True,luminance=False,regions=None,region_active_thresholds=None,region_motion_windows=None,hold_ranges=None,max_hold_change=.003,max_frames=None,max_decoded_rgb_bytes=None,seam_boundaries=None,max_seam_change=.08,seam_boundary_limits=None,seam_context_pairs=0,max_seam_context_ratio=None,seam_boundary_context_limits=None,scene_motion_windows=None):
+def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2160,expected_fps=None,tolerance_ms=1.,av_tolerance_ms=None,require_audio=True,vfr_gap_limits=None,reference_timestamps=None,relative_timestamps=True,luminance=False,regions=None,region_active_thresholds=None,region_motion_windows=None,hold_ranges=None,max_hold_change=.003,max_frames=None,max_decoded_rgb_bytes=None,seam_boundaries=None,max_seam_change=.08,seam_boundary_limits=None,seam_context_pairs=0,max_seam_context_ratio=None,seam_boundary_context_limits=None,scene_motion_windows=None,scene_static_thresholds=None):
     """Inspect a full video; optional budget limits RGB payload processed by metrics."""
     if max_frames is not None and (type(max_frames) is not int or max_frames<2):raise ValueError("Invalid inspection frame limit")
     if max_decoded_rgb_bytes is not None and (type(max_decoded_rgb_bytes) is not int or max_decoded_rgb_bytes<1):raise ValueError("Invalid decoded RGB budget")
     if expected_fps is not None and vfr_gap_limits is not None:raise ValueError("Choose CFR or VFR timing policy")
     points=None
     if seam_boundaries is not None:
-        from math import isfinite
         if not isinstance(seam_boundaries,(list,tuple)) or len(seam_boundaries)>256 or any(type(i) is not int or i<1 for i in seam_boundaries) or len(set(seam_boundaries))!=len(seam_boundaries):raise ValueError("Invalid seam boundaries")
         if type(max_seam_change) not in (int,float) or not isfinite(max_seam_change) or not 0<=max_seam_change<=1:raise ValueError("Invalid seam limit")
         points=set(seam_boundaries)
@@ -57,16 +56,19 @@ def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2
     _validate_boundary_context_limits(points,seam_context_pairs,seam_boundary_context_limits)
     context_indices=_seam_pair_indices(points,seam_context_pairs) if seam_context_pairs else set()
     changes={};seams=[];motion_rows=[];motion_index=0
+    if scene_static_thresholds is not None and (not isinstance(scene_motion_windows,(list,tuple)) or not isinstance(scene_static_thresholds,(list,tuple)) or len(scene_static_thresholds)!=len(scene_motion_windows) or any(type(v) not in (int,float) or not isfinite(v) or not 0<=v<=1 for v in scene_static_thresholds)):
+        raise ValueError("Invalid scene static thresholds")
     if scene_motion_windows is not None:
         if not isinstance(scene_motion_windows,(list,tuple)) or not 1<=len(scene_motion_windows)<=257:
             raise ValueError("Invalid scene motion windows")
         cursor=0
-        for row in scene_motion_windows:
+        for j,row in enumerate(scene_motion_windows):
             if (not isinstance(row,(list,tuple)) or len(row)!=2 or any(type(i) is not int for i in row) or
                 row[0]!=cursor or not cursor<row[1]<=1000000):
                 raise ValueError("Invalid scene motion window")
             start,end=row;cursor=end
             motion_rows.append({"start_frame":start,"end_frame_exclusive":end,"pairs":0,"sum_change":0.,"static_pairs":0,"max_static_run":0,"current_static_run":0})
+            if scene_static_thresholds is not None:motion_rows[-1]["static_threshold"]=scene_static_thresholds[j]
     path,w,h,codec=_metadata(path,max_pixels)
     frame_bytes=w*h*3
     rgb_frame_limit=None if max_decoded_rgb_bytes is None else max_decoded_rgb_bytes//frame_bytes
@@ -90,7 +92,7 @@ def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2
                     row=motion_rows[motion_index]
                     if index>row["start_frame"]:
                         row["pairs"]+=1;row["sum_change"]+=acc.last_change
-                        if acc.last_change<=static_threshold:
+                        if acc.last_change<=row.get("static_threshold",static_threshold):
                             row["static_pairs"]+=1;row["current_static_run"]+=1
                             row["max_static_run"]=max(row["max_static_run"],row["current_static_run"])
                         else:row["current_static_run"]=0
@@ -423,11 +425,13 @@ def validate_render_delivery(path,*,width,height,frames,fps,max_dark_fraction=0.
             ids={r["scene_id"] for r in scene_review["windows"]}
             if not isinstance(scene_motion_limits,dict) or not set(scene_motion_limits)<=ids:raise ValueError("Invalid scene motion limits")
             for limits in scene_motion_limits.values():
-                if (not isinstance(limits,dict) or not limits or set(limits)-{"min_mean_change","max_mean_change","max_static_fraction","max_static_run"} or
+                if (not isinstance(limits,dict) or not limits or set(limits)-{"min_mean_change","max_mean_change","max_static_fraction","max_static_run","static_threshold"} or
                     any(type(v) not in (int,float) or not isfinite(v) or not 0<=v<=1 for k,v in limits.items() if k!="max_static_run") or
                     ("max_static_run" in limits and (type(limits["max_static_run"]) is not int or limits["max_static_run"]<0)) or
                     limits.get("min_mean_change",0)>limits.get("max_mean_change",1)):
                     raise ValueError("Invalid scene motion limits")
+            if any("static_threshold" in limits for limits in scene_motion_limits.values()):
+                options["scene_static_thresholds"]=[scene_motion_limits.get(r["scene_id"],{}).get("static_threshold",.003) for r in scene_review["windows"]]
         if seam_boundaries is not None and (not isinstance(seam_boundaries,(list,tuple)) or list(seam_boundaries)!=authored):
             raise ValueError("Delivery seams disagree with scene review")
         seam_boundaries=authored
@@ -452,6 +456,7 @@ def validate_render_delivery(path,*,width,height,frames,fps,max_dark_fraction=0.
             sid=authored["scene_id"];measured["scene_id"]=sid
             if scene_motion_limits is not None and sid in scene_motion_limits:
                 limit=scene_motion_limits[sid];value=measured["mean_change"]
+                if set(limit)=={"static_threshold"}:continue
                 if value is None or measured["pairs"]!=measured["end_frame_exclusive"]-measured["start_frame"]-1 or not limit.get("min_mean_change",0)<=value<=limit.get("max_mean_change",1) or measured["static_fraction"]>limit.get("max_static_fraction",1) or measured["max_static_run"]>limit.get("max_static_run",frames):
                     reasons.append("scene_motion:"+sid)
     # Opt-in global freeze limit; intentional holds count toward the run.
