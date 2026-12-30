@@ -448,3 +448,27 @@ class SceneCharacterBindingTests(unittest.TestCase):
         self.assertFalse(partial["skin_weights_valid"])
         self.assertEqual(partial["unverified_skin_mesh_node_ids"],[6])
         self.assertEqual(partial["skin_weight_vertices_checked"],3)
+
+    def test_offline_reference_identity_only_resumes_verified_cache(self):
+        from pathlib import Path
+        from PIL import Image
+        def generate(req,root,ref):
+            Image.new("RGB",(8,8),"blue").save(root/"front.png")
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);ref=root/"ref.png";Image.new("RGB",(8,8),"red").save(ref)
+            opts=dict(model_id="local-test",views=["front"],generator=generate,reference_path=ref)
+            x=c.materialize_character_assets(root,"character_a","explorer",1,**opts)
+            fp=x["manifest"]["request"]["reference"];ref.unlink()
+            offline=dict(model_id="local-test",views=["front"],expected_reference_fingerprint=fp)
+            a=c.materialize_character_assets(root,"character_a","explorer",1,cache_only=True,**offline)
+            self.assertEqual(a["cache_key"],x["cache_key"])
+            self.assertTrue(a["cache_hit"])
+            with self.assertRaises(ValueError):c.materialize_character_assets(root,"character_a","explorer",1,**offline)
+            with self.assertRaises(FileNotFoundError):c.materialize_character_assets(root,"character_a","explorer",2,cache_only=True,**offline)
+            b=c.materialize_character_assets(root,"character_b","mechanic",2,views=["front"])
+            requests={"character_a":dict(prompt="explorer",seed=1,**offline),"character_b":dict(prompt="mechanic",seed=2,views=["front"])}
+            plan=c.materialize_scene_character_assets(root,self.contract,requests,cache_only=True)
+            self.assertEqual(plan["cache_hits"],2)
+            self.assertEqual(plan["characters"]["character_b"]["cache_key"],b["cache_key"])
+            a["assets"]["front.png"].write_bytes(b"bad")
+            with self.assertRaisesRegex(ValueError,"Invalid cached character"):c.materialize_character_assets(root,"character_a","explorer",1,cache_only=True,**offline)

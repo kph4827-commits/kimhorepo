@@ -660,7 +660,9 @@ def materialize_character_assets(cache_root, character_id, prompt, seed, *,
     Generator signature: (request_dict, private_output_dir, local_reference).
     It must write the requested PNG views and optional GLB file. The reference
     fingerprint contributes to the key; source changes during generation abort
-    publication. The trusted cache root is shared by PC/mobile jobs.
+    publication. For cache_only resume, an exact expected reference fingerprint
+    can be provided without the original reference file; generation still
+    requires the source. The trusted cache root is shared by PC/mobile jobs.
     When workers share the same local LeaseStore and cache root, lease_store
     and lease_owner prevent duplicate active generation. LeaseBusy is retryable;
     cache hits do not acquire a lease. Not a distributed PC/mobile lock.
@@ -684,13 +686,17 @@ def materialize_character_assets(cache_root, character_id, prompt, seed, *,
     reference = Path(reference_path) if reference_path is not None else None
     fp = fingerprint_stage_artifact(reference, max_bytes=16*1024*1024) if reference is not None else None
     if expected_reference_fingerprint is not None:
-        if (not isinstance(expected_reference_fingerprint,dict) or fp is None or expected_reference_fingerprint!=fp or
+        if reference is None and cache_only:
+            # Offline resume: the supplied identity selects an immutable cache
+            # entry; _request validates it and read() verifies all cached assets.
+            fp=expected_reference_fingerprint
+        elif (not isinstance(expected_reference_fingerprint,dict) or fp is None or expected_reference_fingerprint!=fp or
             type(expected_reference_fingerprint.get("schema_version")) is not int or type(expected_reference_fingerprint.get("bytes")) is not int):
             raise ValueError("Character reference fingerprint mismatch")
     request = _request(character_id, prompt, seed, model_id=model_id, model_version=model_version,
                        dimension=dimension, views=views, outfit_color=outfit_color,
                        reference_fingerprint=fp)
-    if model_id == _CPU_MODEL and (model_version != "1" or dimension != "2d" or reference is not None or generator is not None):
+    if model_id == _CPU_MODEL and (model_version != "1" or dimension != "2d" or fp is not None or generator is not None):
         raise ValueError("CPU preview supports text-seeded 2D only")
     names = _expected(request)
     key = stage_cache_key("character_assets", "1", request)
@@ -876,13 +882,13 @@ def materialize_scene_character_assets(cache_root,scene_contract,requests,*,gene
         model=r.get("model_id",_CPU_MODEL);dimension=r.get("dimension","2d")
         _request(cid,r["prompt"],r["seed"],model_id=model,model_version=r.get("model_version","1"),
                  dimension=dimension,views=r.get("views",_VIEWS),outfit_color=r.get("outfit_color"),reference_fingerprint=r.get("expected_reference_fingerprint"))
-        if r.get("expected_reference_fingerprint") is not None and r.get("reference_path") is None:raise ValueError("Reference fingerprint requires local path")
+        if r.get("expected_reference_fingerprint") is not None and r.get("reference_path") is None and not cache_only:raise ValueError("Reference fingerprint requires local path unless cache-only")
         targets=r.get("required_morph_targets")
         if targets is not None and (dimension!="3d" or not isinstance(targets,(tuple,list)) or not 1<=len(targets)<=32 or any(not isinstance(n,str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}",n) for n in targets) or len(set(targets))!=len(targets)):
             raise ValueError("Invalid required morph target policy")
         if (required_dimension is not None and dimension!=required_dimension) or (require_rig_metadata and dimension!="3d"):
             raise ValueError("Character asset dimension mismatch")
-        if model==_CPU_MODEL and (dimension!="2d" or r.get("reference_path") is not None or
+        if model==_CPU_MODEL and (dimension!="2d" or r.get("reference_path") is not None or r.get("expected_reference_fingerprint") is not None or
                                   r.get("model_version","1")!="1" or model in generators):
             raise ValueError("CPU preview supports text-seeded 2D only")
     def load(cid,budget):
