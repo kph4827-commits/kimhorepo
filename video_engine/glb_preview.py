@@ -110,7 +110,14 @@ scene.render.image_settings.file_format="PNG"
 scene.render.image_settings.color_mode="RGB"
 scene.render.filepath=str(root/"preview.png")
 scene.world=bpy.data.worlds.new("Studio")
-scene.world.color=(.17,.17,.17)
+# Presets reuse the same three lights and the same camera/geometry budget.
+preset=settings["lighting_preset"]
+ambient,energies,colors={
+    "studio":(.17,(1000,650,850),((1,1,1),)*3),
+    "soft":(.24,(800,750,650),((1,.95,.9),(1,1,1),(.9,.95,1))),
+    "dramatic":(.055,(1350,180,1100),((1,.78,.55),(.65,.8,1),(.45,.7,1)))
+}[preset]
+scene.world.color=(ambient,)*3
 camera=bpy.data.objects.new("Asset camera",bpy.data.cameras.new("Asset camera"))
 scene.collection.objects.link(camera)
 camera.location=center+Vector((2.8,-4,2.4))*span
@@ -120,9 +127,9 @@ w,h=settings["resolution"]
 camera.data.ortho_scale=span*2.15*max(w/h,h/w)
 camera.data.clip_end=max(100,span*20)
 scene.camera=camera
-for i,(direction,energy) in enumerate((((2,-4,5),1000),((-3,-1,2),650),((2,3,4),850))):
+for i,(direction,energy,color) in enumerate(zip(((2,-4,5),(-3,-1,2),(2,3,4)),energies,colors)):
     light=bpy.data.lights.new("Preview light "+str(i),"AREA")
-    light.energy=energy*span*span;light.size=span*2
+    light.energy=energy*span*span;light.size=span*2;light.color=color
     obj=bpy.data.objects.new(light.name,light);scene.collection.objects.link(obj)
     obj.location=center+Vector(direction)*span
     obj.rotation_euler=(center-obj.location).to_track_quat("-Z","Y").to_euler()
@@ -177,7 +184,7 @@ for i in range(frames):
 
 def render_glb_character_preview(asset_path, *, expected_sha256=None, output_path=None,
                                  resolution=(96,96), samples=2, timeout=60,
-                                 max_asset_bytes=64*1024*1024,frames=1,fps=24,orbit_degrees=45,animate=False,animation_offset_frames=0,expression_plan=None,particle_window=None,max_job_raw_rgb_bytes=None,max_job_pixel_samples=None,camera_bounds=None):
+                                 max_asset_bytes=64*1024*1024,frames=1,fps=24,orbit_degrees=45,animate=False,animation_offset_frames=0,expression_plan=None,particle_window=None,max_job_raw_rgb_bytes=None,max_job_pixel_samples=None,camera_bounds=None,lighting_preset="studio"):
     """Import and render one trusted local GLB, without overwriting outputs.
 
     A private snapshot is checked before Blender; external buffers and images
@@ -189,6 +196,7 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
     Particle windows use Blender world coordinates and 128 visible sparks
     per frame at most. This is a bounded preview, not a full untrusted-file sandbox.
     """
+    if not isinstance(lighting_preset,str) or lighting_preset not in ("studio","soft","dramatic"):raise ValueError("Invalid lighting preset")
     if (not isinstance(resolution,(tuple,list)) or len(resolution)!=2 or
         any(type(n) is not int or not 64<=n<=1920 or n%2 for n in resolution) or resolution[0]*resolution[1]>1920*1080 or
         type(samples) is not int or not 1<=samples<=16 or type(timeout) is not int or not 1<=timeout<=120 or
@@ -288,7 +296,7 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
         root=Path(d)
         (root/"character.glb").write_bytes(raw)
         del raw
-        (root/"settings.json").write_text(json.dumps({"resolution":list(resolution),"samples":samples,"frames":frames,"orbit_degrees":orbit_degrees,"fps":fps,"animate":animate,"animation_offset_frames":animation_offset_frames,"expression_tracks":expression_tracks,"particle_frames":particle_frames,"camera_bounds":camera_bounds}))
+        (root/"settings.json").write_text(json.dumps({"resolution":list(resolution),"samples":samples,"frames":frames,"orbit_degrees":orbit_degrees,"fps":fps,"animate":animate,"animation_offset_frames":animation_offset_frames,"expression_tracks":expression_tracks,"particle_frames":particle_frames,"camera_bounds":camera_bounds,"lighting_preset":lighting_preset}))
         script=root/"preview.py";script.write_text(_SCRIPT)
         subprocess.run([exe,"-b","-t","2","--factory-startup","--disable-autoexec","--python-exit-code","1",
                         "--python",str(script),"--",str(root)],capture_output=True,check=True,timeout=timeout)
@@ -304,7 +312,7 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
             png_bytes+=output.stat().st_size
         info=json.loads((root/"report.json").read_text())
         report={"status":"pass","device":"CPU","resolution":list(resolution),"samples":samples,
-                "asset_sha256":digest,"png_bytes":png_bytes,**info}
+                "asset_sha256":digest,"png_bytes":png_bytes,"lighting_preset":lighting_preset,**info}
         output=paths[0]
         if frames>1:
             output=root/"turntable.mp4"

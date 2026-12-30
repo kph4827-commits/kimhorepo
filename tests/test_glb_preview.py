@@ -164,3 +164,21 @@ class GLBPreviewTests(unittest.TestCase):
             for bad in ([[0,0,0],[0,0,0]],[[2,0,0],[1,1,1]],[[0,0,0],[float("nan"),1,1]]):
                 with self.assertRaisesRegex(ValueError,"fixed camera bounds"):
                     render_glb_character_preview(asset,camera_bounds=bad)
+
+    def test_lighting_preset_preflight(self):
+        for bad in ("unlisted",None,[]):
+            with self.assertRaisesRegex(ValueError,"lighting preset"):
+                render_glb_character_preview("nonexistent.glb",lighting_preset=bad)
+
+    @unittest.skipUnless(shutil.which("blender"),"Blender required")
+    def test_lighting_presets_change_pixels_without_changing_bounds(self):
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d);asset=p/"asset.glb";sample(asset)
+            reports=[];pixels=[]
+            for name in ("studio","soft","dramatic"):
+                r=render_glb_character_preview(asset,resolution=(64,64),samples=1,output_path=p/(name+".png"),lighting_preset=name)
+                self.assertEqual(r["lighting_preset"],name);reports.append(r)
+                with Image.open(p/(name+".png")) as im:pixels.append(im.tobytes())
+            self.assertEqual(len(set(pixels)),3)
+            self.assertTrue(all(r["bounds_min"]==reports[0]["bounds_min"] and r["bounds_max"]==reports[0]["bounds_max"] for r in reports))
