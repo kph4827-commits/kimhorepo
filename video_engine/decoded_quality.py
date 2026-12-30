@@ -39,7 +39,7 @@ def _decode_rgb(path,w,h):
             if proc.poll() is None:proc.kill()
             raise
 
-def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2160,expected_fps=None,tolerance_ms=1.,av_tolerance_ms=None,require_audio=True,vfr_gap_limits=None,reference_timestamps=None,relative_timestamps=True,luminance=False,regions=None,hold_ranges=None,max_hold_change=.003,max_frames=None,max_decoded_rgb_bytes=None,seam_boundaries=None,max_seam_change=.08):
+def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2160,expected_fps=None,tolerance_ms=1.,av_tolerance_ms=None,require_audio=True,vfr_gap_limits=None,reference_timestamps=None,relative_timestamps=True,luminance=False,regions=None,region_active_thresholds=None,hold_ranges=None,max_hold_change=.003,max_frames=None,max_decoded_rgb_bytes=None,seam_boundaries=None,max_seam_change=.08):
     """Inspect a full video; optional budget limits RGB payload processed by metrics."""
     if max_frames is not None and (type(max_frames) is not int or max_frames<2):raise ValueError("Invalid inspection frame limit")
     if max_decoded_rgb_bytes is not None and (type(max_decoded_rgb_bytes) is not int or max_decoded_rgb_bytes<1):raise ValueError("Invalid decoded RGB budget")
@@ -59,7 +59,8 @@ def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2
     acc=TemporalAccumulator(static_threshold=static_threshold,cut_threshold=cut_threshold,reuse_difference_buffer=True)
     if type(luminance) is not bool:raise ValueError("Invalid luminance option")
     luma=LuminanceAccumulator() if luminance else None
-    regional=RegionDifferenceAccumulator(regions) if regions is not None else None
+    _validate_region_thresholds(regions,region_active_thresholds)
+    regional=RegionDifferenceAccumulator(regions,active_thresholds=region_active_thresholds) if regions is not None else None
     holds=HoldDifferenceAccumulator(hold_ranges,max_change=max_hold_change) if hold_ranges is not None else None
     with closing(_decode_rgb(path,w,h)) as frames:
         for frame in frames:
@@ -336,7 +337,7 @@ def compare_timed_mp4(path,reference,*,tolerance_ms=1.,max_frame_mae=8.,relative
         result.update(shots.report());result["passed"]=result["passed"] and result["shot_coverage"]["coverage_passed"]
     return result
 
-def validate_render_delivery(path,*,width,height,frames,fps,max_dark_fraction=0.,max_flicker_candidates=0,regions=None,hold_ranges=None,max_hold_change=.003,max_longest_static_pairs=None,max_decoded_rgb_bytes=None,min_region_active_fraction=None,max_region_active_fraction=None,max_candidate_cut_fraction=None,seam_boundaries=None,max_seam_change=.08,av_tolerance_ms=None):
+def validate_render_delivery(path,*,width,height,frames,fps,max_dark_fraction=0.,max_flicker_candidates=0,regions=None,region_active_thresholds=None,hold_ranges=None,max_hold_change=.003,max_longest_static_pairs=None,max_decoded_rgb_bytes=None,min_region_active_fraction=None,max_region_active_fraction=None,max_candidate_cut_fraction=None,seam_boundaries=None,max_seam_change=.08,av_tolerance_ms=None):
     """Check actual decoded delivery against a requested CFR video format."""
     from math import isfinite
     if any(type(v) is not int or v<1 for v in (width,height,frames,fps)) or frames<2 or fps>120:
@@ -345,6 +346,7 @@ def validate_render_delivery(path,*,width,height,frames,fps,max_dark_fraction=0.
         raise ValueError("Invalid quality limits")
     if max_longest_static_pairs is not None and (type(max_longest_static_pairs) is not int or max_longest_static_pairs<0):raise ValueError("Invalid static run limit")
     _validate_region_activity_limits(regions,min_region_active_fraction,max_region_active_fraction)
+    _validate_region_thresholds(regions,region_active_thresholds)
     if max_candidate_cut_fraction is not None and (type(max_candidate_cut_fraction) not in (int,float) or not isfinite(max_candidate_cut_fraction) or not 0<=max_candidate_cut_fraction<=1):raise ValueError("Invalid cut fraction limit")
     options={} if max_decoded_rgb_bytes is None else {"max_decoded_rgb_bytes":max_decoded_rgb_bytes}
     if av_tolerance_ms is not None:
@@ -353,7 +355,7 @@ def validate_render_delivery(path,*,width,height,frames,fps,max_dark_fraction=0.
     if seam_boundaries is not None:
         if not isinstance(seam_boundaries,(list,tuple)) or any(type(i) is not int or not 1<=i<frames for i in seam_boundaries):raise ValueError("Invalid delivery seam boundaries")
         options.update(seam_boundaries=seam_boundaries,max_seam_change=max_seam_change)
-    r=inspect_mp4(path,expected_fps=fps,luminance=True,regions=regions,hold_ranges=hold_ranges,max_hold_change=max_hold_change,**options)
+    r=inspect_mp4(path,expected_fps=fps,luminance=True,regions=regions,region_active_thresholds=region_active_thresholds,hold_ranges=hold_ranges,max_hold_change=max_hold_change,**options)
     reasons=[]
     if (r["width"],r["height"])!=(width,height):reasons.append("resolution")
     if r["codec"]!="h264":reasons.append("codec")
@@ -466,7 +468,7 @@ def inspect_region_motion(path,region,*,active_threshold=.003,max_pixels=3840*21
 
 class RegionDifferenceAccumulator:
     """Consume shared RGB difference arrays without repeating subtraction."""
-    def __init__(self,regions,*,active_threshold=.003):
+    def __init__(self,regions,*,active_threshold=.003,active_thresholds=None):
         from math import isfinite
         if not isinstance(regions,dict) or not 1<=len(regions)<=32:raise ValueError("Invalid region collection")
         if not isfinite(active_threshold) or not 0<=active_threshold<=1:raise ValueError("Invalid motion threshold")
@@ -474,7 +476,9 @@ class RegionDifferenceAccumulator:
             if not isinstance(name,str) or not name or len(region)!=4 or any(not isfinite(v) or not 0<=v<=1 for v in region) or not region[0]<region[2] or not region[1]<region[3]:
                 raise ValueError("Invalid normalized region")
         self.regions={name:tuple(region) for name,region in regions.items()};self.stats={name:[0.,0.,0] for name in regions}
-        self.threshold=active_threshold;self.count=0;self.shape=None;self.slices=None
+        _validate_region_thresholds(regions,active_thresholds)
+        self.threshold=active_threshold;self.thresholds={name:(active_thresholds or {}).get(name,active_threshold) for name in regions}
+        self.count=0;self.shape=None;self.slices=None
     def add(self,difference,size):
         from math import floor,ceil
         w,h=size
@@ -490,13 +494,20 @@ class RegionDifferenceAccumulator:
             for (t,b,l,r),names in self.slices.items():
                 v=float(difference[t:b,l:r].mean()/255)
                 for name in names:
-                    row=self.stats[name];row[0]+=v;row[1]=max(row[1],v);row[2]+=v>self.threshold
+                    row=self.stats[name];row[0]+=v;row[1]=max(row[1],v);row[2]+=v>self.thresholds[name]
         self.count+=1
     def report(self):
         count=self.count
         if count<2:raise ValueError("At least two frames required")
         return {name:{"frames":count,"mean_change":total/(count-1),"peak_change":peak,
             "active_pairs":active,"active_fraction":active/(count-1)} for name,(total,peak,active) in self.stats.items()}
+
+def _validate_region_thresholds(regions,thresholds):
+    from math import isfinite
+    if thresholds is not None and (not isinstance(regions,dict) or not isinstance(thresholds,dict) or not set(thresholds)<=set(regions) or
+        any(type(v) not in (int,float) or not isfinite(v) or not 0<=v<=1 for v in thresholds.values())):
+        raise ValueError("Invalid per-region motion thresholds")
+
 
 def _validate_region_activity_limits(regions,minimum,maximum):
     from math import isfinite
@@ -505,10 +516,10 @@ def _validate_region_activity_limits(regions,minimum,maximum):
     if any(v>(maximum or {}).get(name,1) for name,v in (minimum or {}).items()):raise ValueError("Inverted region active fraction limits")
 
 
-def multi_region_motion_report(frames,regions,*,active_threshold=.003,min_active_fraction=None,max_active_fraction=None):
+def multi_region_motion_report(frames,regions,*,active_threshold=.003,active_thresholds=None,min_active_fraction=None,max_active_fraction=None):
     """Evaluate named regions via one RGB difference pass."""
     from math import isfinite
-    acc=RegionDifferenceAccumulator(regions,active_threshold=active_threshold)
+    acc=RegionDifferenceAccumulator(regions,active_threshold=active_threshold,active_thresholds=active_thresholds)
     _validate_region_activity_limits(regions,min_active_fraction,max_active_fraction)
     previous=None;difference=None
     for image in frames:
@@ -527,10 +538,10 @@ def multi_region_motion_report(frames,regions,*,active_threshold=.003,min_active
             result[name]["active_fraction_passed"]=result[name].get("active_fraction_passed",True) and result[name]["max_active_fraction_passed"]
     return result
 
-def inspect_multi_region_motion(path,regions,*,active_threshold=.003,max_pixels=3840*2160,min_active_fraction=None,max_active_fraction=None):
+def inspect_multi_region_motion(path,regions,*,active_threshold=.003,active_thresholds=None,max_pixels=3840*2160,min_active_fraction=None,max_active_fraction=None):
     path,w,h,_=_metadata(path,max_pixels)
     with closing(_decode_rgb(path,w,h)) as decoded:
-        return multi_region_motion_report(decoded,regions,active_threshold=active_threshold,min_active_fraction=min_active_fraction,max_active_fraction=max_active_fraction)
+        return multi_region_motion_report(decoded,regions,active_threshold=active_threshold,active_thresholds=active_thresholds,min_active_fraction=min_active_fraction,max_active_fraction=max_active_fraction)
 
 class HoldDifferenceAccumulator:
     """Validate authored half-open freeze ranges using already computed RGB differences."""

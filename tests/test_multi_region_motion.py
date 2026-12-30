@@ -46,3 +46,33 @@ class MultiRegionTests(unittest.TestCase):
                     q.validate_render_delivery(video,width=64,height=64,frames=4,fps=24,
                         regions=regions,min_region_active_fraction={"expression":1},max_region_active_fraction={"expression":.5})
                 decode.assert_not_called()
+
+            # Same physical region can have separate thresholds for subtle
+            # expression vs large changes while sharing its mean computation.
+            both={"subtle":(.5,.25,1,.75),"coarse":(.5,.25,1,.75)}
+            with patch.object(q,"_decode_rgb",wraps=q._decode_rgb) as decode:
+                result=q.validate_render_delivery(video,width=64,height=64,frames=4,fps=24,
+                    max_dark_fraction=1,max_flicker_candidates=10,regions=both,
+                    region_active_thresholds={"subtle":.01,"coarse":1},
+                    min_region_active_fraction={"subtle":1},max_region_active_fraction={"coarse":0})
+                self.assertEqual(decode.call_count,1)
+            self.assertTrue(result["passed"])
+            self.assertEqual(result["inspection"]["regions"]["subtle"]["active_pairs"],3)
+            self.assertEqual(result["inspection"]["regions"]["coarse"]["active_pairs"],0)
+            with patch.object(q,"_decode_rgb") as decode:
+                with self.assertRaisesRegex(ValueError,"per-region"):
+                    q.validate_render_delivery(video,width=64,height=64,frames=4,fps=24,regions=both,
+                        region_active_thresholds={"unknown":.1})
+                decode.assert_not_called()
+
+    def test_low_amplitude_region_threshold_and_shared_bounds(self):
+        from video_engine.decoded_quality import RegionDifferenceAccumulator
+        import numpy as np
+        regions={"fine":(0,0,1,1),"coarse":(0,0,1,1)}
+        frames=[Image.new("RGB",(16,16),(100,100,100)),Image.new("RGB",(16,16),(102,102,102))]
+        result=multi_region_motion_report(frames,regions,active_thresholds={"fine":.005,"coarse":.01})
+        self.assertEqual((result["fine"]["active_pairs"],result["coarse"]["active_pairs"]),(1,0))
+        acc=RegionDifferenceAccumulator(regions,active_thresholds={"fine":.005,"coarse":.01})
+        acc.add(None,(16,16));acc.add(np.full((16,16,3),2,dtype=np.uint8),(16,16))
+        self.assertEqual(len(acc.slices),1)
+        self.assertEqual(acc.report(),result)
