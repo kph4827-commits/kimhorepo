@@ -83,3 +83,57 @@ class StoryCharacterAssetTests(unittest.TestCase):
             self.assertTrue(all(b["asset_id"] in p["assets"] for b in scene["characters"]))
             self.assertEqual(len(row["buffer"]),row["frames"]*4*4*4)
         self.assertEqual(len(p["assets"]),3)
+
+    def test_compact_gpu_asset_bindings_keep_cast_order(self):
+        from video_engine.story_character_assets import compile_scene_asset_dispatch_bindings
+        from video_engine.story_scene_contract import build_frame_scene_contract
+        from video_engine.story_gpu_dispatch import build_scene_gpu_dispatch
+        c = build_frame_scene_contract(["A","B"],
+            [Scene(Shot("one",1),("A","B")),Scene(Shot("two",1),("A",)),
+             Scene(Shot("three",1),("A","B")),Scene(Shot("four",1),("A",))],fps=24)
+        p = build_scene_character_asset_plan(c,self.designs,
+            scene_overrides={self.sids[1]:{self.a:{"outfit":"armor"}}})
+        g = build_scene_gpu_dispatch(c,resolution=(4,4),max_frames_per_dispatch=4)
+        bound = compile_scene_asset_dispatch_bindings(p,g)
+        self.assertEqual(len(bound["scenes"]),4)
+        self.assertEqual(len(g["render_plan"]["jobs"]),24)
+        self.assertEqual(bound["scenes"][0]["asset_ids"], [r["asset_id"] for r in p["scenes"][0]["characters"]])
+        self.assertEqual(bound["scenes"][0]["asset_ids"],bound["scenes"][2]["asset_ids"])
+        self.assertNotEqual(bound["scenes"][0]["asset_ids"][0],bound["scenes"][1]["asset_ids"][0])
+        reordered = {**p,"scenes":list(reversed(p["scenes"]))}
+        self.assertEqual(bound,compile_scene_asset_dispatch_bindings(reordered,g))
+
+    def test_dispatch_binding_rejects_tampered_catalog_and_wrong_character(self):
+        from video_engine.story_character_assets import compile_scene_asset_dispatch_bindings
+        from video_engine.story_scene_contract import build_frame_scene_contract
+        from video_engine.story_gpu_dispatch import build_scene_gpu_dispatch
+        c = build_frame_scene_contract(["A","B"],
+            [Scene(Shot("one",1),("A","B")),Scene(Shot("two",1),("A",)),
+             Scene(Shot("three",1),("A","B")),Scene(Shot("four",1),("A",))])
+        p = build_scene_character_asset_plan(c,self.designs)
+        g = build_scene_gpu_dispatch(c,resolution=(4,4))
+        bad = deepcopy(p)
+        first = bad["scenes"][0]["characters"][0]["asset_id"]
+        bad["assets"][first]["request"]["prompt"] = "tampered"
+        with self.assertRaisesRegex(ValueError,"fingerprint"):
+            compile_scene_asset_dispatch_bindings(bad,g)
+        bad = deepcopy(p)
+        bad["scenes"][0]["characters"][0]["asset_id"] = bad["scenes"][0]["characters"][1]["asset_id"]
+        with self.assertRaisesRegex(ValueError,"reference"):
+            compile_scene_asset_dispatch_bindings(bad,g)
+
+    def test_dispatch_binding_rejects_wrong_cast_and_budget(self):
+        from video_engine.story_character_assets import compile_scene_asset_dispatch_bindings
+        from video_engine.story_scene_contract import build_frame_scene_contract
+        from video_engine.story_gpu_dispatch import build_scene_gpu_dispatch
+        c = build_frame_scene_contract(["A","B"],
+            [Scene(Shot("one",1),("A","B")),Scene(Shot("two",1),("A",)),
+             Scene(Shot("three",1),("A","B")),Scene(Shot("four",1),("A",))])
+        p = build_scene_character_asset_plan(c,self.designs)
+        g = build_scene_gpu_dispatch(c,resolution=(4,4))
+        bad = deepcopy(g)
+        bad["render_plan"]["scenes"][0]["character_ids"] = [self.a]
+        with self.assertRaisesRegex(ValueError,"cast mismatch"):
+            compile_scene_asset_dispatch_bindings(p,bad)
+        with self.assertRaisesRegex(ValueError,"binding budget"):
+            compile_scene_asset_dispatch_bindings(p,g,max_bindings=1)
