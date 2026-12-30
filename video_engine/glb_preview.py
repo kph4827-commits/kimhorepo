@@ -13,6 +13,7 @@ import tempfile
 from .blender_smoke import _publish_verified_mp4
 from .render_budgeted import _available_cpu_count
 
+GLB_CHARACTER_PREVIEW_CONTRACT_VERSION=2
 _SPARK_RADIUS_FRACTION=.04
 _CAMERA_VIEWS={"three_quarter":(2.8,-4,2.4),"front":(0,-4,.6),"high":(2.8,-4,5),"side":(4,0,.6),"back":(0,4,.6)}
 
