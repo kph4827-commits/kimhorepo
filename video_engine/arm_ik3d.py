@@ -1013,21 +1013,22 @@ def sample_contact_particles(plan,frame,*,particles_per_event=8,speed=3.,gravity
         speed=speed,gravity=gravity,max_particles=max_particles,speed_variation=speed_variation,world_transform=world_transform,gravity_axis=gravity_axis,gravity_space=gravity_space,launch_drag=launch_drag,max_particle_life_frames=max_particle_life_frames)["particle_frames"][0]
 
 
-def summarize_contact_particle_bounds(window,*,padding=0.,include_peak_opacity=False):
+def summarize_contact_particle_bounds(window,*,padding=0.,include_peak_opacity=False,include_opacity_envelopes=False):
     """Bound visible sampled particles in world coordinates for camera planning.
 
     One streaming pass, no lists of copied coordinates. A caller chooses
     padding for the actual spark mesh radius; this is a point-cloud bound.
     Optional peak opacity lets camera planning use a tighter sphere radius.
+    Four optional opacity envelopes bound mixed radii in the same pass.
     """
-    if (type(include_peak_opacity) is not bool or type(padding) not in (int,float) or not isfinite(padding) or not 0<=padding<=10000 or
+    if (type(include_opacity_envelopes) is not bool or type(include_peak_opacity) is not bool or type(padding) not in (int,float) or not isfinite(padding) or not 0<=padding<=10000 or
         not isinstance(window,dict) or type(window.get("schema_version")) is not int or window["schema_version"]!=1 or
         type(window.get("fps")) is not int or not 24<=window["fps"]<=60):
         raise ValueError("Invalid particle bounds request")
     a,b=window.get("start_frame"),window.get("end_frame_exclusive");rows=window.get("particle_frames")
     if (type(a) is not int or type(b) is not int or not 0<=a<b or b-a>24 or not isinstance(rows,list) or len(rows)!=b-a):
         raise ValueError("Invalid particle bounds window")
-    lo=hi=None;visible=0;active_frames=0;peak=0
+    lo=hi=None;visible=0;active_frames=0;peak=0;bands={}
     for i,row in enumerate(rows):
         if (not isinstance(row,dict) or type(row.get("schema_version")) is not int or row["schema_version"]!=1 or
             type(row.get("frame")) is not int or row["frame"]!=a+i or type(row.get("fps")) is not int or row["fps"]!=window["fps"] or
@@ -1046,22 +1047,34 @@ def summarize_contact_particle_bounds(window,*,padding=0.,include_peak_opacity=F
                     if v<lo[axis]:lo[axis]=v
                     if v>hi[axis]:hi[axis]=v
             visible+=1;active=True
-            if include_peak_opacity:peak=max(peak,p["opacity_milli"])
+            if include_peak_opacity or include_opacity_envelopes:peak=max(peak,p["opacity_milli"])
+            if include_opacity_envelopes:
+                opacity=p["opacity_milli"];band=(opacity-1)//250
+                if band not in bands:bands[band]={"band":band,"bounds":[list(xyz),list(xyz)],"peak_opacity_milli":opacity,"visible_particle_rows":1}
+                else:
+                    entry=bands[band];band_lo,band_hi=entry["bounds"]
+                    for k,v in enumerate(xyz):band_lo[k]=min(band_lo[k],v);band_hi[k]=max(band_hi[k],v)
+                    entry["peak_opacity_milli"]=max(entry["peak_opacity_milli"],opacity);entry["visible_particle_rows"]+=1
         active_frames+=active
     bounds=None if lo is None else [[v-padding for v in lo],[v+padding for v in hi]]
     result={"schema_version":1,"bounds":bounds,"visible_particle_rows":visible,"active_frames":active_frames}
-    if include_peak_opacity:result["peak_opacity_milli"]=peak
+    if include_peak_opacity or include_opacity_envelopes:result["peak_opacity_milli"]=peak
+    if include_opacity_envelopes:
+        for entry in bands.values():
+            a,b=entry["bounds"];entry["bounds"]=[[v-padding for v in a],[v+padding for v in b]]
+        result["opacity_envelopes"]=[bands[k] for k in sorted(bands)]
     return result
 
 
-def merge_particle_camera_bounds(base_bounds,reports,*,spark_radius_fraction=None,tight_spark_bounds=False):
+def merge_particle_camera_bounds(base_bounds,reports,*,spark_radius_fraction=None,tight_spark_bounds=False,use_opacity_envelopes=False):
     """Union verified particle point bounds with a character box in O(windows).
 
     Separate windows may overlap: returned counts are sums, not unique frames.
     No particle positions are retained or scanned a second time. Optional
     spark fraction conservatively covers spheres scaled by the final span.
     Tight mode solves the final-span inequalities and expands only the
-    particle box, not character-only edges.
+    particle box, not character-only edges. Opacity mode uses up to four
+    merged boxes (legacy reports conservatively use their peak band).
     """
     def box(value):
         if not isinstance(value,(list,tuple)) or len(value)!=2 or any(not isinstance(row,(list,tuple)) for row in value):
@@ -1071,7 +1084,14 @@ def merge_particle_camera_bounds(base_bounds,reports,*,spark_radius_fraction=Non
         return [list(row) for row in value]
     if spark_radius_fraction is not None and (type(spark_radius_fraction) not in (int,float) or not isfinite(spark_radius_fraction) or not 0<=spark_radius_fraction<=.2):raise ValueError("Invalid spark radius fraction")
     if type(tight_spark_bounds) is not bool or (tight_spark_bounds and spark_radius_fraction is None):raise ValueError("Tight spark bounds require a radius fraction")
-    lo,hi=box(base_bounds);pmin=pmax=None
+    if type(use_opacity_envelopes) is not bool or (use_opacity_envelopes and not tight_spark_bounds):raise ValueError("Opacity envelopes require tight spark bounds")
+    lo,hi=box(base_bounds);pmin=pmax=None;bands={}
+    def add_band(band,a,b,opacity):
+        if band not in bands:bands[band]=[a.copy(),b.copy(),opacity]
+        else:
+            x,y,o=bands[band]
+            for k in range(3):x[k]=min(x[k],a[k]);y[k]=max(y[k],b[k])
+            bands[band][2]=max(o,opacity)
     if not isinstance(reports,(list,tuple)) or not 1<=len(reports)<=1024:raise ValueError("Invalid particle bounds reports")
     total=active=peak=0
     for r in reports:
@@ -1086,17 +1106,36 @@ def merge_particle_camera_bounds(base_bounds,reports,*,spark_radius_fraction=Non
         peak=max(peak,opacity)
         if r["bounds"] is not None:
             a,b=box(r["bounds"])
-            if tight_spark_bounds:
+            if use_opacity_envelopes:
+                rows=r.get("opacity_envelopes")
+                if rows is None:add_band((opacity-1)//250,a,b,opacity)
+                else:
+                    if not isinstance(rows,list) or not 1<=len(rows)<=4:raise ValueError("Invalid particle opacity envelopes")
+                    local=[];seen=set();count=0
+                    for row in rows:
+                        if not isinstance(row,dict) or set(row)!={"band","bounds","peak_opacity_milli","visible_particle_rows"}:raise ValueError("Invalid particle opacity envelope")
+                        band=row["band"];maximum=row["peak_opacity_milli"];n=row["visible_particle_rows"]
+                        if type(band) is not int or not 0<=band<4 or band in seen or type(maximum) is not int or not band*250<maximum<=(band+1)*250 or type(n) is not int or n<1:raise ValueError("Invalid particle opacity envelope")
+                        x,y=box(row["bounds"]);seen.add(band);count+=n;local.append((band,x,y,maximum))
+                    if count!=r["visible_particle_rows"] or max(v[3] for v in local)!=opacity or [min(v[1][k] for v in local) for k in range(3)]!=a or [max(v[2][k] for v in local) for k in range(3)]!=b:raise ValueError("Inconsistent particle opacity envelopes")
+                    for band,x,y,maximum in local:add_band(band,x,y,maximum)
+            elif tight_spark_bounds:
                 if pmin is None:pmin,pmax=a,b
                 else:
                     for k in range(3):pmin[k]=min(pmin[k],a[k]);pmax[k]=max(pmax[k],b[k])
             else:
                 for k in range(3):lo[k]=min(lo[k],a[k]);hi[k]=max(hi[k],b[k])
+        elif use_opacity_envelopes and r.get("opacity_envelopes",[])!=[]:raise ValueError("Invalid empty particle opacity envelopes")
         total+=r["visible_particle_rows"];active+=r["active_frames"]
     span=max(b-a for a,b in zip(lo,hi));pad=0.
     if spark_radius_fraction is not None and total:
         effective=spark_radius_fraction*sqrt(peak/1000)
-        if tight_spark_bounds:
+        if use_opacity_envelopes:
+            boxes=[(lo,hi,0.)]+[(a,b,spark_radius_fraction*sqrt(o/1000)) for a,b,o in bands.values()]
+            span=max((b[k]-a[k])/(1-f-g) for a,_,f in boxes for _,b,g in boxes for k in range(3))
+            pad=span*effective
+            lo=[min(a[k]-f*span for a,_,f in boxes) for k in range(3)];hi=[max(b[k]+f*span for _,b,f in boxes) for k in range(3)]
+        elif tight_spark_bounds:
             # All four possible edge combinations constrain the final span.
             span=max(max(b-a,(q-p)/(1-2*effective),(q-a)/(1-effective),(b-p)/(1-effective)) for a,b,p,q in zip(lo,hi,pmin,pmax))
             pad=span*effective
@@ -1108,4 +1147,5 @@ def merge_particle_camera_bounds(base_bounds,reports,*,spark_radius_fraction=Non
     if not 0<max(b-a for a,b in zip(lo,hi))<=1e5:raise ValueError("Invalid merged camera span")
     result={"schema_version":1,"camera_bounds":[lo,hi],"visible_particle_rows":total,"active_frames_sum":active,"windows":len(reports)}
     if spark_radius_fraction is not None:result["spark_radius_padding"]=pad
+    if use_opacity_envelopes:result["opacity_envelope_count"]=len(bands)
     return result

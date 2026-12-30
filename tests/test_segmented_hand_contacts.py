@@ -285,3 +285,49 @@ class SegmentedHandContacts(unittest.TestCase):
             for k in range(3):
                 self.assertLessEqual(lo[k],min(base[0][k],particle[0][k]-radius)+1e-10)
                 self.assertGreaterEqual(hi[k],max(base[1][k],particle[1][k]+radius)-1e-10)
+
+    def test_opacity_envelopes_keep_bright_inner_sparks_from_expanding_distant_edges(self):
+        from video_engine.arm_ik3d import summarize_contact_particle_bounds,merge_particle_camera_bounds
+        base=[[-1,-1,-1],[1,1,1]]
+        particles=[{"position":[3,0,0],"opacity_milli":250},{"position":[0,0,0],"opacity_milli":1000},{"position":[99,0,0],"opacity_milli":0}]
+        window={"schema_version":1,"fps":24,"start_frame":0,"end_frame_exclusive":2,"particle_frames":[{"schema_version":1,"fps":24,"frame":i,"particles":particles} for i in range(2)]}
+        summary=summarize_contact_particle_bounds(window,include_opacity_envelopes=True)
+        self.assertEqual(summary["visible_particle_rows"],4)
+        self.assertEqual([r["band"] for r in summary["opacity_envelopes"]],[0,3])
+        prev=merge_particle_camera_bounds(base,[summary],spark_radius_fraction=.04,tight_spark_bounds=True)
+        current=merge_particle_camera_bounds(base,[summary],spark_radius_fraction=.04,tight_spark_bounds=True,use_opacity_envelopes=True)
+        lo,hi=current["camera_bounds"];span=max(b-a for a,b in zip(lo,hi))
+        self.assertEqual(current["opacity_envelope_count"],2)
+        self.assertAlmostEqual(span,4/.98)
+        self.assertLess(hi[0],prev["camera_bounds"][1][0])
+        for p in particles[:2]:
+            radius=span*.04*(p["opacity_milli"]/1000)**.5
+            for k in range(3):
+                self.assertLessEqual(lo[k],p["position"][k]-radius+1e-9)
+                self.assertGreaterEqual(hi[k],p["position"][k]+radius-1e-9)
+        invalid={**summary,"opacity_envelopes":summary["opacity_envelopes"][:1]}
+        with self.assertRaisesRegex(ValueError,"Inconsistent particle opacity envelopes"):
+            merge_particle_camera_bounds(base,[invalid],spark_radius_fraction=.04,tight_spark_bounds=True,use_opacity_envelopes=True)
+        legacy=summarize_contact_particle_bounds(window,include_peak_opacity=True)
+        self.assertEqual(merge_particle_camera_bounds(base,[legacy],spark_radius_fraction=.04,tight_spark_bounds=True,use_opacity_envelopes=True)["camera_bounds"],prev["camera_bounds"])
+
+
+    def test_opacity_envelope_randomized_mixed_radius_containment(self):
+        import random
+        from video_engine.arm_ik3d import summarize_contact_particle_bounds,merge_particle_camera_bounds
+        rng=random.Random(31)
+        for _ in range(50):
+            particles=[{"position":[rng.uniform(-4,4) for k in range(3)],"opacity_milli":rng.randint(1,1000)} for j in range(16)]
+            window={"schema_version":1,"fps":24,"start_frame":0,"end_frame_exclusive":1,"particle_frames":[{"schema_version":1,"fps":24,"frame":0,"particles":particles}]}
+            report=summarize_contact_particle_bounds(window,include_opacity_envelopes=True)
+            base=[[-1,-1,-1],[1,1,1]]
+            fraction=rng.uniform(0,.2)
+            old=merge_particle_camera_bounds(base,[report],spark_radius_fraction=fraction,tight_spark_bounds=True)
+            new=merge_particle_camera_bounds(base,[report],spark_radius_fraction=fraction,tight_spark_bounds=True,use_opacity_envelopes=True)
+            lo,hi=new["camera_bounds"];span=max(v-u for u,v in zip(lo,hi))
+            self.assertLessEqual(span,max(v-u for u,v in zip(*old["camera_bounds"]))+1e-9)
+            for row in particles:
+                radius=span*fraction*(row["opacity_milli"]/1000)**.5
+                for k,v in enumerate(row["position"]):
+                    self.assertLessEqual(lo[k],v-radius+1e-9)
+                    self.assertGreaterEqual(hi[k],v+radius-1e-9)
