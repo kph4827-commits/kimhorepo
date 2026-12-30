@@ -267,7 +267,7 @@ def _glb_capabilities(data,*,skin_reader=None,morph_reader=None):
     # Only expose names when every primitive has compatible dense POSITION
     # morph accessor metadata. No semantic facial-expression claim.
     morph_names=set();morph_meshes=0
-    checked_morphs=set();checked_morph_vertices=0;target_payloads=set();base_payloads=set();base_shading_payloads=set()
+    checked_morphs=set();nonunit_vectors=set();checked_morph_vertices=0;target_payloads=set();base_payloads=set();base_shading_payloads=set()
     def check_morph_payload(i,a):
         nonlocal checked_morph_vertices
         if i in checked_morphs:return
@@ -284,6 +284,8 @@ def _glb_capabilities(data,*,skin_reader=None,morph_reader=None):
             for row in rows:
                 if not all(map(isfinite,row)):raise ValueError("Non-finite character morph payload")
                 if width==16 and abs(abs(row[3])-1)>1e-6:raise ValueError("Invalid character tangent handedness")
+                if i not in nonunit_vectors and abs(row[0]*row[0]+row[1]*row[1]+row[2]*row[2]-1)>1e-3:
+                    nonunit_vectors.add(i)
         checked_morphs.add(i);checked_morph_vertices+=count
     accessors=data.get("accessors",[])
     if isinstance(accessors,list) and isinstance(nodes,list):
@@ -327,6 +329,7 @@ def _glb_capabilities(data,*,skin_reader=None,morph_reader=None):
                                 a.get("type")!=kind or a.get("componentType")!=5126 or not fits(a)):
                                 raise ValueError("Invalid character base shading accessor")
                             base_shading_payloads.add(i);check_morph_payload(i,a)
+                            if i in nonunit_vectors:raise ValueError("Non-unit character base shading vector")
                         for target in primitive["targets"]:
                             # glTF morph POSITION/NORMAL/TANGENT deltas are
                             # dense float VEC3 even when base tangents are VEC4.
