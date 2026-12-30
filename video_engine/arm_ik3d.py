@@ -508,7 +508,7 @@ def insert_motion_holds(contract,holds,*,max_frames=100000):
     return result
 
 
-def motion_speed_report(contract,*,max_speed=None,max_idle_pairs=None,max_acceleration=None,max_path_length=None,max_clamped_fraction=None,max_bone_variation=None,max_elbow_speed=None,max_shoulder_speed=None,include_peak_frames=False,max_idle_fraction=None,min_path_length=None,max_jerk=None):
+def motion_speed_report(contract,*,max_speed=None,max_idle_pairs=None,max_acceleration=None,max_path_length=None,max_clamped_fraction=None,max_bone_variation=None,max_elbow_speed=None,max_shoulder_speed=None,include_peak_frames=False,max_idle_fraction=None,min_path_length=None,max_jerk=None,hand_max_speed=None):
     """Stream hand speeds in world coordinate units/sec, without per-frame arrays."""
     from math import dist
     if type(include_peak_frames) is not bool:raise ValueError("Invalid peak frame setting")
@@ -531,7 +531,13 @@ def motion_speed_report(contract,*,max_speed=None,max_idle_pairs=None,max_accele
     primary=contract.get("pose_rows" if packed else "poses");secondary=contract.get("secondary_rows" if packed else "secondary_poses");fps=contract["fps"]
     if not isinstance(primary,list) or not 2<=len(primary)<=100000:raise ValueError("Invalid poses")
     if secondary is not None and (not isinstance(secondary,list) or len(secondary)!=len(primary)):raise ValueError("Unsynchronized arms")
-    def summarize(poses):
+    if hand_max_speed is not None:
+        names={"primary","secondary"} if secondary is not None else {"primary"}
+        if (not isinstance(hand_max_speed,dict) or hand_max_speed.keys()-names or
+                any(v is not None and (type(v) not in (int,float) or not isfinite(v) or v<0)
+                    for v in hand_max_speed.values())):raise ValueError("Invalid hand speed limits")
+    effective=hand_max_speed or {}
+    def summarize(poses,speed_limit):
         previous=previous_velocity=None;peak=total=peak_acceleration=0.;over=idle=longest_idle=acceleration_over=clamped=idle_count=0
         joint_stats={j:[None,0.,0,None] for j in joint_limits}
         peak_frame=peak_acceleration_frame=peak_jerk_frame=None
@@ -597,7 +603,7 @@ def motion_speed_report(contract,*,max_speed=None,max_idle_pairs=None,max_accele
                     idle=0;speed=dist(previous,hand)*fps
                     total+=speed
                     if speed>peak:peak=speed;peak_frame=index
-                    over+=max_speed is not None and speed>max_speed
+                    over+=speed_limit is not None and speed>speed_limit
             previous=hand
         result={"peak_speed":peak,"mean_speed":total/(len(poses)-1),"over_limit_pairs":over,"passed":over==0}
         if max_idle_fraction is not None:
@@ -636,9 +642,11 @@ def motion_speed_report(contract,*,max_speed=None,max_idle_pairs=None,max_accele
             if max_acceleration is not None:result["peak_acceleration_frame"]=peak_acceleration_frame
             if max_jerk is not None:result["peak_jerk_frame"]=peak_jerk_frame
         return result
-    hands={"primary":summarize(primary)}
-    if secondary is not None:hands["secondary"]=summarize(secondary)
-    return {"frames":len(primary),"fps":fps,"max_speed":max_speed,"hands":hands,"passed":all(h["passed"] for h in hands.values())}
+    hands={"primary":summarize(primary,effective.get("primary",max_speed))}
+    if secondary is not None:hands["secondary"]=summarize(secondary,effective.get("secondary",max_speed))
+    result={"frames":len(primary),"fps":fps,"max_speed":max_speed,"hands":hands,"passed":all(h["passed"] for h in hands.values())}
+    if hand_max_speed is not None:result["hand_max_speed"]={name:effective.get(name,max_speed) for name in hands}
+    return result
 
 
 def motion_hand_speed_peaks(contract,*,min_speed=1.0,min_gap_frames=2,max_events=256,max_frames=100000):
@@ -791,3 +799,4 @@ def segmented_motion_speed_report(contract,windows,*,scene_limits=None,**limits)
         reports.append(row)
     if overrides.keys()-seen:raise ValueError("Unknown scene limit start frame")
     return {"frames":reports[-1]["end_frame_exclusive"],"fps":contract["fps"],"scenes":reports,"passed":all(r["motion"]["passed"] for r in reports)}
+
