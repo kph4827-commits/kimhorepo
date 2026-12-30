@@ -433,3 +433,20 @@ class GLBPreviewTests(unittest.TestCase):
             self.assertEqual(r["orbit_easing"],"smooth")
         with self.assertRaisesRegex(ValueError,"orbit easing"):
             plan_fixed_shot_camera_scale(bounds,[{**full,"orbit_easing":"bogus"}])
+
+    def test_global_orbit_step_limit_checks_midpoint_even_in_edge_chunk(self):
+        from video_engine.glb_preview import _glb_orbit_angles,_glb_orbit_peak_step,plan_fixed_shot_camera_scale
+        import math
+        n=12;angle=60
+        all_angles=_glb_orbit_angles(n,angle,easing="smooth")
+        peak=max(abs(b-a) for a,b in zip(all_angles,all_angles[1:]))
+        self.assertAlmostEqual(peak,_glb_orbit_peak_step(angle,n,"smooth"))
+        local=_glb_orbit_angles(2,angle,0,n,"smooth")
+        self.assertLess(local[1]-local[0],peak)
+        with self.assertRaisesRegex(ValueError,"step limit exceeded"):
+            _glb_orbit_angles(2,angle,0,n,"smooth",peak-.01)
+        bounds=[[-1,-1,-1],[1,1,1]]
+        job={"frames":2,"camera_view":"front","orbit_degrees":angle,"orbit_frame_offset":0,"orbit_total_frames":n,"orbit_easing":"smooth","max_orbit_step_degrees":peak}
+        self.assertGreater(plan_fixed_shot_camera_scale(bounds,[job])["camera_ortho_scale"],0)
+        with self.assertRaisesRegex(ValueError,"step limit exceeded"):
+            render_glb_character_preview("missing.glb",frames=2,orbit_degrees=angle,orbit_total_frames=n,orbit_easing="smooth",max_orbit_step_degrees=peak-.01)
