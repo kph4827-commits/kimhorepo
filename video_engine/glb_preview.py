@@ -135,8 +135,11 @@ camera=bpy.data.objects.new("Asset camera",bpy.data.cameras.new("Asset camera"))
 scene.collection.objects.link(camera)
 # One deterministic view vector shared by the initial camera and orbit.
 base=Vector({"three_quarter":(2.8,-4,2.4),"front":(0,-4,.6),"high":(2.8,-4,5)}[settings["camera_view"]])*span
-camera.location=center+base
-camera.rotation_euler=(center-camera.location).to_track_quat("-Z","Y").to_euler()
+target_track=settings.get("camera_target_track")
+camera_target=center+Vector(target_track[0] if target_track else settings["camera_target_offset"])*span
+first_target=list(camera_target);tracked_targets=[]
+camera.location=camera_target+base
+camera.rotation_euler=(camera_target-camera.location).to_track_quat("-Z","Y").to_euler()
 camera.data.type="ORTHO"
 w,h=settings["resolution"]
 camera.data.ortho_scale=span*2.15*max(w/h,h/w)
@@ -186,19 +189,22 @@ for i in range(frames):
             obj.location=particle["position"]
             radius=span*.04*math.sqrt(particle["opacity_milli"]/1000)
             obj.scale=(radius,radius,radius)
+    if target_track:
+        camera_target=center+Vector(target_track[i])*span
+        tracked_targets.append(list(camera_target))
     angle=math.radians(settings["orbit_degrees"])*i/max(1,frames-1)
     x,y,z=base
-    camera.location=center+Vector((x*math.cos(angle)-y*math.sin(angle),x*math.sin(angle)+y*math.cos(angle),z))
-    camera.rotation_euler=(center-camera.location).to_track_quat("-Z","Y").to_euler()
+    camera.location=camera_target+Vector((x*math.cos(angle)-y*math.sin(angle),x*math.sin(angle)+y*math.cos(angle),z))
+    camera.rotation_euler=(camera_target-camera.location).to_track_quat("-Z","Y").to_euler()
     scene.render.filepath=str(root/("preview.png" if frames==1 else f"frame_{i:03d}.png"))
     bpy.ops.render.render(write_still=True)
-(root/"report.json").write_text(json.dumps({"mesh_objects":len(meshes),"vertices":sum(len(o.data.vertices) for o in meshes),"armature_objects":len(rigs),"animated_pose_frames":len(pose_signatures) if rigs else 0,"morph_mesh_objects":len(shape_meshes),"morph_target_names":shape_names,"animated_morph_frames":len(shape_signatures) if shape_keys else 0,"morph_target_unique_values":{name:len(values) for name,values in target_signatures.items()},"bounds_scan_frames":bound_frames,"bounds_span":span,"bounds_min":list(lo),"bounds_max":list(hi),"animation_start_frame":start if animated else None,"particle_pool_objects":pool_size,"particle_frame_counts":[len(row) for row in particle_frames]}))
+(root/"report.json").write_text(json.dumps({"mesh_objects":len(meshes),"vertices":sum(len(o.data.vertices) for o in meshes),"armature_objects":len(rigs),"animated_pose_frames":len(pose_signatures) if rigs else 0,"morph_mesh_objects":len(shape_meshes),"morph_target_names":shape_names,"animated_morph_frames":len(shape_signatures) if shape_keys else 0,"morph_target_unique_values":{name:len(values) for name,values in target_signatures.items()},"bounds_scan_frames":bound_frames,"bounds_span":span,"camera_target":first_target,"camera_targets":tracked_targets,"bounds_min":list(lo),"bounds_max":list(hi),"animation_start_frame":start if animated else None,"particle_pool_objects":pool_size,"particle_frame_counts":[len(row) for row in particle_frames]}))
 """
 
 
 def render_glb_character_preview(asset_path, *, expected_sha256=None, output_path=None,
                                  resolution=(96,96), samples=2, timeout=60,
-                                 max_asset_bytes=64*1024*1024,frames=1,fps=24,orbit_degrees=45,animate=False,animation_offset_frames=0,expression_plan=None,particle_window=None,max_job_raw_rgb_bytes=None,max_job_pixel_samples=None,camera_bounds=None,lighting_preset="studio",material_mode="original",camera_view="three_quarter"):
+                                 max_asset_bytes=64*1024*1024,frames=1,fps=24,orbit_degrees=45,animate=False,animation_offset_frames=0,expression_plan=None,particle_window=None,max_job_raw_rgb_bytes=None,max_job_pixel_samples=None,camera_bounds=None,lighting_preset="studio",material_mode="original",camera_view="three_quarter",camera_target_offset=(0.,0.,0.),camera_target_track=None):
     """Import and render one trusted local GLB, without overwriting outputs.
 
     A private snapshot is checked before Blender; external buffers and images
@@ -210,6 +216,10 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
     Particle windows use Blender world coordinates and 128 visible sparks
     per frame at most. This is a bounded preview, not a full untrusted-file sandbox.
     """
+    def valid_offset(row):
+        return isinstance(row,(tuple,list)) and len(row)==3 and all(type(v) in (int,float) and math.isfinite(v) and abs(v)<=.25 for v in row)
+    if not valid_offset(camera_target_offset):
+        raise ValueError("Invalid camera target offset")
     if not isinstance(camera_view,str) or camera_view not in ("three_quarter","front","high"):raise ValueError("Invalid camera view")
     if not isinstance(material_mode,str) or material_mode not in ("original","clay"):raise ValueError("Invalid material mode")
     if not isinstance(lighting_preset,str) or lighting_preset not in ("studio","soft","dramatic"):raise ValueError("Invalid lighting preset")
@@ -221,9 +231,13 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
     if (type(frames) is not int or not 1<=frames<=24 or type(fps) is not int or not 24<=fps<=60 or
         type(animate) is not bool or (animate and frames<2) or
         type(animation_offset_frames) is not int or not 0<=animation_offset_frames<=100000 or (not animate and animation_offset_frames!=0) or
-        type(orbit_degrees) not in (int,float) or not (0 if animate or expression_plan is not None or particle_window is not None else 1)<=abs(orbit_degrees)<=360 or
+        type(orbit_degrees) not in (int,float) or not (0 if animate or expression_plan is not None or particle_window is not None or camera_target_track is not None else 1)<=abs(orbit_degrees)<=360 or
         frames*resolution[0]*resolution[1]*samples>10000000):
         raise ValueError("Invalid GLB turntable budget")
+    if camera_target_track is not None:
+        if (not isinstance(camera_target_track,(list,tuple)) or len(camera_target_track)!=frames or
+            any(not valid_offset(row) for row in camera_target_track) or any(camera_target_offset)):
+            raise ValueError("Invalid camera target track")
     # High-resolution previews require both explicit per-job workload caps.
     if max(resolution)>512 and (max_job_raw_rgb_bytes is None or max_job_pixel_samples is None):
         raise ValueError("HD preview requires explicit workload budgets")
@@ -312,7 +326,7 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
         root=Path(d)
         (root/"character.glb").write_bytes(raw)
         del raw
-        (root/"settings.json").write_text(json.dumps({"resolution":list(resolution),"samples":samples,"frames":frames,"orbit_degrees":orbit_degrees,"fps":fps,"animate":animate,"animation_offset_frames":animation_offset_frames,"expression_tracks":expression_tracks,"particle_frames":particle_frames,"camera_bounds":camera_bounds,"lighting_preset":lighting_preset,"material_mode":material_mode,"camera_view":camera_view}))
+        (root/"settings.json").write_text(json.dumps({"resolution":list(resolution),"samples":samples,"frames":frames,"orbit_degrees":orbit_degrees,"fps":fps,"animate":animate,"animation_offset_frames":animation_offset_frames,"expression_tracks":expression_tracks,"particle_frames":particle_frames,"camera_bounds":camera_bounds,"lighting_preset":lighting_preset,"material_mode":material_mode,"camera_view":camera_view,"camera_target_offset":list(camera_target_offset),"camera_target_track":camera_target_track}))
         script=root/"preview.py";script.write_text(_SCRIPT)
         subprocess.run([exe,"-b","-t","2","--factory-startup","--disable-autoexec","--python-exit-code","1",
                         "--python",str(script),"--",str(root)],capture_output=True,check=True,timeout=timeout)
@@ -328,7 +342,7 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
             png_bytes+=output.stat().st_size
         info=json.loads((root/"report.json").read_text())
         report={"status":"pass","device":"CPU","resolution":list(resolution),"samples":samples,
-                "asset_sha256":digest,"png_bytes":png_bytes,"lighting_preset":lighting_preset,"material_mode":material_mode,"camera_view":camera_view,**info}
+                "asset_sha256":digest,"png_bytes":png_bytes,"lighting_preset":lighting_preset,"material_mode":material_mode,"camera_view":camera_view,"camera_target_offset":list(camera_target_offset),**info}
         output=paths[0]
         if frames>1:
             output=root/"turntable.mp4"
@@ -339,6 +353,6 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
                 "-show_entries","stream=codec_name,width,height,avg_frame_rate,nb_read_frames,pix_fmt","-of","json",str(output)],timeout=timeout))["streams"][0]
             actual=(probe["codec_name"],probe["width"],probe["height"],Fraction(probe["avg_frame_rate"]),int(probe["nb_read_frames"]),probe["pix_fmt"])
             if actual!=("h264",*resolution,Fraction(fps),frames,"yuv420p"):raise ValueError("Unexpected GLB turntable stream")
-            report.update(frames=frames,fps=fps,orbit_degrees=orbit_degrees,animated=animate or expression_tracks is not None or particle_frames is not None,unique_rgb_frames=len(hashes),encoded_bytes=output.stat().st_size,codec="h264")
+            report.update(frames=frames,fps=fps,orbit_degrees=orbit_degrees,animated=animate or expression_tracks is not None or particle_frames is not None or camera_target_track is not None,unique_rgb_frames=len(hashes),encoded_bytes=output.stat().st_size,codec="h264")
         if target is not None:report["publication"]=_publish_verified_mp4(output,target)
         return report

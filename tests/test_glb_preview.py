@@ -225,3 +225,37 @@ class GLBPreviewTests(unittest.TestCase):
                 with Image.open(p/(view+".png")) as im:pixels.append(im.tobytes())
             self.assertEqual(len(set(pixels)),3)
             self.assertTrue(all(r["bounds_min"]==reports[0]["bounds_min"] and r["bounds_max"]==reports[0]["bounds_max"] for r in reports))
+
+    def test_camera_target_offset_preflight(self):
+        for bad in ([.3,0,0],[0,0],[0,False,0],[0,0,float("nan")]):
+            with self.assertRaisesRegex(ValueError,"camera target offset"):
+                render_glb_character_preview("nonexistent.glb",camera_target_offset=bad)
+
+    @unittest.skipUnless(shutil.which("blender"),"Blender required")
+    def test_camera_target_offset_changes_framing_without_bounds_change(self):
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d);asset=p/"asset.glb";sample(asset)
+            opts=dict(resolution=(64,64),samples=1,camera_view="front")
+            a=render_glb_character_preview(asset,output_path=p/"a.png",**opts)
+            b=render_glb_character_preview(asset,output_path=p/"b.png",camera_target_offset=(.15,0,0),**opts)
+            self.assertEqual(a["bounds_min"],b["bounds_min"]);self.assertEqual(a["bounds_max"],b["bounds_max"])
+            self.assertAlmostEqual(b["camera_target"][0]-a["camera_target"][0],a["bounds_span"]*.15,places=6)
+            with Image.open(p/"a.png") as x,Image.open(p/"b.png") as y:self.assertNotEqual(x.tobytes(),y.tobytes())
+
+    def test_camera_target_track_preflight(self):
+        for bad in ([[0,0,0]],[[0,0,0],[.3,0,0]],[0,0],[[0,0,0],[0,True,0]]):
+            with self.assertRaisesRegex(ValueError,"camera target track"):
+                render_glb_character_preview("nonexistent.glb",frames=2,camera_target_track=bad)
+        with self.assertRaisesRegex(ValueError,"camera target track"):
+            render_glb_character_preview("nonexistent.glb",frames=2,camera_target_offset=(.1,0,0),camera_target_track=[[0,0,0]]*2)
+
+    @unittest.skipUnless(shutil.which("blender") and shutil.which("ffmpeg"),"Blender and FFmpeg required")
+    def test_actual_camera_target_track_produces_pan(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d);asset=p/"asset.glb";sample(asset)
+            r=render_glb_character_preview(asset,resolution=(64,64),samples=1,frames=2,orbit_degrees=0,camera_target_track=[[-.15,0,0],[.15,0,0]])
+            self.assertEqual(r["unique_rgb_frames"],2)
+            self.assertTrue(r["animated"])
+            self.assertAlmostEqual(r["camera_targets"][1][0]-r["camera_targets"][0][0],.3*r["bounds_span"],places=6)
+            self.assertEqual(r["camera_target"],r["camera_targets"][0])
