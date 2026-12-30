@@ -61,3 +61,43 @@ class SceneCharacterBindingTests(unittest.TestCase):
                 c.bind_scene_character_assets(d,self.contract,opts,required_dimension="3d")
             with self.assertRaisesRegex(ValueError,"required character dimension"):
                 c.bind_scene_character_assets(d,self.contract,opts,required_dimension="fake")
+
+
+    def test_required_rig_metadata_is_read_once_and_rejects_unlinked_skin(self):
+        import struct
+        from PIL import Image
+        from pathlib import Path
+        def generator(req,root,ref):
+            Image.new("RGB",(16,16),"blue").save(root/"front.png")
+            attrs={"POSITION":0,"JOINTS_0":1,"WEIGHTS_0":2}
+            data={"asset":{"version":"2.0"},"meshes":[{"primitives":[{"attributes":attrs}]}],
+                  "nodes":[{"mesh":0,"skin":0},{}],"skins":[{"joints":[1]}],
+                  "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]},
+                               {"bufferView":1,"componentType":5121,"count":3,"type":"VEC4"},
+                               {"bufferView":2,"componentType":5126,"count":3,"type":"VEC4"}],
+                  "bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36},
+                                 {"buffer":0,"byteOffset":36,"byteLength":12},
+                                 {"buffer":0,"byteOffset":48,"byteLength":48}],
+                  "buffers":[{"byteLength":96}],"scene":0,"scenes":[{"nodes":[0,1]}]}
+            if req["seed"]==2:data["nodes"][0]["skin"]=3
+            if req["seed"]==3:data["accessors"][2]["count"]=2
+            raw=json.dumps(data).encode();raw+=b" "*(-len(raw)%4)
+            binary=struct.pack("<9f",0,0,0,1,0,0,0,1,0)+bytes(12)+struct.pack("<12f",*([1,0,0,0]*3))
+            payload=struct.pack("<I4s",len(raw),b"JSON")+raw+struct.pack("<I4s",len(binary),b"BIN\0")+binary
+            (root/"character.glb").write_bytes(struct.pack("<4sII",b"glTF",2,12+len(payload))+payload)
+        with tempfile.TemporaryDirectory() as d:
+            opts=dict(dimension="3d",model_id="rig-metadata-fixture",views=["front"],generator=generator)
+            a=c.materialize_character_assets(d,"character_a","explorer",1,**opts)
+            b=c.materialize_character_assets(d,"character_b","mechanic",1,**opts)
+            broken=c.materialize_character_assets(d,"character_b","mechanic",2,**opts)
+            self.assertEqual(a["glb_capabilities"]["joint_node_count"],1)
+            self.assertFalse(broken["glb_capabilities"]["rig_metadata_present"])
+            inconsistent=c.materialize_character_assets(d,"character_b","mechanic",3,**opts)
+            self.assertFalse(inconsistent["glb_capabilities"]["rig_metadata_present"])
+            bindings={"character_a":a["cache_key"],"character_b":b["cache_key"]}
+            with patch.object(c,"_glb_capabilities",wraps=c._glb_capabilities) as check:
+                r=c.bind_scene_character_assets(d,self.contract,bindings,require_rig_metadata=True)
+                self.assertEqual(check.call_count,2)
+            self.assertTrue(r["characters"]["character_a"]["glb_capabilities"]["rig_metadata_present"])
+            with self.assertRaisesRegex(ValueError,"rig metadata"):
+                c.bind_scene_character_assets(d,self.contract,{**bindings,"character_b":broken["cache_key"]},require_rig_metadata=True)

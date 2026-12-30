@@ -110,6 +110,43 @@ def _check_format(path):
                 f.seek(size, os.SEEK_CUR)
             if binary_length is None or not buffers[0]["byteLength"]<=binary_length<=buffers[0]["byteLength"]+3:
                 raise ValueError("GLB binary buffer length mismatch")
+            return _glb_capabilities(data)
+
+
+def _glb_capabilities(data):
+    """Conservative metadata contract: skin linked to a mesh and valid joints.
+    Does not certify vertex weights, hierarchy, or quality of motion.
+    """
+    nodes=data.get("nodes",[]);skins=data.get("skins",[]);meshes=data["meshes"]
+    def index(value,rows):
+        return type(value) is int and 0<=value<len(rows)
+    linked=set();joint_nodes=set()
+    if isinstance(nodes,list) and isinstance(skins,list):
+        for node in nodes:
+            if not isinstance(node,dict) or not index(node.get("mesh"),meshes) or not index(node.get("skin"),skins):continue
+            mesh=meshes[node["mesh"]];skin=skins[node["skin"]]
+            if not isinstance(mesh,dict) or not isinstance(skin,dict):continue
+            joints=skin.get("joints")
+            if not isinstance(joints,list) or not joints or any(not index(j,nodes) or not isinstance(nodes[j],dict) for j in joints) or len(set(joints))!=len(joints):continue
+            primitives=mesh.get("primitives")
+            if not isinstance(primitives,list) or not primitives:continue
+            accessors=data.get("accessors",[])
+            if not isinstance(accessors,list):continue
+            def skinned_primitive(primitive):
+                if not isinstance(primitive,dict) or not isinstance(primitive.get("attributes"),dict):return False
+                attrs=primitive["attributes"]
+                if not all(index(attrs.get(k),accessors) for k in ("POSITION","JOINTS_0","WEIGHTS_0")):return False
+                position,joint,weight=(accessors[attrs[k]] for k in ("POSITION","JOINTS_0","WEIGHTS_0"))
+                if not all(isinstance(a,dict) and type(a.get("count")) is int and a["count"]>0 for a in (position,joint,weight)):return False
+                return (position["count"]==joint["count"]==weight["count"] and
+                    position.get("type")=="VEC3" and position.get("componentType")==5126 and
+                    joint.get("type")=="VEC4" and joint.get("componentType") in (5121,5123) and
+                    weight.get("type")=="VEC4" and (weight.get("componentType")==5126 or
+                    (weight.get("componentType") in (5121,5123) and weight.get("normalized") is True)))
+            if not all(skinned_primitive(p) for p in primitives):continue
+            linked.add(node["skin"]);joint_nodes.update(joints)
+    return {"schema_version":1,"mesh_count":len(meshes),"linked_skin_count":len(linked),"joint_node_count":len(joint_nodes),"rig_metadata_present":bool(linked)}
+
 
 
 def procedural_character_preview(request, output_dir, reference_path):
@@ -173,7 +210,7 @@ def _read_character_asset(root, key, max_asset_bytes, *, expected_request=None, 
     names=_expected(request)
     if not isinstance(manifest.get("assets"),dict) or set(manifest["assets"])!=set(names):
         raise ValueError("Invalid character cache asset list")
-    remaining=max_asset_bytes
+    remaining=max_asset_bytes;capabilities=None
     for name in names:
         data=manifest["assets"][name]
         if not verify_stage_artifact(dest/name,data,max_bytes=remaining):
@@ -182,9 +219,11 @@ def _read_character_asset(root, key, max_asset_bytes, *, expected_request=None, 
         # Legacy entries may predate the self-contained GLB policy. Recheck
         # only the bounded GLB metadata; PNGs retain fingerprint-only reuse.
         if name=="character.glb":
-            _check_format(dest/name)
-    return {"cache_key":key,"character_id":request["character_id"],"cache_hit":hit,
+            capabilities=_check_format(dest/name)
+    result={"cache_key":key,"character_id":request["character_id"],"cache_hit":hit,
             "manifest":manifest,"assets":{name:dest/name for name in names}}
+    if capabilities is not None:result["glb_capabilities"]=capabilities
+    return result
 
 
 def materialize_character_assets(cache_root, character_id, prompt, seed, *,
@@ -239,12 +278,13 @@ def materialize_character_assets(cache_root, character_id, prompt, seed, *,
             raise ValueError("Character reference changed during generation")
         if set(p.name for p in staged.iterdir()) != set(names):
             raise ValueError("Character generator returned unexpected asset set")
-        fingerprints = {}
+        fingerprints = {};capabilities=None
         remaining = max_asset_bytes
         for name in names:
             path = staged / name
             data = fingerprint_stage_artifact(path, max_bytes=remaining)
-            _check_format(path)
+            inspected=_check_format(path)
+            if name=="character.glb":capabilities=inspected
             if not verify_stage_artifact(path, data, max_bytes=remaining):
                 raise ValueError("Character asset changed during validation")
             fingerprints[name] = data
@@ -257,11 +297,13 @@ def materialize_character_assets(cache_root, character_id, prompt, seed, *,
             if dest.exists() or dest.is_symlink():
                 return read(True)
             raise
-    return {"cache_key": key, "character_id": character_id, "cache_hit": False,
+    result={"cache_key": key, "character_id": character_id, "cache_hit": False,
             "manifest": manifest, "assets": {name: dest/name for name in names}}
+    if capabilities is not None:result["glb_capabilities"]=capabilities
+    return result
 
 
-def bind_scene_character_assets(cache_root,scene_contract,bindings,*,max_total_asset_bytes=_MAX_ASSET_BYTES,required_dimension=None):
+def bind_scene_character_assets(cache_root,scene_contract,bindings,*,max_total_asset_bytes=_MAX_ASSET_BYTES,required_dimension=None,require_rig_metadata=False):
     """Resolve a storyboard's cast into a JSON-ready, verified asset plan.
 
     Each used character is checked once regardless of scene count. The
@@ -271,6 +313,8 @@ def bind_scene_character_assets(cache_root,scene_contract,bindings,*,max_total_a
     """
     if type(max_total_asset_bytes) is not int or not 1<=max_total_asset_bytes<=_MAX_ASSET_BYTES:
         raise ValueError("Invalid character scene byte budget")
+    if type(require_rig_metadata) is not bool or (require_rig_metadata and required_dimension=="2d"):
+        raise ValueError("Invalid required character rig policy")
     if required_dimension not in (None,"2d","3d"):
         raise ValueError("Invalid required character dimension")
     if (not isinstance(scene_contract,dict) or scene_contract.get("schema_version")!=1 or
@@ -304,10 +348,16 @@ def bind_scene_character_assets(cache_root,scene_contract,bindings,*,max_total_a
         manifest=bundle["manifest"]
         if required_dimension is not None and manifest["request"]["dimension"]!=required_dimension:
             raise ValueError("Character asset dimension mismatch")
+        capability=bundle.get("glb_capabilities",{})
+        if require_rig_metadata and not capability.get("rig_metadata_present"):
+            raise ValueError("Character asset rig metadata missing")
         files=manifest["assets"]
         remaining-=sum(data["bytes"] for data in files.values())
         assets[cid]={"cache_key":bundle["cache_key"],"dimension":manifest["request"]["dimension"],"assets":files}
+        if require_rig_metadata:assets[cid]["glb_capabilities"]=capability
     result={"schema_version":1,"type":"kimho_scene_character_assets","characters":assets,
             "scenes":rows,"verified_characters":len(assets),"asset_bytes":max_total_asset_bytes-remaining}
     if required_dimension is not None:result["required_dimension"]=required_dimension
+    if require_rig_metadata:result["require_rig_metadata"]=True
     return result
+
