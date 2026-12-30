@@ -605,3 +605,22 @@ class SceneContractTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"local GLB"):build_character_generation_requests(contract,design,local_glb_assets={cid:invalid})
         with self.assertRaisesRegex(ValueError,"local GLB design backend"):build_character_generation_requests(contract,design)
         with self.assertRaisesRegex(ValueError,"local GLB design backend"):build_character_generation_requests(contract,design,local_glb_assets={cid:local},reference_paths={cid:"ref.png"})
+
+    def test_structured_procedural_3d_preview_profile_is_canonical(self):
+        from video_engine.story_scene_contract import build_character_generation_requests
+        contract=build_scene_contract(["A"],[Scene(Shot("one",1),("A",))]);cid=contract["characters"][0]["id"]
+        base={"prompt":"Original explorer","model_id":"kimho-procedural-3d","dimension":"3d"}
+        def request(**design):return build_character_generation_requests(contract,{cid:{**base,**design}})[cid]
+        profile={"resolution":[128,160],"samples":2,"lighting":"soft","denoise":True,"transparent":True}
+        result=request(preview_profile=profile)
+        self.assertEqual(result["model_version"],"1:cpu-preview-v2:128x160:s2:soft:d1:a1")
+        self.assertEqual(result,request(preview_profile=dict(reversed(list(profile.items())))))
+        self.assertEqual(result,request(model_version=result["model_version"]))
+        self.assertEqual(request()["model_version"],"1")
+        self.assertEqual(request(preview_profile={})["model_version"],"1:cpu-preview-v2:192x192:s4:studio:d1")
+        for bad in ({"resolution":[127,128]},{"samples":True},{"transparent":1},{"lighting":"bad"},{"unused":1}):
+            with self.assertRaisesRegex(ValueError,"preview profile"):request(preview_profile=bad)
+        for bad in ({"model_version":"1"},{"model_id":"other"},{"dimension":"2d"}):
+            with self.assertRaisesRegex(ValueError,"profile binding"):request(preview_profile=profile,**bad)
+        with self.assertRaisesRegex(ValueError,"profile binding"):
+            build_character_generation_requests(contract,{cid:{**base,"preview_profile":profile}},reference_paths={cid:"ref.png"})

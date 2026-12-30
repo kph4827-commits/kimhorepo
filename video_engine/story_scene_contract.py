@@ -141,7 +141,7 @@ def build_character_generation_requests(contract,designs,*,project_seed=0,refere
     result={}
     for cid in sorted(used):
         design=designs[cid]
-        if not isinstance(design,dict) or design.keys()-{"prompt","model_id","model_version","dimension","views","outfit_color","appearance","body_type","outfit","expression","palette","design_revision","seed","face","hair","eyes","required_morph_targets"}:raise ValueError("Invalid character design")
+        if not isinstance(design,dict) or design.keys()-{"prompt","model_id","model_version","dimension","views","outfit_color","appearance","body_type","outfit","expression","palette","design_revision","seed","face","hair","eyes","required_morph_targets","preview_profile"}:raise ValueError("Invalid character design")
         prompt=design.get("prompt")
         if not isinstance(prompt,str) or not 1<=len(prompt.strip())<=2048:raise ValueError("Invalid character design prompt")
         # Canonical order keeps the prompt/cache identity independent of input
@@ -156,6 +156,18 @@ def build_character_generation_requests(contract,designs,*,project_seed=0,refere
         if len(prompt)>2048:raise ValueError("Character design prompt exceeds budget")
         model=design.get("model_id","kimho-procedural-preview");version=design.get("model_version","1");dimension=design.get("dimension","2d")
         if any(not isinstance(v,str) or not 1<=len(v.strip())<=128 for v in (model,version)) or dimension not in ("2d","3d") or (model=="kimho-procedural-preview" and (dimension!="2d" or version!="1")):raise ValueError("Invalid character design backend")
+        if "preview_profile" in design:
+            # Versioned, dependency-free request contract; the recovery
+            # adapter owns rendering and validates the exact profile again.
+            profile=design["preview_profile"]
+            if model!="kimho-procedural-3d" or dimension!="3d" or cid in references or cid in local_glb_assets or "model_version" in design or not isinstance(profile,dict) or profile.keys()-{"resolution","samples","lighting","denoise","transparent"}:
+                raise ValueError("Invalid procedural 3D preview profile binding")
+            size=profile.get("resolution",(192,192));samples=profile.get("samples",4);lighting=profile.get("lighting","studio")
+            denoise=profile.get("denoise",True);alpha=profile.get("transparent",False)
+            if (not isinstance(size,(list,tuple)) or len(size)!=2 or any(type(n) is not int or not 64<=n<=512 or n%2 for n in size)
+                    or type(samples) is not int or not 1<=samples<=16 or lighting not in ("studio","soft","dramatic") or type(denoise) is not bool or type(alpha) is not bool):
+                raise ValueError("Invalid procedural 3D preview profile")
+            version=f"1:cpu-preview-v2:{size[0]}x{size[1]}:s{samples}:{lighting}:d{int(denoise)}"+(":a1" if alpha else "")
         views=design.get("views",["front","side","back"]);color=design.get("outfit_color")
         if not isinstance(views,(list,tuple)) or not 1<=len(views)<=3 or any(v not in ("front","side","back") for v in views) or len(set(views))!=len(views):raise ValueError("Invalid character design views")
         if color is not None and (not isinstance(color,str) or not re.fullmatch(r"#[0-9a-fA-F]{6}",color)):raise ValueError("Invalid character design color")
