@@ -131,3 +131,20 @@ class DecodedQualityTests(unittest.TestCase):
             self.assertTrue(q.validate_render_delivery(p,max_highlight_fraction=.6,**opts)["passed"])
             with self.assertRaisesRegex(ValueError,"highlight fraction"):
                 q.validate_render_delivery(p,max_highlight_fraction=True,**opts)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_persistent_highlight_budget_preserves_intentional_single_flash(self):
+        from video_engine import decoded_quality as q
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"flash.mp4"
+            opts=dict(width=16,height=16,frames=6,fps=24,max_flicker_candidates=6,max_highlight_fraction=.4)
+            for values,expected in (((90,255,90,90,255,90),1),((90,255,255,90,90,90),2)):
+                encode_mp4([bytes([v,v,v,255])*256 for v in values],p,16,16,24)
+                with patch.object(q,"_decode_rgb",wraps=q._decode_rgb) as decode:
+                    r=q.validate_render_delivery(p,max_highlight_run_frames=1,**opts)
+                self.assertEqual(decode.call_count,1)
+                self.assertEqual(r["inspection"]["luminance"]["longest_highlight_run"],expected)
+                self.assertEqual(r["passed"],expected==1)
+                self.assertIn("overexposed_frame",q.validate_render_delivery(p,**opts)["reasons"])
+            with self.assertRaisesRegex(ValueError,"highlight run"):
+                q.validate_render_delivery(p,max_highlight_run_frames=True,**opts)
