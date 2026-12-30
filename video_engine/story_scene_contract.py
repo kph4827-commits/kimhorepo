@@ -965,3 +965,58 @@ def execute_scene_action_repair_jobs(jobs,repair_windows,artifacts,*,render_job,
         occupied.add(new);snapshot(jid,result)
     return {**plan,"rendered_jobs":len(selected),"reused_jobs":len(rows)-len(selected),
             "clips":[{"path":snapshots[r["id"]],"frames":r["frames"]} for r in rows]}
+
+
+def run_bounded_scene_action_repairs(jobs,initial_delivery,artifacts,*,render_job,snapshot_job,assemble_attempt,max_attempts=2,max_rendered_frames=48,context_frames=0,max_total_frames=768):
+    """Retry action-window-only failures within explicit attempt/frame budgets.
+
+    Trusted callbacks receive a 1-based attempt number. Assembly must enforce the
+    actual delivery gate and publish only on pass. No retry for non-action
+    failures or identical replacement fingerprints; original artifacts remain
+    independent. Reports describe completed attempts, not predicted quality.
+    """
+    from copy import deepcopy
+    from itertools import islice
+    if type(max_attempts) is not int or not 1<=max_attempts<=5 or type(max_rendered_frames) is not int or not 1<=max_rendered_frames<=3840:
+        raise ValueError("Invalid repair retry budget")
+    if not all(callable(cb) for cb in (render_job,snapshot_job,assemble_attempt)):
+        raise ValueError("Invalid repair retry callbacks")
+    rows=list(islice(jobs,33))
+    current=deepcopy(artifacts);delivery=deepcopy(initial_delivery);history=[];total=0;assembly=None
+    def verify(report):
+        if not isinstance(report,dict) or type(report.get("passed")) is not bool or not isinstance(report.get("reasons"),list) or any(not isinstance(s,str) or not s for s in report["reasons"]):
+            raise ValueError("Invalid repair delivery report")
+        windows=report.get("action_repair_windows",[])
+        plan=plan_scene_action_repair_jobs(rows,windows,context_frames=context_frames,max_total_frames=max_total_frames)
+        if report["passed"] and (report["reasons"] or windows):
+            raise ValueError("Inconsistent repair delivery report")
+        expected={"scene_action_window:"+w["scene_id"]+":"+str(w["start_frame"]) for w in windows}
+        return plan, bool(expected) and set(report["reasons"])==expected
+    def result(status):
+        return {"schema_version":1,"status":status,"passed":delivery["passed"],"published":bool(assembly and assembly["published"]),
+                "attempts":history,"rendered_frames":total,"delivery":delivery,"assembly":assembly}
+    for attempt in range(1,max_attempts+1):
+        plan,eligible=verify(delivery)
+        if delivery["passed"]:return result("passed" if history else "already_passed")
+        if not eligible:return result("non_action_failure")
+        if total+plan["selected_frames"]>max_rendered_frames:return result("frame_budget")
+        replacements={}
+        def render(row):
+            record=render_job(row,attempt);replacements[row["id"]]=deepcopy(record);return record
+        repair=execute_scene_action_repair_jobs(rows,delivery["action_repair_windows"],current,render_job=render,
+            snapshot_job=lambda jid,record:snapshot_job(jid,record,attempt),context_frames=context_frames,max_total_frames=max_total_frames)
+        total+=repair["selected_frames"]
+        entry={"attempt":attempt,"selected_job_ids":repair["selected_job_ids"],"selected_frames":repair["selected_frames"],"reused_jobs":repair["reused_jobs"]}
+        history.append(entry)
+        if all(value["fingerprint"]==current[jid]["fingerprint"] for jid,value in replacements.items()):
+            entry["status"]="no_progress";return result("no_progress")
+        current.update(replacements)
+        assembly=assemble_attempt(repair["clips"],attempt)
+        if not isinstance(assembly,dict) or type(assembly.get("published")) is not bool:
+            raise ValueError("Invalid repair assembly report")
+        delivery=deepcopy(assembly.get("delivery"));verify(delivery)
+        if assembly["published"]!=delivery["passed"]:
+            raise ValueError("Inconsistent repair publication")
+        entry.update(status="passed" if delivery["passed"] else "rejected",reasons=delivery["reasons"])
+        if delivery["passed"]:return result("passed")
+    return result("attempt_limit")

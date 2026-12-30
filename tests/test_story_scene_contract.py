@@ -392,3 +392,42 @@ class SceneContractTests(unittest.TestCase):
             events.clear()
             with self.assertRaisesRegex(ValueError,"changed"):execute_scene_action_repair_jobs(jobs,repair,artifacts,render_job=render,snapshot_job=snap)
             self.assertFalse(any(e[0]=="render" for e in events))
+
+    def test_bounded_action_retries_and_stop_conditions(self):
+        import tempfile,hashlib
+        from pathlib import Path
+        from video_engine.story_scene_contract import build_frame_scene_contract,scene_render_jobs,run_bounded_scene_action_repairs
+        contract=build_frame_scene_contract(["A"],[Scene(Shot("one",.25),("A",)),Scene(Shot("two",.5),("A",))])
+        sid=contract["scenes"][1]["id"];jobs=scene_render_jobs(contract,max_frames_per_job=6)
+        window={"scene_id":sid,"start_frame":6,"end_frame_exclusive":12,"causes":["static_run"]}
+        fail={"passed":False,"reasons":[f"scene_action_window:{sid}:6"],"action_repair_windows":[window]}
+        passed={"passed":True,"reasons":[],"action_repair_windows":[]}
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);events=[]
+            def rec(p):return {"path":str(p),"fingerprint":{"schema_version":1,"bytes":p.stat().st_size,"sha256":hashlib.sha256(p.read_bytes()).hexdigest()}}
+            artifacts={}
+            for i,j in enumerate(jobs):
+                p=root/f"old{i}";p.write_bytes(f"old{i}".encode());artifacts[j["id"]]=rec(p)
+            def render(job,attempt):
+                events.append(("render",attempt,job["id"]));p=root/f"new{attempt}";p.write_bytes(f"new{attempt}".encode());return rec(p)
+            def snapshot(jid,value,attempt):
+                p=root/(jid+str(attempt)+".copy");p.write_bytes(Path(value["path"]).read_bytes());self.assertEqual(rec(p)["fingerprint"],value["fingerprint"]);events.append(("snap",attempt,jid));return p
+            def assemble(clips,attempt):
+                events.append(("assemble",attempt));self.assertEqual([Path(r["path"]).read_bytes() for r in clips],[b"old0",f"new{attempt}".encode(),b"old2"])
+                return {"published":attempt==2,"delivery":passed if attempt==2 else fail}
+            def run(report=fail,**kwargs):
+                return run_bounded_scene_action_repairs(jobs,report,artifacts,render_job=kwargs.pop("render_job",render),snapshot_job=snapshot,assemble_attempt=assemble,**kwargs)
+            out=run(max_rendered_frames=12)
+            self.assertEqual((out["status"],out["rendered_frames"],out["published"]),("passed",12,True))
+            self.assertEqual(len(out["attempts"]),2)
+            self.assertEqual(events[:2],[("snap",1,jobs[0]["id"]),("snap",1,jobs[2]["id"])])
+            self.assertEqual((root/"old1").read_bytes(),b"old1")
+            events.clear();self.assertEqual(run(max_rendered_frames=5)["status"],"frame_budget");self.assertEqual(events,[])
+            self.assertEqual(run({**fail,"reasons":fail["reasons"]+["audio_missing"]})["status"],"non_action_failure");self.assertEqual(events,[])
+            self.assertEqual(run(passed)["status"],"already_passed")
+            self.assertEqual(run(max_attempts=1)["status"],"attempt_limit")
+            events.clear()
+            def unchanged(job,attempt):
+                p=root/"same";p.write_bytes(b"old1");return rec(p)
+            self.assertEqual(run(render_job=unchanged)["status"],"no_progress")
+            self.assertFalse(any(e[0]=="assemble" for e in events))
