@@ -317,7 +317,7 @@ class SceneCharacterBindingTests(unittest.TestCase):
             raw=Count(struct.pack("<6f",times[0],0,times[1],0,times[2],0)+struct.pack("<9f",*values))
             return _glb_capabilities(data,morph_reader=(raw,0)),raw.calls
         r,calls=check([.125,.25,.5])
-        self.assertEqual(r["animation_timing"],{"schema_version":1,"clips":[{"start_seconds":.125,"end_seconds":.5}]*2,"unique_time_accessors":1,"time_keys_checked":3,"unique_output_accessors":1,"output_values_checked":9,"output_scalar_values_read":9,"rotation_quaternions_checked":0,"clip_channel_paths":[["translation"],["translation"]],"clip_channel_counts":[2,1]})
+        self.assertEqual(r["animation_timing"],{"schema_version":1,"clips":[{"start_seconds":.125,"end_seconds":.5}]*2,"unique_time_accessors":1,"time_keys_checked":3,"unique_output_accessors":1,"output_values_checked":9,"output_scalar_values_read":9,"rotation_quaternions_checked":0,"clip_channel_paths":[["translation"],["translation"]],"clip_channel_counts":[2,1],"clip_channel_nodes":[{"translation":[0,1]},{"translation":[0]}],"clip_interpolations":[["LINEAR"],["LINEAR"]]})
         self.assertEqual(calls,2) # one input chunk and one output chunk across three channels
         self.assertNotIn("animation_timing",_glb_capabilities(data))
         for times in ([0,0,.5],[0,.5,.25],[-.1,.25,.5],[0,float("nan"),.5]):
@@ -351,4 +351,6 @@ class SceneCharacterBindingTests(unittest.TestCase):
         result=check((0,0,1,0))
         self.assertEqual(result["rotation_quaternions_checked"],2)
         self.assertEqual(result["output_scalar_values_read"],24)
+        self.assertEqual(result["clip_channel_nodes"],[{"rotation":[0]}])
+        self.assertEqual(result["clip_interpolations"],[["CUBICSPLINE"]])
         with self.assertRaisesRegex(ValueError,"Non-unit animation rotation"):check((0,0,.5,0))

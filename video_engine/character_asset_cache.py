@@ -391,7 +391,7 @@ def _glb_capabilities(data,*,skin_reader=None,morph_reader=None):
         animations=data["animations"];accessors=data.get("accessors",[])
         if not isinstance(animations,list) or not 1<=len(animations)<=128 or not isinstance(accessors,list):
             raise ValueError("Invalid character animation metadata")
-        stream,base=reader;time_cache={};output_cache=set();rotation_checks=set();clip_ranges=[];clip_paths=[];clip_channel_counts=[];checked_keys=0;output_values=0;scan_values=0;quaternions_checked=0;channel_total=0;sampler_total=0
+        stream,base=reader;time_cache={};output_cache=set();rotation_checks=set();clip_ranges=[];clip_paths=[];clip_channel_counts=[];clip_channel_nodes=[];clip_interpolations=[];checked_keys=0;output_values=0;scan_values=0;quaternions_checked=0;channel_total=0;sampler_total=0
         def time_range(i):
             nonlocal checked_keys
             if i in time_cache:return time_cache[i]
@@ -485,8 +485,10 @@ def _glb_capabilities(data,*,skin_reader=None,morph_reader=None):
                 if not isinstance(sampler,dict) or not index(sampler.get("input"),accessors):raise ValueError("Invalid character animation sampler")
                 spans.append(time_range(sampler["input"]))
             for channel in channels:check_output(channel,samplers[channel["sampler"]])
+            clip_channel_nodes.append({path:sorted(node for node,p in targets if p==path) for path in sorted(paths)})
+            clip_interpolations.append(sorted({samplers[j].get("interpolation","LINEAR") for j in used}))
             clip_ranges.append({"start_seconds":min(a for a,b in spans),"end_seconds":max(b for a,b in spans)})
-        result["animation_timing"]={"schema_version":1,"clips":clip_ranges,"unique_time_accessors":len(time_cache),"time_keys_checked":checked_keys,"unique_output_accessors":len(output_cache),"output_values_checked":output_values,"output_scalar_values_read":scan_values,"rotation_quaternions_checked":quaternions_checked,"clip_channel_paths":clip_paths,"clip_channel_counts":clip_channel_counts}
+        result["animation_timing"]={"schema_version":1,"clips":clip_ranges,"unique_time_accessors":len(time_cache),"time_keys_checked":checked_keys,"unique_output_accessors":len(output_cache),"output_values_checked":output_values,"output_scalar_values_read":scan_values,"rotation_quaternions_checked":quaternions_checked,"clip_channel_paths":clip_paths,"clip_channel_counts":clip_channel_counts,"clip_channel_nodes":clip_channel_nodes,"clip_interpolations":clip_interpolations}
     return result
 
 
