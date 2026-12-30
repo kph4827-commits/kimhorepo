@@ -841,3 +841,36 @@ def scene_review_windows(jobs,*,max_total_frames=768,sample_rate=48000):
     windows=[{"scene_id":ids[a],"start_frame":a,"end_frame_exclusive":b,"start_sample":sample(a),"end_sample_exclusive":sample(b)} for a,b in zip([0]+cuts,cuts+[timeline["frames"]])]
     return {"fps":fps,"frames":timeline["frames"],"sample_rate":sample_rate,"total_samples":sample(timeline["frames"]),"windows":windows}
 
+
+
+def plan_scene_action_motion_limits(jobs,authored_windows,*,static_thresholds=None,max_total_frames=768):
+    """Compile shot-local authored action/hold windows for the decoded quality gate.
+
+    Frame ranges are half-open and local to their scene. Pair limits count
+    transitions wholly inside each window, never its preceding seam.
+    """
+    review=scene_review_windows(jobs,max_total_frames=max_total_frames)
+    scenes={r["scene_id"]:r for r in review["windows"]}
+    if len(scenes)!=len(review["windows"]) or not isinstance(authored_windows,dict) or not authored_windows or not set(authored_windows)<=set(scenes):
+        raise ValueError("Invalid authored action scenes")
+    if static_thresholds is not None:
+        from math import isfinite
+        if not isinstance(static_thresholds,dict) or not set(static_thresholds)<=set(scenes) or any(type(v) not in (int,float) or not isfinite(v) or not 0<=v<=1 for v in static_thresholds.values()):raise ValueError("Invalid authored motion thresholds")
+    limits={};total=0
+    for sid,scene in scenes.items():
+        if sid not in authored_windows:continue
+        rows=authored_windows[sid]
+        if not isinstance(rows,(list,tuple)) or not 1<=len(rows)<=128:raise ValueError("Invalid authored action windows")
+        total+=len(rows)
+        if total>1024:raise ValueError("Authored action window budget exceeded")
+        length=scene["end_frame_exclusive"]-scene["start_frame"];cursor=0;prepared=[]
+        for row in rows:
+            if not isinstance(row,dict) or not {"start_frame","end_frame_exclusive"}<=set(row) or set(row)-{"start_frame","end_frame_exclusive","min_active_pairs","max_active_pairs"} or not ({"min_active_pairs","max_active_pairs"}&set(row)):raise ValueError("Invalid authored action window")
+            a,b=row["start_frame"],row["end_frame_exclusive"]
+            if type(a) is not int or type(b) is not int or not cursor<=a<b<=length or b-a<2:raise ValueError("Invalid authored action window range")
+            low=row.get("min_active_pairs",0);high=row.get("max_active_pairs",b-a-1)
+            if type(low) is not int or type(high) is not int or not 0<=low<=high<=b-a-1:raise ValueError("Invalid authored action pair limit")
+            prepared.append({"start_frame":a,"end_frame_exclusive":b,"min_active_pairs":low,"max_active_pairs":high});cursor=b
+        limits[sid]={"action_windows":prepared}
+    for sid,value in (static_thresholds or {}).items():limits.setdefault(sid,{})["static_threshold"]=value
+    return {"scene_review":review,"scene_motion_limits":limits}

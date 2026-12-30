@@ -320,3 +320,16 @@ class SceneContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"Invalid verified skin mesh coverage"):bind([0],{**timing,"verified_skin_mesh_nodes":[{"skin_index":0,"mesh_node_ids":[0]},{"skin_index":1,"mesh_node_ids":[0]}]})
         with self.assertRaisesRegex(ValueError,"skin joint channel binding"):bind([True])
 
+    def test_authored_action_windows_compile_for_quality_with_scene_local_offsets(self):
+        from video_engine.story_scene_contract import build_frame_scene_contract,scene_render_jobs,plan_scene_action_motion_limits
+        contract=build_frame_scene_contract(["A"],[Scene(Shot("one",.5),("A",)),Scene(Shot("two",.5),("A",))])
+        a,b=[s["id"] for s in contract["scenes"]];jobs=scene_render_jobs(contract,max_frames_per_job=6)
+        authored={a:[{"start_frame":1,"end_frame_exclusive":5,"min_active_pairs":2}],b:[{"start_frame":0,"end_frame_exclusive":4,"max_active_pairs":0}]}
+        out=plan_scene_action_motion_limits(jobs,authored,static_thresholds={b:.002})
+        self.assertEqual(out["scene_review"]["frames"],24)
+        self.assertEqual(out["scene_motion_limits"][a]["action_windows"],[{"start_frame":1,"end_frame_exclusive":5,"min_active_pairs":2,"max_active_pairs":3}])
+        self.assertEqual(out["scene_motion_limits"][b]["static_threshold"],.002)
+        self.assertNotIn("max_active_pairs",authored[a][0])
+        for bad in ([{"start_frame":0,"end_frame_exclusive":13,"min_active_pairs":1}],authored[a]*2,[{"start_frame":0,"end_frame_exclusive":3,"min_active_pairs":3}]):
+            with self.assertRaisesRegex(ValueError,"authored action"):plan_scene_action_motion_limits(jobs,{a:bad})
+
