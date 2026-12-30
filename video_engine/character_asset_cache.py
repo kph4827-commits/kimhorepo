@@ -647,6 +647,16 @@ def procedural_character_preview(request, output_dir, reference_path):
         image.save(root / (view + ".png"), format="PNG")
 
 
+def _validate_local_glb_manifest(request,assets):
+    if request["model_id"]!="kimho-local-glb":return
+    identity=re.fullmatch(r"1:([0-9a-f]{64}):([1-9][0-9]{0,7}):[A-Za-z0-9_-]{1,40}",request["model_version"])
+    if not identity or request["dimension"]!="3d" or request["reference"] is not None:
+        raise ValueError("Invalid local GLB cache identity")
+    digest,byte_count=identity.groups()
+    fp={"schema_version":1,"bytes":int(byte_count),"sha256":digest}
+    if fp!=assets.get("character.glb"):raise ValueError("Cached local asset fingerprint mismatch")
+
+
 def _read_character_asset(root, key, max_asset_bytes, *, expected_request=None, hit=True,verify_skin_weights=False,verify_morph_payload=False,required_view_size=None,require_distinct_views=False,require_distinct_view_pixels=False,min_view_opacity_milli=None,min_outfit_color_milli=None):
     """Read a verified artifact bundle by canonical identity."""
     if not isinstance(key,str) or not re.fullmatch(r"[0-9a-f]{64}",key):
@@ -673,6 +683,7 @@ def _read_character_asset(root, key, max_asset_bytes, *, expected_request=None, 
     names=_expected(request)
     if not isinstance(manifest.get("assets"),dict) or set(manifest["assets"])!=set(names):
         raise ValueError("Invalid character cache asset list")
+    _validate_local_glb_manifest(request,manifest["assets"])
     remaining=max_asset_bytes;capabilities=None;pixel_fingerprints={}
     for name in names:
         data=manifest["assets"][name]
@@ -851,6 +862,7 @@ def materialize_character_assets(cache_root, character_id, prompt, seed, *,
             _require_distinct_view_fingerprints(fingerprints,require_distinct_views)
             _require_distinct_view_fingerprints(pixel_fingerprints,require_distinct_view_pixels)
             check_rig(capabilities)
+            _validate_local_glb_manifest(request,fingerprints)
             manifest = {"schema_version": 1, "cache_key": key, "request": request, "assets": fingerprints}
             (staged / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
             if heartbeat is not None:
@@ -997,13 +1009,16 @@ def bind_scene_character_assets(cache_root,scene_contract,bindings,*,max_total_a
     return result
 
 
-def materialize_scene_character_assets(cache_root,scene_contract,requests,*,generators=None,cache_only=False,
+def materialize_scene_character_assets(cache_root,scene_contract,requests,*,generators=None,cache_only=False,local_render_view=None,
         max_total_asset_bytes=_MAX_ASSET_BYTES,required_dimension=None,require_rig_metadata=False,require_skin_weights=False,
         lease_store=None,lease_owner=None,required_skin_mesh_nodes=None,required_view_size=None,require_distinct_views=False,require_distinct_view_pixels=False,min_view_opacity_milli=None,min_outfit_color_milli=None):
     """Generate or reuse one bundle per unique used character and return a portable scene plan.
 
     requests maps declared IDs to prompt/seed and optional model settings.
     generators maps model IDs to caller-supplied local, licensed adapters.
+    Local GLBs use model kimho-local-glb with a version-1 local_glb request
+    (fingerprint, view_profile, optional asset_path) and local_render_view.
+    Cache-only requests can omit the source path; the original identity stays.
     Already verified bundles are consumed once, not re-read by the binder.
     Valid immutable entries survive a later character failure for safe retry.
     Optional required_view_size enforces identical authored PNG view dimensions
@@ -1028,7 +1043,8 @@ def materialize_scene_character_assets(cache_root,scene_contract,requests,*,gene
             any(not isinstance(k,str) or not callable(v) for k,v in generators.items()))):
         raise ValueError("Invalid scene generation settings")
     generators=generators or {}
-    optional={"model_id","model_version","dimension","views","outfit_color","reference_path","expected_reference_fingerprint","required_morph_targets"}
+    if local_render_view is not None and not callable(local_render_view):raise ValueError("Invalid local render adapter")
+    optional={"model_id","model_version","dimension","views","outfit_color","reference_path","expected_reference_fingerprint","required_morph_targets","local_glb"}
     for cid in used:
         r=requests[cid]
         if not isinstance(r,dict) or not {"prompt","seed"}<=r.keys() or r.keys()-({"prompt","seed"}|optional):
@@ -1038,6 +1054,13 @@ def materialize_scene_character_assets(cache_root,scene_contract,requests,*,gene
         _request(cid,r["prompt"],r["seed"],model_id=model,model_version=r.get("model_version","1"),
                  dimension=dimension,views=r.get("views",_VIEWS),outfit_color=r.get("outfit_color"),reference_fingerprint=r.get("expected_reference_fingerprint"))
         if r.get("expected_reference_fingerprint") is not None and r.get("reference_path") is None and not cache_only:raise ValueError("Reference fingerprint requires local path unless cache-only")
+        local=r.get("local_glb")
+        if model=="kimho-local-glb":
+            if (dimension!="3d" or r.get("model_version","1")!="1" or model in generators or r.get("reference_path") is not None or r.get("expected_reference_fingerprint") is not None or not isinstance(local,dict) or not {"fingerprint","view_profile"}<=local.keys() or local.keys()-{"fingerprint","view_profile","asset_path"}):raise ValueError("Invalid local GLB scene request")
+            fp=local["fingerprint"];profile=local["view_profile"];path=local.get("asset_path")
+            if (not isinstance(fp,dict) or set(fp)!={"schema_version","bytes","sha256"} or type(fp["schema_version"]) is not int or fp["schema_version"]!=1 or type(fp["bytes"]) is not int or not 1<=fp["bytes"]<=max_total_asset_bytes or not isinstance(fp["sha256"],str) or not re.fullmatch(r"[0-9a-f]{64}",fp["sha256"]) or not isinstance(profile,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,40}",profile)):raise ValueError("Invalid local GLB scene identity")
+            if (path is None and not cache_only) or (path is not None and (not isinstance(path,str) or not 1<=len(path)<=4096 or "\0" in path or Path(path).suffix.lower()!=".glb")):raise ValueError("Invalid local GLB scene path")
+        elif "local_glb" in r:raise ValueError("Local GLB scene request requires local backend")
         targets=r.get("required_morph_targets")
         if targets is not None and (dimension!="3d" or not isinstance(targets,(tuple,list)) or not 1<=len(targets)<=32 or any(not isinstance(n,str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}",n) for n in targets) or len(set(targets))!=len(targets)):
             raise ValueError("Invalid required morph target policy")
@@ -1048,8 +1071,11 @@ def materialize_scene_character_assets(cache_root,scene_contract,requests,*,gene
             raise ValueError("CPU preview supports text-seeded 2D only")
     def load(cid,budget):
         r=requests[cid];model=r.get("model_id",_CPU_MODEL)
-        return materialize_character_assets(cache_root,cid,**r,generator=generators.get(model),
-                cache_only=cache_only,max_asset_bytes=budget,lease_store=lease_store,lease_owner=lease_owner,require_rig_metadata=require_rig_metadata,require_skin_weights=require_skin_weights,required_skin_mesh_nodes=selections.get(cid),required_view_size=required_view_size,require_distinct_views=require_distinct_views,require_distinct_view_pixels=require_distinct_view_pixels,min_view_opacity_milli=min_view_opacity_milli,min_outfit_color_milli=min_outfit_color_milli)
+        policy=dict(cache_only=cache_only,max_asset_bytes=budget,lease_store=lease_store,lease_owner=lease_owner,require_rig_metadata=require_rig_metadata,require_skin_weights=require_skin_weights,required_skin_mesh_nodes=selections.get(cid),required_view_size=required_view_size,require_distinct_views=require_distinct_views,require_distinct_view_pixels=require_distinct_view_pixels,min_view_opacity_milli=min_view_opacity_milli,min_outfit_color_milli=min_outfit_color_milli)
+        if model=="kimho-local-glb":
+            local=r["local_glb"]
+            return materialize_local_glb_character(cache_root,cid,r["prompt"],r["seed"],asset_path=local.get("asset_path"),expected_asset_fingerprint=local["fingerprint"],view_profile=local["view_profile"],render_view=local_render_view,views=r.get("views",_VIEWS),outfit_color=r.get("outfit_color"),required_morph_targets=r.get("required_morph_targets"),**policy)
+        return materialize_character_assets(cache_root,cid,**r,generator=generators.get(model),**policy)
     plan,hits=_build_scene_character_plan(used,rows,load,max_total_asset_bytes=max_total_asset_bytes,
         required_dimension=required_dimension,require_rig_metadata=require_rig_metadata,require_skin_weights=require_skin_weights,skin_selections=selections)
     if required_view_size is not None:plan["required_view_size"]=list(required_view_size)

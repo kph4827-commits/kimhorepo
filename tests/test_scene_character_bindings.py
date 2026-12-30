@@ -665,8 +665,18 @@ class SceneCharacterBindingTests(unittest.TestCase):
                 c.materialize_local_glb_character(asset_path=asset,views=["front"],view_profile="changed",render_view=corrupt,**opts)
             with self.assertRaises(ValueError):
                 c.materialize_local_glb_character(asset_path=asset,view_profile="changed",expected_asset_fingerprint={**fp,"bytes":True},**{k:v for k,v in opts.items() if k!="expected_asset_fingerprint"})
-            asset.unlink()
+            scene={"schema_version":1,"type":"kimho_scene_contract","characters":[{"id":"character_a"}],"scenes":[{"id":"scene_1","character_ids":["character_a"]},{"id":"scene_2","character_ids":["character_a"]}]}
+            request={"character_a":{"prompt":"Original explorer","seed":42,"model_id":"kimho-local-glb","model_version":"1","dimension":"3d","local_glb":{"fingerprint":fp,"view_profile":"v1","asset_path":str(asset)}}}
+            scene_opts=dict(required_dimension="3d",required_view_size=(16,16),require_distinct_view_pixels=True)
+            reused=c.materialize_scene_character_assets(cache,scene,request,local_render_view=render,**scene_opts)
+            self.assertEqual((reused["cache_hits"],reused["generated_characters"],len(calls)),(1,0,4))
+            self.assertEqual(reused["characters"]["character_a"]["cache_key"],first["cache_key"])
+            bad_request={"character_a":{**request["character_a"],"local_glb":{"fingerprint":fp,"view_profile":"bad profile"}}}
+            with self.assertRaisesRegex(ValueError,"local GLB scene identity"):c.materialize_scene_character_assets(cache,scene,bad_request,cache_only=True,**scene_opts)
+            asset.unlink();request["character_a"]["local_glb"].pop("asset_path")
             self.assertTrue(c.materialize_local_glb_character(cache_only=True,**opts)["cache_hit"])
+            offline=c.materialize_scene_character_assets(cache,scene,request,cache_only=True,**scene_opts)
+            self.assertEqual((offline["cache_hits"],offline["generated_characters"]),(1,0))
             bad={**opts,"expected_asset_fingerprint":{**fp,"bytes":fp["bytes"]+4}}
             with self.assertRaises(FileNotFoundError):c.materialize_local_glb_character(cache_only=True,**bad)
             # Even a coordinated cache asset + manifest rewrite must not
@@ -680,4 +690,6 @@ class SceneCharacterBindingTests(unittest.TestCase):
             manifest_path.write_text(json.dumps(manifest))
             with self.assertRaisesRegex(ValueError,"Cached local asset fingerprint"):
                 c.materialize_local_glb_character(cache_only=True,**opts)
+            with self.assertRaisesRegex(ValueError,"Cached local asset fingerprint"):
+                c.bind_scene_character_assets(cache,scene,{"character_a":first["cache_key"]},required_dimension="3d")
             print("Offline cache render calls: 3 first use -> 0 reuse")
