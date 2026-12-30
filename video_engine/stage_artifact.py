@@ -2,7 +2,7 @@
 import hashlib,os,stat
 from pathlib import Path
 
-def fingerprint_stage_artifact(path,*,max_bytes=512*1024*1024):
+def _read_stage_artifact(path,*,max_bytes,output=None):
     if type(max_bytes) is not int or max_bytes<1:raise ValueError("Invalid byte limit")
     path=Path(path)
     # Refuse leaf symlinks and non-regular streams before opening. On platforms
@@ -24,10 +24,41 @@ def fingerprint_stage_artifact(path,*,max_bytes=512*1024*1024):
             total+=count
             if total>max_bytes:raise ValueError("Artifact exceeded byte limit")
             digest.update(view[:count])
+            if output is not None:output.write(view[:count])
         after=os.fstat(f.fileno())
     if total!=opened.st_size or identity(opened)!=identity(after) or identity(after)!=identity(path.lstat()):
         raise ValueError("Artifact changed during fingerprint")
     return {"schema_version":1,"bytes":total,"sha256":digest.hexdigest()}
+
+def fingerprint_stage_artifact(path,*,max_bytes=512*1024*1024):
+    return _read_stage_artifact(path,max_bytes=max_bytes)
+
+
+def snapshot_verified_stage_artifact(path,manifest,destination,*,max_bytes=512*1024*1024):
+    """Copy verified content into a new immutable-by-convention snapshot.
+
+    Hash and copy in one source pass. Publish with no replacement only after
+    exact manifest and source identity checks. Caller owns the private directory.
+    """
+    import tempfile
+    if (not isinstance(manifest,dict) or set(manifest)!={"schema_version","bytes","sha256"} or
+        type(manifest["schema_version"]) is not int or manifest["schema_version"]!=1 or
+        type(max_bytes) is not int or type(manifest["bytes"]) is not int or not 0<manifest["bytes"]<=max_bytes or
+        not isinstance(manifest["sha256"],str) or len(manifest["sha256"])!=64 or any(c not in "0123456789abcdef" for c in manifest["sha256"])):
+        raise ValueError("Invalid snapshot manifest")
+    destination=Path(destination)
+    if destination.exists() or destination.is_symlink():raise FileExistsError(destination)
+    source=Path(path)
+    info=source.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_size!=manifest["bytes"]:raise ValueError("Snapshot source does not match manifest")
+    with tempfile.TemporaryDirectory(dir=destination.parent) as folder:
+        candidate=Path(folder)/"artifact"
+        with candidate.open("xb") as out:
+            actual=_read_stage_artifact(source,max_bytes=max_bytes,output=out)
+        if actual!=manifest:raise ValueError("Snapshot source does not match manifest")
+        os.link(candidate,destination)
+    return actual
+
 
 def verify_stage_artifact(path,manifest,*,max_bytes=512*1024*1024):
     """Cache reuse is allowed only when the exact content matches the manifest."""
