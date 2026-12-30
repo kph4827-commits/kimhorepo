@@ -39,7 +39,7 @@ def _decode_rgb(path,w,h):
             if proc.poll() is None:proc.kill()
             raise
 
-def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2160,expected_fps=None,tolerance_ms=1.,av_tolerance_ms=None,require_audio=True,vfr_gap_limits=None,reference_timestamps=None,relative_timestamps=True,luminance=False,regions=None,region_active_thresholds=None,region_motion_windows=None,hold_ranges=None,max_hold_change=.003,max_frames=None,max_decoded_rgb_bytes=None,seam_boundaries=None,max_seam_change=.08,seam_boundary_limits=None,seam_context_pairs=0,max_seam_context_ratio=None,seam_boundary_context_limits=None,scene_motion_windows=None,scene_static_thresholds=None):
+def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2160,expected_fps=None,tolerance_ms=1.,av_tolerance_ms=None,require_audio=True,vfr_gap_limits=None,reference_timestamps=None,relative_timestamps=True,luminance=False,regions=None,region_active_thresholds=None,region_motion_windows=None,hold_ranges=None,max_hold_change=.003,max_frames=None,max_decoded_rgb_bytes=None,seam_boundaries=None,max_seam_change=.08,seam_boundary_limits=None,seam_context_pairs=0,max_seam_context_ratio=None,seam_boundary_context_limits=None,scene_motion_windows=None,scene_static_thresholds=None,scene_action_windows=None):
     """Inspect a full video; optional budget limits RGB payload processed by metrics."""
     if max_frames is not None and (type(max_frames) is not int or max_frames<2):raise ValueError("Invalid inspection frame limit")
     if max_decoded_rgb_bytes is not None and (type(max_decoded_rgb_bytes) is not int or max_decoded_rgb_bytes<1):raise ValueError("Invalid decoded RGB budget")
@@ -69,6 +69,22 @@ def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2
             start,end=row;cursor=end
             motion_rows.append({"start_frame":start,"end_frame_exclusive":end,"pairs":0,"sum_change":0.,"peak_change":None,"peak_frame":None,"static_pairs":0,"max_static_run":0,"current_static_run":0,"max_active_run":0,"current_active_run":0,"max_active_run_start_frame":None,"max_static_run_start_frame":None})
             if scene_static_thresholds is not None:motion_rows[-1]["static_threshold"]=scene_static_thresholds[j]
+    if scene_action_windows is not None:
+        if not isinstance(scene_action_windows,(list,tuple)) or not motion_rows or len(scene_action_windows)!=len(motion_rows):raise ValueError("Invalid scene action windows")
+        total_windows=0
+        for scene,windows in zip(motion_rows,scene_action_windows):
+            if not isinstance(windows,(list,tuple)) or len(windows)>128:raise ValueError("Invalid scene action windows")
+            total_windows+=len(windows)
+            if total_windows>1024:raise ValueError("Scene action window budget exceeded")
+            cursor=0;length=scene["end_frame_exclusive"]-scene["start_frame"];prepared=[]
+            for window in windows:
+                if not isinstance(window,dict) or not {"start_frame","end_frame_exclusive"}<=set(window) or set(window)-{"start_frame","end_frame_exclusive","min_active_pairs","max_active_pairs"} or not ({"min_active_pairs","max_active_pairs"}&set(window)):raise ValueError("Invalid scene action window")
+                a,b=window["start_frame"],window["end_frame_exclusive"]
+                if type(a) is not int or type(b) is not int or not cursor<=a<b<=length or b-a<2:raise ValueError("Invalid scene action window range")
+                low=window.get("min_active_pairs",0);high=window.get("max_active_pairs",b-a-1)
+                if type(low) is not int or type(high) is not int or not 0<=low<=high<=b-a-1:raise ValueError("Invalid scene action pair limit")
+                cursor=b;prepared.append({"start_frame":scene["start_frame"]+a,"end_frame_exclusive":scene["start_frame"]+b,"min_active_pairs":low,"max_active_pairs":high,"pairs":0,"active_pairs":0})
+            scene["action_windows"]=prepared;scene["action_index"]=0
     path,w,h,codec=_metadata(path,max_pixels)
     frame_bytes=w*h*3
     rgb_frame_limit=None if max_decoded_rgb_bytes is None else max_decoded_rgb_bytes//frame_bytes
@@ -94,7 +110,14 @@ def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2
                         row["pairs"]+=1;row["sum_change"]+=acc.last_change
                         if row["peak_change"] is None or acc.last_change>row["peak_change"]:
                             row["peak_change"]=acc.last_change;row["peak_frame"]=index
-                        if acc.last_change<=row.get("static_threshold",static_threshold):
+                        active=acc.last_change>row.get("static_threshold",static_threshold)
+                        if "action_windows" in row:
+                            windows=row["action_windows"];j=row["action_index"]
+                            while j<len(windows) and index>=windows[j]["end_frame_exclusive"]:j+=1
+                            row["action_index"]=j
+                            if j<len(windows) and index>windows[j]["start_frame"]:
+                                windows[j]["pairs"]+=1;windows[j]["active_pairs"]+=int(active)
+                        if not active:
                             row["static_pairs"]+=1;row["current_static_run"]+=1;row["current_active_run"]=0
                             if row["current_static_run"]>row["max_static_run"]:
                                 row["max_static_run"]=row["current_static_run"];row["max_static_run_start_frame"]=index-row["max_static_run"]+1
@@ -118,6 +141,10 @@ def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2
             total=row.pop("sum_change");row.pop("current_static_run");row.pop("current_active_run")
             row["mean_change"]=total/row["pairs"] if row["pairs"] else None
             row["static_fraction"]=row["static_pairs"]/row["pairs"] if row["pairs"] else None
+            if "action_windows" in row:
+                row.pop("action_index")
+                for window in row["action_windows"]:
+                    window["passed"]=window["pairs"]==window["end_frame_exclusive"]-window["start_frame"]-1 and window["min_active_pairs"]<=window["active_pairs"]<=window["max_active_pairs"]
         result["scene_motion"]=motion_rows
     if luma is not None:result["luminance"]=luma.report()
     if regional is not None:result["regions"]=regional.report()
@@ -431,11 +458,13 @@ def validate_render_delivery(path,*,width,height,frames,fps,max_dark_fraction=0.
             ids={r["scene_id"] for r in scene_review["windows"]}
             if not isinstance(scene_motion_limits,dict) or not set(scene_motion_limits)<=ids:raise ValueError("Invalid scene motion limits")
             for limits in scene_motion_limits.values():
-                if (not isinstance(limits,dict) or not limits or set(limits)-{"min_mean_change","max_mean_change","max_static_fraction","max_static_run","static_threshold","min_peak_change","max_peak_change","min_active_run","max_active_run"} or
-                    any(type(v) not in (int,float) or not isfinite(v) or not 0<=v<=1 for k,v in limits.items() if k not in ("max_static_run","min_active_run","max_active_run")) or
+                if (not isinstance(limits,dict) or not limits or set(limits)-{"min_mean_change","max_mean_change","max_static_fraction","max_static_run","static_threshold","min_peak_change","max_peak_change","min_active_run","max_active_run","action_windows"} or
+                    any(type(v) not in (int,float) or not isfinite(v) or not 0<=v<=1 for k,v in limits.items() if k not in ("max_static_run","min_active_run","max_active_run","action_windows")) or
                     any(type(limits[k]) is not int or limits[k]<0 for k in ("max_static_run","min_active_run","max_active_run") if k in limits) or
                     limits.get("min_mean_change",0)>limits.get("max_mean_change",1) or limits.get("min_peak_change",0)>limits.get("max_peak_change",1) or ("max_active_run" in limits and limits.get("min_active_run",0)>limits["max_active_run"])):
                     raise ValueError("Invalid scene motion limits")
+            if any("action_windows" in limits for limits in scene_motion_limits.values()):
+                options["scene_action_windows"]=[scene_motion_limits.get(r["scene_id"],{}).get("action_windows",[]) for r in scene_review["windows"]]
             if any("static_threshold" in limits for limits in scene_motion_limits.values()):
                 options["scene_static_thresholds"]=[scene_motion_limits.get(r["scene_id"],{}).get("static_threshold",.003) for r in scene_review["windows"]]
         if seam_boundaries is not None and (not isinstance(seam_boundaries,(list,tuple)) or list(seam_boundaries)!=authored):
@@ -462,7 +491,9 @@ def validate_render_delivery(path,*,width,height,frames,fps,max_dark_fraction=0.
             sid=authored["scene_id"];measured["scene_id"]=sid
             if scene_motion_limits is not None and sid in scene_motion_limits:
                 limit=scene_motion_limits[sid];value=measured["mean_change"]
-                if set(limit)=={"static_threshold"}:continue
+                for window in measured.get("action_windows",[]):
+                    if not window["passed"]:reasons.append("scene_action_window:"+sid+":"+str(window["start_frame"]))
+                if set(limit)<={"static_threshold","action_windows"}:continue
                 if value is None or measured["pairs"]!=measured["end_frame_exclusive"]-measured["start_frame"]-1 or not limit.get("min_mean_change",0)<=value<=limit.get("max_mean_change",1) or not limit.get("min_peak_change",0)<=measured["peak_change"]<=limit.get("max_peak_change",1) or measured["static_fraction"]>limit.get("max_static_fraction",1) or measured["max_static_run"]>limit.get("max_static_run",frames) or not limit.get("min_active_run",0)<=measured["max_active_run"]<=limit.get("max_active_run",frames):
                     reasons.append("scene_motion:"+sid)
     # Opt-in global freeze limit; intentional holds count toward the run.
