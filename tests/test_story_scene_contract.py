@@ -554,3 +554,37 @@ class SceneContractTests(unittest.TestCase):
         for bad in (True,1,97):
             with self.assertRaisesRegex(ValueError,"timeline budget"):scene_review_windows(long,max_job_frames=bad)
         print("Jobs: 3 -> 2, identical scene and audio sample windows")
+
+    def test_long_repair_job_budget_and_exact_reuse(self):
+        import tempfile,hashlib
+        from pathlib import Path
+        from video_engine.story_scene_contract import build_frame_scene_contract,scene_render_jobs,plan_scene_action_motion_limits,run_bounded_scene_action_repairs
+        contract=build_frame_scene_contract(["A"],[Scene(Shot("action",3),("A",))])
+        sid=contract["scenes"][0]["id"];jobs=scene_render_jobs(contract,max_frames_per_job=48)
+        self.assertEqual([j["frames"] for j in jobs],[48,24])
+        authored={sid:[{"start_frame":0,"end_frame_exclusive":72,"min_active_pairs":10}]}
+        with self.assertRaisesRegex(ValueError,"timeline job bounds"):plan_scene_action_motion_limits(jobs,authored)
+        self.assertEqual(plan_scene_action_motion_limits(jobs,authored,max_job_frames=48),plan_scene_action_motion_limits(scene_render_jobs(contract,max_frames_per_job=24),authored))
+        window={"scene_id":sid,"start_frame":2,"end_frame_exclusive":6,"causes":["static_run"]}
+        fail={"passed":False,"reasons":[f"scene_action_window:{sid}:2"],"action_repair_windows":[window]}
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);calls=[]
+            def record(p):return {"path":str(p),"fingerprint":{"schema_version":1,"bytes":p.stat().st_size,"sha256":hashlib.sha256(p.read_bytes()).hexdigest()}}
+            artifacts={}
+            for i,j in enumerate(jobs):
+                p=root/f"old{i}";p.write_bytes(f"old{i}".encode());artifacts[j["id"]]=record(p)
+            def render(job,attempt):
+                calls.append(job["id"]);p=root/"new";p.write_bytes(b"new");return record(p)
+            def snapshot(jid,value,attempt):
+                p=root/(jid+".copy");p.write_bytes(Path(value["path"]).read_bytes());return p
+            def assemble(clips,attempt):
+                self.assertEqual([r["frames"] for r in clips],[48,24])
+                self.assertEqual([Path(r["path"]).read_bytes() for r in clips],[b"new",b"old1"])
+                return {"published":True,"delivery":{"passed":True,"reasons":[],"action_repair_windows":[]}}
+            opts=dict(render_job=render,snapshot_job=snapshot,assemble_attempt=assemble,max_job_frames=48)
+            self.assertEqual(run_bounded_scene_action_repairs(jobs,fail,artifacts,max_rendered_frames=47,**opts)["status"],"frame_budget")
+            self.assertEqual(calls,[])
+            r=run_bounded_scene_action_repairs(jobs,fail,artifacts,max_rendered_frames=48,**opts)
+            self.assertEqual((r["status"],r["rendered_frames"],r["attempts"][0]["reused_jobs"]),("passed",48,1))
+            self.assertEqual(calls,[jobs[0]["id"]])
+            self.assertEqual(Path(artifacts[jobs[0]["id"]]["path"]).read_bytes(),b"old0")

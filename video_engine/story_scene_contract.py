@@ -909,13 +909,13 @@ def scene_review_windows(jobs,*,max_total_frames=768,sample_rate=48000,max_job_f
 
 
 
-def plan_scene_action_motion_limits(jobs,authored_windows,*,static_thresholds=None,max_total_frames=768):
+def plan_scene_action_motion_limits(jobs,authored_windows,*,static_thresholds=None,max_total_frames=768,max_job_frames=24):
     """Compile shot-local authored action/hold windows for the decoded quality gate.
 
     Frame ranges are half-open and local to their scene. Pair limits count
     transitions wholly inside each window, never its preceding seam.
     """
-    review=scene_review_windows(jobs,max_total_frames=max_total_frames)
+    review=scene_review_windows(jobs,max_total_frames=max_total_frames,max_job_frames=max_job_frames)
     scenes={r["scene_id"]:r for r in review["windows"]}
     if len(scenes)!=len(review["windows"]) or not isinstance(authored_windows,dict) or not authored_windows or not set(authored_windows)<=set(scenes):
         raise ValueError("Invalid authored action scenes")
@@ -946,7 +946,7 @@ def plan_scene_action_motion_limits(jobs,authored_windows,*,static_thresholds=No
     return {"scene_review":review,"scene_motion_limits":limits}
 
 
-def plan_scene_action_repair_jobs(jobs,repair_windows,*,context_frames=0,max_total_frames=768):
+def plan_scene_action_repair_jobs(jobs,repair_windows,*,context_frames=0,max_total_frames=768,max_job_frames=24):
     """Select original render jobs overlapping failed absolute scene windows.
 
     Output is a planning contract, not a rerender or a guarantee that cached
@@ -956,7 +956,7 @@ def plan_scene_action_repair_jobs(jobs,repair_windows,*,context_frames=0,max_tot
     """
     from itertools import islice
     if type(context_frames) is not int or not 0<=context_frames<=24:raise ValueError("Invalid repair context frames")
-    rows=list(islice(jobs,33));review=scene_review_windows(rows,max_total_frames=max_total_frames)
+    rows=list(islice(jobs,33));review=scene_review_windows(rows,max_total_frames=max_total_frames,max_job_frames=max_job_frames)
     scenes={r["scene_id"]:r for r in review["windows"]}
     if len(scenes)!=len(review["windows"]) or not isinstance(repair_windows,(list,tuple)) or len(repair_windows)>1024:raise ValueError("Invalid action repair windows")
     ids=[r.get("id") for r in rows]
@@ -990,7 +990,7 @@ def plan_scene_action_repair_jobs(jobs,repair_windows,*,context_frames=0,max_tot
             "selected_job_ids":selected,"unselected_job_ids":reused,"selected_frames":selected_frames,"unselected_frames":review["frames"]-selected_frames}
 
 
-def execute_scene_action_repair_jobs(jobs,repair_windows,artifacts,*,render_job,snapshot_job,context_frames=0,max_total_frames=768):
+def execute_scene_action_repair_jobs(jobs,repair_windows,artifacts,*,render_job,snapshot_job,context_frames=0,max_total_frames=768,max_job_frames=24):
     """Render selected jobs and prepare verified snapshots for ordered assembly.
 
     Trusted callbacks: render_job(job) creates a new artifact record; snapshot_job
@@ -1004,7 +1004,7 @@ def execute_scene_action_repair_jobs(jobs,repair_windows,artifacts,*,render_job,
     from itertools import islice
     if not callable(render_job) or not callable(snapshot_job):raise ValueError("Invalid repair callbacks")
     rows=list(islice(jobs,33))
-    plan=plan_scene_action_repair_jobs(rows,repair_windows,context_frames=context_frames,max_total_frames=max_total_frames)
+    plan=plan_scene_action_repair_jobs(rows,repair_windows,context_frames=context_frames,max_total_frames=max_total_frames,max_job_frames=max_job_frames)
     selected=set(plan["selected_job_ids"]);ids={r["id"] for r in rows}
     if not isinstance(artifacts,dict) or set(artifacts)!=ids:raise ValueError("Invalid repair artifact mapping")
     def record(value):
@@ -1090,7 +1090,7 @@ def select_localized_action_repair_windows(delivery):
     return selected
 
 
-def run_bounded_scene_action_repairs(jobs,initial_delivery,artifacts,*,render_job,snapshot_job,assemble_attempt,max_attempts=2,max_rendered_frames=48,context_frames=0,max_total_frames=768,use_localized_static_repairs=False):
+def run_bounded_scene_action_repairs(jobs,initial_delivery,artifacts,*,render_job,snapshot_job,assemble_attempt,max_attempts=2,max_rendered_frames=48,context_frames=0,max_total_frames=768,use_localized_static_repairs=False,max_job_frames=24):
     """Retry action-window-only failures within explicit attempt/frame budgets.
 
     Trusted callbacks receive a 1-based attempt number. Assembly must enforce the
@@ -1114,9 +1114,9 @@ def run_bounded_scene_action_repairs(jobs,initial_delivery,artifacts,*,render_jo
         if not isinstance(report,dict) or type(report.get("passed")) is not bool or not isinstance(report.get("reasons"),list) or any(not isinstance(s,str) or not s for s in report["reasons"]):
             raise ValueError("Invalid repair delivery report")
         windows=report.get("action_repair_windows",[])
-        plan=plan_scene_action_repair_jobs(rows,windows,context_frames=context_frames,max_total_frames=max_total_frames)
+        plan=plan_scene_action_repair_jobs(rows,windows,context_frames=context_frames,max_total_frames=max_total_frames,max_job_frames=max_job_frames)
         selected_windows=select_localized_action_repair_windows(report) if use_localized_static_repairs else windows
-        if selected_windows!=windows:plan=plan_scene_action_repair_jobs(rows,selected_windows,context_frames=context_frames,max_total_frames=max_total_frames)
+        if selected_windows!=windows:plan=plan_scene_action_repair_jobs(rows,selected_windows,context_frames=context_frames,max_total_frames=max_total_frames,max_job_frames=max_job_frames)
         if report["passed"] and (report["reasons"] or windows):
             raise ValueError("Inconsistent repair delivery report")
         expected={"scene_action_window:"+w["scene_id"]+":"+str(w["start_frame"]) for w in windows}
@@ -1133,7 +1133,7 @@ def run_bounded_scene_action_repairs(jobs,initial_delivery,artifacts,*,render_jo
         def render(row):
             record=render_job(row,attempt);replacements[row["id"]]=deepcopy(record);return record
         repair=execute_scene_action_repair_jobs(rows,selected_windows,current,render_job=render,
-            snapshot_job=lambda jid,record:snapshot_job(jid,record,attempt),context_frames=context_frames,max_total_frames=max_total_frames)
+            snapshot_job=lambda jid,record:snapshot_job(jid,record,attempt),context_frames=context_frames,max_total_frames=max_total_frames,max_job_frames=max_job_frames)
         total+=repair["selected_frames"]
         entry={"attempt":attempt,"selected_job_ids":repair["selected_job_ids"],"selected_frames":repair["selected_frames"],"reused_jobs":repair["reused_jobs"]}
         history.append(entry)
