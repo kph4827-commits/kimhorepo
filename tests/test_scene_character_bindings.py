@@ -101,3 +101,38 @@ class SceneCharacterBindingTests(unittest.TestCase):
             self.assertTrue(r["characters"]["character_a"]["glb_capabilities"]["rig_metadata_present"])
             with self.assertRaisesRegex(ValueError,"rig metadata"):
                 c.bind_scene_character_assets(d,self.contract,{**bindings,"character_b":broken["cache_key"]},require_rig_metadata=True)
+
+    def test_storycast_generation_and_cache_resume_once_per_identity(self):
+        from PIL import Image
+        calls=[]
+        def generate(req,root,ref):
+            calls.append(req["character_id"]);Image.new("RGB",(16,16),"blue").save(root/"front.png")
+        requests={cid:dict(prompt="original explorer",seed=i,model_id="local-fixture",views=["front"])
+                  for i,cid in enumerate(("character_a","character_b"))}
+        with tempfile.TemporaryDirectory() as d:
+            with patch.object(c,"_read_character_asset",wraps=c._read_character_asset) as read:
+                first=c.materialize_scene_character_assets(d,self.contract,requests,generators={"local-fixture":generate})
+                self.assertEqual(read.call_count,0)
+            self.assertEqual(calls,["character_a","character_b"])
+            self.assertEqual((first["generated_characters"],first["cache_hits"]),(2,0))
+            with patch.object(c,"_read_character_asset",wraps=c._read_character_asset) as read:
+                again=c.materialize_scene_character_assets(d,self.contract,requests,cache_only=True)
+                self.assertEqual(read.call_count,2)
+            self.assertEqual((again["generated_characters"],again["cache_hits"]),(0,2))
+            self.assertEqual(first["characters"],again["characters"])
+            self.assertNotIn(d,json.dumps(again))
+            with self.assertRaisesRegex(ValueError,"dimension mismatch"):
+                c.materialize_scene_character_assets(d,self.contract,requests,required_dimension="3d")
+            self.assertEqual(len(calls),2)
+
+    def test_storycast_cpu_preview_and_preflight(self):
+        requests={cid:dict(prompt="original explorer",seed=i,views=["front","side"])
+                  for i,cid in enumerate(("character_a","character_b"))}
+        with tempfile.TemporaryDirectory() as d:
+            from pathlib import Path
+            with self.assertRaisesRegex(ValueError,"Invalid scene character request"):
+                c.materialize_scene_character_assets(d,self.contract,{**requests,"character_b":{"seed":0}})
+            self.assertFalse(list(Path(d).iterdir()))
+            r=c.materialize_scene_character_assets(d,self.contract,requests,required_dimension="2d")
+            self.assertEqual(r["generated_characters"],2)
+            self.assertEqual(len(r["characters"]["character_a"]["assets"]),2)

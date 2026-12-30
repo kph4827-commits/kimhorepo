@@ -342,20 +342,16 @@ def materialize_character_assets(cache_root, character_id, prompt, seed, *,
         return result
 
 
-def bind_scene_character_assets(cache_root,scene_contract,bindings,*,max_total_asset_bytes=_MAX_ASSET_BYTES,required_dimension=None,require_rig_metadata=False):
-    """Resolve a storyboard's cast into a JSON-ready, verified asset plan.
-
-    Each used character is checked once regardless of scene count. The
-    artifact keys are stable, portable across a shared cache and do not
-    expose machine-specific paths. A 3D-only consumer can fail closed instead
-    of accidentally accepting procedural 2D previews. No story mutation occurs.
-    """
+def _validate_scene_asset_policy(max_total_asset_bytes,required_dimension,require_rig_metadata):
     if type(max_total_asset_bytes) is not int or not 1<=max_total_asset_bytes<=_MAX_ASSET_BYTES:
         raise ValueError("Invalid character scene byte budget")
     if type(require_rig_metadata) is not bool or (require_rig_metadata and required_dimension=="2d"):
         raise ValueError("Invalid required character rig policy")
     if required_dimension not in (None,"2d","3d"):
         raise ValueError("Invalid required character dimension")
+
+
+def _scene_character_rows(scene_contract,bindings):
     if (not isinstance(scene_contract,dict) or scene_contract.get("schema_version")!=1 or
             scene_contract.get("type")!="kimho_scene_contract" or not isinstance(bindings,dict)):
         raise ValueError("Invalid character scene contract")
@@ -379,9 +375,14 @@ def bind_scene_character_assets(cache_root,scene_contract,bindings,*,max_total_a
         scene_ids.add(sid);used.update(cast);rows.append({"scene_id":sid,"character_ids":list(cast)})
     if set(bindings)!=used:
         raise ValueError("Missing or unexpected character binding")
-    assets={};remaining=max_total_asset_bytes
+    return used,rows
+
+
+def _build_scene_character_plan(used,rows,load_bundle,*,max_total_asset_bytes,required_dimension,require_rig_metadata):
+    assets={};remaining=max_total_asset_bytes;cache_hits=0
     for cid in sorted(used):
-        bundle=_read_character_asset(cache_root,bindings[cid],remaining)
+        bundle=load_bundle(cid,remaining)
+        cache_hits+=bool(bundle["cache_hit"])
         if bundle["character_id"]!=cid:
             raise ValueError("Character asset ID mismatch")
         manifest=bundle["manifest"]
@@ -398,5 +399,53 @@ def bind_scene_character_assets(cache_root,scene_contract,bindings,*,max_total_a
             "scenes":rows,"verified_characters":len(assets),"asset_bytes":max_total_asset_bytes-remaining}
     if required_dimension is not None:result["required_dimension"]=required_dimension
     if require_rig_metadata:result["require_rig_metadata"]=True
+    return result,cache_hits
+
+
+
+def bind_scene_character_assets(cache_root,scene_contract,bindings,*,max_total_asset_bytes=_MAX_ASSET_BYTES,required_dimension=None,require_rig_metadata=False):
+    """Resolve a storyboard's cast into a JSON-ready, verified asset plan."""
+    _validate_scene_asset_policy(max_total_asset_bytes,required_dimension,require_rig_metadata)
+    used,rows=_scene_character_rows(scene_contract,bindings)
+    result,_=_build_scene_character_plan(used,rows,lambda cid,budget:_read_character_asset(cache_root,bindings[cid],budget),
+        max_total_asset_bytes=max_total_asset_bytes,required_dimension=required_dimension,require_rig_metadata=require_rig_metadata)
     return result
 
+
+def materialize_scene_character_assets(cache_root,scene_contract,requests,*,generators=None,cache_only=False,
+        max_total_asset_bytes=_MAX_ASSET_BYTES,required_dimension=None,require_rig_metadata=False,
+        lease_store=None,lease_owner=None):
+    """Generate or reuse one bundle per unique used character and return a portable scene plan.
+
+    requests maps declared IDs to prompt/seed and optional model settings.
+    generators maps model IDs to caller-supplied local, licensed adapters.
+    Already verified bundles are consumed once, not re-read by the binder.
+    Valid immutable entries survive a later character failure for safe retry.
+    """
+    _validate_scene_asset_policy(max_total_asset_bytes,required_dimension,require_rig_metadata)
+    used,rows=_scene_character_rows(scene_contract,requests)
+    if type(cache_only) is not bool or (generators is not None and (not isinstance(generators,dict) or
+            any(not isinstance(k,str) or not callable(v) for k,v in generators.items()))):
+        raise ValueError("Invalid scene generation settings")
+    generators=generators or {}
+    optional={"model_id","model_version","dimension","views","outfit_color","reference_path"}
+    for cid in used:
+        r=requests[cid]
+        if not isinstance(r,dict) or not {"prompt","seed"}<=r.keys() or r.keys()-({"prompt","seed"}|optional):
+            raise ValueError("Invalid scene character request")
+        model=r.get("model_id",_CPU_MODEL);dimension=r.get("dimension","2d")
+        _request(cid,r["prompt"],r["seed"],model_id=model,model_version=r.get("model_version","1"),
+                 dimension=dimension,views=r.get("views",_VIEWS),outfit_color=r.get("outfit_color"),reference_fingerprint=None)
+        if (required_dimension is not None and dimension!=required_dimension) or (require_rig_metadata and dimension!="3d"):
+            raise ValueError("Character asset dimension mismatch")
+        if model==_CPU_MODEL and (dimension!="2d" or r.get("reference_path") is not None or
+                                  r.get("model_version","1")!="1" or model in generators):
+            raise ValueError("CPU preview supports text-seeded 2D only")
+    def load(cid,budget):
+        r=requests[cid];model=r.get("model_id",_CPU_MODEL)
+        return materialize_character_assets(cache_root,cid,**r,generator=generators.get(model),
+                cache_only=cache_only,max_asset_bytes=budget,lease_store=lease_store,lease_owner=lease_owner)
+    plan,hits=_build_scene_character_plan(used,rows,load,max_total_asset_bytes=max_total_asset_bytes,
+        required_dimension=required_dimension,require_rig_metadata=require_rig_metadata)
+    plan.update(generated_characters=len(used)-hits,cache_hits=hits)
+    return plan
