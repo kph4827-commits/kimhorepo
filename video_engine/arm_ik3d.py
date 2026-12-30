@@ -1191,7 +1191,7 @@ def plan_shot_particle_camera_bounds(base_bounds_by_shot,windows,*,spark_radius_
     return {"schema_version":1,"frames":cursor,"shots":shots,"jobs":jobs}
 
 
-def summarize_motion_job_pose_bounds(contract,windows,*,padding=0.):
+def summarize_motion_job_pose_bounds(contract,windows,*,padding=0.,evaluated_bounds=None):
     """Compute per-job shoulder/elbow/hand AABBs in one pose-row scan.
 
     Packed rows are validated without expanding joint dictionaries. Windows
@@ -1200,6 +1200,7 @@ def summarize_motion_job_pose_bounds(contract,windows,*,padding=0.):
     """
     if type(padding) not in (int,float) or not isfinite(padding) or not 0<=padding<=100:raise ValueError("Invalid pose bounds padding")
     if not isinstance(contract,dict) or type(contract.get("fps")) is not int or not 24<=contract["fps"]<=60:raise ValueError("Invalid pose bounds FPS")
+    if evaluated_bounds is not None and (not isinstance(evaluated_bounds,(list,tuple)) or not 1<=len(evaluated_bounds)<=32):raise ValueError("Invalid evaluated pose bounds")
     results=[];checked=0
     for start,end,part in _segmented_motion_parts(contract,windows):
         if end-start>24:raise ValueError("Pose bounds job frame limit exceeded")
@@ -1222,5 +1223,15 @@ def summarize_motion_job_pose_bounds(contract,windows,*,padding=0.):
                 checked+=1
         box=[[v-padding for v in lo],[v+padding for v in hi]]
         for row in box:_validate_xyz(row)
+        if evaluated_bounds is not None:
+            if len(results)>=len(evaluated_bounds):raise ValueError("Invalid evaluated pose bounds coverage")
+            row=evaluated_bounds[len(results)]
+            if not isinstance(row,dict) or set(row)!={"start_frame","end_frame_exclusive","evaluated_pose_bounds"} or type(row["start_frame"]) is not int or type(row["end_frame_exclusive"]) is not int or (row["start_frame"],row["end_frame_exclusive"])!=(start,end):raise ValueError("Invalid evaluated pose bounds coverage")
+            bounds=row["evaluated_pose_bounds"]
+            if not isinstance(bounds,(list,tuple)) or len(bounds)!=2 or any(not isinstance(v,(list,tuple)) for v in bounds):raise ValueError("Invalid evaluated pose bounds")
+            for v in bounds:_validate_xyz(v)
+            if any(a>b for a,b in zip(*bounds)):raise ValueError("Invalid evaluated pose bounds")
+            box=[[min(a,b) for a,b in zip(box[0],bounds[0])],[max(a,b) for a,b in zip(box[1],bounds[1])]]
         results.append({"start_frame":start,"end_frame_exclusive":end,"character_bounds":box})
+    if evaluated_bounds is not None and len(results)!=len(evaluated_bounds):raise ValueError("Invalid evaluated pose bounds coverage")
     return {"schema_version":1,"jobs":results,"pose_rows_checked":checked}

@@ -385,3 +385,16 @@ class SegmentedHandContacts(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"job frame limit"):summarize_motion_job_pose_bounds(long,[(0,25)])
         packed["secondary_rows"][3][0]=float("nan")
         with self.assertRaisesRegex(ValueError,"Invalid 3D vector"):summarize_motion_job_pose_bounds(packed,windows)
+
+    def test_motion_bounds_union_with_verified_evaluated_mesh_extents(self):
+        from video_engine.arm_ik3d import summarize_motion_job_pose_bounds
+        p={"shoulder":[0,0,0],"elbow":[.5,0,0],"hand":[1,0,0],"clamped":False}
+        motion={"schema_version":1,"fps":24,"poses":[p]*4}
+        evaluated=[{"start_frame":0,"end_frame_exclusive":2,"evaluated_pose_bounds":[[-2,-1,0],[2,1,3]]},
+                   {"start_frame":2,"end_frame_exclusive":4,"evaluated_pose_bounds":[[-1,-2,-1],[1,2,2]]}]
+        result=summarize_motion_job_pose_bounds(motion,[(0,2),(2,4)],padding=.2,evaluated_bounds=evaluated)
+        self.assertEqual(result["jobs"][0]["character_bounds"],[[-2,-1,-.2],[2,1,3]])
+        self.assertEqual(result["jobs"][1]["character_bounds"],[[-1,-2,-1],[1.2,2,2]])
+        self.assertEqual(result["pose_rows_checked"],4)
+        with self.assertRaisesRegex(ValueError,"coverage"):
+            summarize_motion_job_pose_bounds(motion,[(0,2),(2,4)],evaluated_bounds=evaluated[::-1])
