@@ -234,9 +234,9 @@ def _glb_capabilities(data,*,skin_reader=None,morph_reader=None):
                 indices=jf.unpack_from(jr,i*js);weights=tuple(v/scale for v in wf.unpack_from(wr,i*ws))
                 if any(j>=len(joints) for j in indices) or any(not isfinite(v) or not 0<=v<=1 for v in weights) or abs(sum(weights)-1)>tolerance:return False
         return True
-    linked=set();joint_nodes=set()
+    linked=set();joint_nodes=set();skin_mesh_nodes={}
     if isinstance(nodes,list) and isinstance(skins,list):
-        for node in nodes:
+        for node_index,node in enumerate(nodes):
             if not isinstance(node,dict) or not index(node.get("mesh"),meshes) or not index(node.get("skin"),skins):continue
             mesh=meshes[node["mesh"]];skin=skins[node["skin"]]
             if not isinstance(mesh,dict) or not isinstance(skin,dict):continue
@@ -259,6 +259,7 @@ def _glb_capabilities(data,*,skin_reader=None,morph_reader=None):
                     (weight.get("componentType") in (5121,5123) and weight.get("normalized") is True)))
             if not all(skinned_primitive(p) for p in primitives):continue
             linked.add(node["skin"]);joint_nodes.update(joints)
+            if skin_reader is not None:skin_mesh_nodes.setdefault(node["skin"],[]).append(node_index)
             if skin_reader is not None:
                 key=(node["mesh"],node["skin"])
                 if key not in weight_checks:weight_checks[key]=all(check_primitive_weights(p,accessors,joints) for p in primitives)
@@ -461,10 +462,14 @@ def _glb_capabilities(data,*,skin_reader=None,morph_reader=None):
             scan_values+=width*count
             if fresh:output_cache.add(oi);output_values+=width*count
             if rotate:rotation_checks.add(mode)
-        joint_skins={};skin_assignments=0
+        joint_skins={};skin_assignments=0;verified_skin_mesh_nodes=[]
         if skin_reader is not None and linked and all_weights:
-            links=0
+            if len(linked)>4096:raise ValueError("Character linked skin count budget exceeded")
+            links=0;mesh_links=0
             for skin_index in sorted(linked):
+                mesh_ids=skin_mesh_nodes[skin_index];mesh_links+=len(mesh_ids)
+                if len(mesh_ids)>4096 or mesh_links>16384:raise ValueError("Character skin mesh membership budget exceeded")
+                verified_skin_mesh_nodes.append({"skin_index":skin_index,"mesh_node_ids":mesh_ids})
                 joints=skins[skin_index]["joints"];links+=len(joints)
                 if links>250000:raise ValueError("Character joint skin membership budget exceeded")
                 for node in joints:joint_skins.setdefault(node,[]).append(skin_index)
@@ -513,7 +518,7 @@ def _glb_capabilities(data,*,skin_reader=None,morph_reader=None):
             clip_skin_joint_channel_nodes.append([{"skin_index":i,"channels":by_skin[i]} for i in sorted(by_skin)])
             clip_interpolations.append(sorted({samplers[j].get("interpolation","LINEAR") for j in used}))
             clip_ranges.append({"start_seconds":min(a for a,b in spans),"end_seconds":max(b for a,b in spans)})
-        result["animation_timing"]={"schema_version":1,"clips":clip_ranges,"unique_time_accessors":len(time_cache),"time_keys_checked":checked_keys,"unique_output_accessors":len(output_cache),"output_values_checked":output_values,"output_scalar_values_read":scan_values,"rotation_quaternions_checked":quaternions_checked,"clip_channel_paths":clip_paths,"clip_channel_counts":clip_channel_counts,"clip_channel_nodes":clip_channel_nodes,"clip_interpolations":clip_interpolations,"clip_joint_channel_nodes":clip_joint_channel_nodes,"clip_skin_joint_channel_nodes":clip_skin_joint_channel_nodes}
+        result["animation_timing"]={"schema_version":1,"clips":clip_ranges,"unique_time_accessors":len(time_cache),"time_keys_checked":checked_keys,"unique_output_accessors":len(output_cache),"output_values_checked":output_values,"output_scalar_values_read":scan_values,"rotation_quaternions_checked":quaternions_checked,"clip_channel_paths":clip_paths,"clip_channel_counts":clip_channel_counts,"clip_channel_nodes":clip_channel_nodes,"clip_interpolations":clip_interpolations,"clip_joint_channel_nodes":clip_joint_channel_nodes,"clip_skin_joint_channel_nodes":clip_skin_joint_channel_nodes,"verified_skin_mesh_nodes":verified_skin_mesh_nodes}
     return result
 
 

@@ -317,7 +317,7 @@ class SceneCharacterBindingTests(unittest.TestCase):
             raw=Count(struct.pack("<6f",times[0],0,times[1],0,times[2],0)+struct.pack("<9f",*values))
             return _glb_capabilities(data,morph_reader=(raw,0)),raw.calls
         r,calls=check([.125,.25,.5])
-        self.assertEqual(r["animation_timing"],{"schema_version":1,"clips":[{"start_seconds":.125,"end_seconds":.5}]*2,"unique_time_accessors":1,"time_keys_checked":3,"unique_output_accessors":1,"output_values_checked":9,"output_scalar_values_read":9,"rotation_quaternions_checked":0,"clip_channel_paths":[["translation"],["translation"]],"clip_channel_counts":[2,1],"clip_channel_nodes":[{"translation":[0,1]},{"translation":[0]}],"clip_interpolations":[["LINEAR"],["LINEAR"]],"clip_joint_channel_nodes":[{},{}],"clip_skin_joint_channel_nodes":[[],[]]})
+        self.assertEqual(r["animation_timing"],{"schema_version":1,"clips":[{"start_seconds":.125,"end_seconds":.5}]*2,"unique_time_accessors":1,"time_keys_checked":3,"unique_output_accessors":1,"output_values_checked":9,"output_scalar_values_read":9,"rotation_quaternions_checked":0,"clip_channel_paths":[["translation"],["translation"]],"clip_channel_counts":[2,1],"clip_channel_nodes":[{"translation":[0,1]},{"translation":[0]}],"clip_interpolations":[["LINEAR"],["LINEAR"]],"clip_joint_channel_nodes":[{},{}],"clip_skin_joint_channel_nodes":[[],[]],"verified_skin_mesh_nodes":[]})
         self.assertEqual(calls,2) # one input chunk and one output chunk across three channels
         self.assertNotIn("animation_timing",_glb_capabilities(data))
         for times in ([0,0,.5],[0,.5,.25],[-.1,.25,.5],[0,float("nan"),.5]):
@@ -379,13 +379,16 @@ class SceneCharacterBindingTests(unittest.TestCase):
         self.assertEqual(timing["clip_channel_nodes"],[{"rotation":[0,1,3]}])
         self.assertEqual(timing["clip_joint_channel_nodes"],[{"rotation":[1,3]}])
         self.assertEqual(timing["clip_skin_joint_channel_nodes"],[[{"skin_index":0,"channels":{"rotation":[1]}},{"skin_index":1,"channels":{"rotation":[3]}}]])
+        self.assertEqual(timing["verified_skin_mesh_nodes"],[{"skin_index":0,"mesh_node_ids":[0]},{"skin_index":1,"mesh_node_ids":[2]}])
         self.assertEqual(timing["unique_output_accessors"],1)
         r=_glb_capabilities(data,morph_reader=(io.BytesIO(payload),0))
         self.assertEqual(r["animation_timing"]["clip_joint_channel_nodes"],[{}])
         self.assertEqual(r["animation_timing"]["clip_skin_joint_channel_nodes"],[[]])
+        self.assertEqual(r["animation_timing"]["verified_skin_mesh_nodes"],[])
         struct.pack_into("<f",payload,views[weight]["byteOffset"],.5)
         r=_glb_capabilities(data,skin_reader=(io.BytesIO(payload),0))
         self.assertFalse(r["skin_weights_valid"])
         self.assertEqual(r["animation_timing"]["clip_joint_channel_nodes"],[{}])
         self.assertEqual(r["animation_timing"]["clip_skin_joint_channel_nodes"],[[]])
+        self.assertEqual(r["animation_timing"]["verified_skin_mesh_nodes"],[])
 
