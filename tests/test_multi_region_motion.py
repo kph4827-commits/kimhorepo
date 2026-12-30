@@ -9,3 +9,28 @@ class MultiRegionTests(unittest.TestCase):
         for name,r in regions.items():self.assertEqual(result[name],region_motion_report([a,b],r))
     def test_invalid(self):
         with self.assertRaises(ValueError):multi_region_motion_report([], {})
+
+
+    def test_actual_encoded_face_motion_and_static_background_gate(self):
+        import tempfile,subprocess
+        from pathlib import Path
+        from unittest.mock import patch
+        from video_engine import decoded_quality as q
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)
+            for i in range(4):
+                im=Image.new("RGB",(64,64),"black")
+                if i%2:im.paste("white",(32,16,64,48))
+                im.save(p/f"f{i:02d}.png")
+            video=p/"blink.mp4"
+            subprocess.run(["ffmpeg","-nostdin","-v","error","-framerate","24","-i",str(p/"f%02d.png"),"-c:v","libx264","-crf","0","-pix_fmt","yuv420p",str(video)],check=True)
+            regions={"background":(0,0,.5,1),"expression":(.5,.25,1,.75)}
+            with patch.object(q,"_decode_rgb",wraps=q._decode_rgb) as decode:
+                r=q.inspect_multi_region_motion(video,regions,min_active_fraction={"expression":1},max_active_fraction={"background":0,"expression":1})
+                self.assertEqual(decode.call_count,1)
+            self.assertEqual(r["expression"]["active_pairs"],3)
+            self.assertTrue(r["expression"]["active_fraction_passed"])
+            self.assertEqual(r["background"]["active_pairs"],0)
+            self.assertTrue(r["background"]["active_fraction_passed"])
+            with self.assertRaisesRegex(ValueError,"Inverted"):
+                q.multi_region_motion_report([],regions,min_active_fraction={"expression":1},max_active_fraction={"expression":0})

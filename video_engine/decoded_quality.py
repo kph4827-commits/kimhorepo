@@ -495,11 +495,13 @@ class RegionDifferenceAccumulator:
         return {name:{"frames":count,"mean_change":total/(count-1),"peak_change":peak,
             "active_pairs":active,"active_fraction":active/(count-1)} for name,(total,peak,active) in self.stats.items()}
 
-def multi_region_motion_report(frames,regions,*,active_threshold=.003,min_active_fraction=None):
+def multi_region_motion_report(frames,regions,*,active_threshold=.003,min_active_fraction=None,max_active_fraction=None):
     """Evaluate named regions via one RGB difference pass."""
     from math import isfinite
     acc=RegionDifferenceAccumulator(regions,active_threshold=active_threshold)
-    if min_active_fraction is not None and (not isinstance(min_active_fraction,dict) or not set(min_active_fraction)<=set(regions) or any(type(v) not in (int,float) or not isfinite(v) or not 0<=v<=1 for v in min_active_fraction.values())):raise ValueError("Invalid region active fraction limits")
+    for limits in (min_active_fraction,max_active_fraction):
+        if limits is not None and (not isinstance(limits,dict) or not set(limits)<=set(regions) or any(type(v) not in (int,float) or not isfinite(v) or not 0<=v<=1 for v in limits.values())):raise ValueError("Invalid region active fraction limits")
+    if any(v>(max_active_fraction or {}).get(name,1) for name,v in (min_active_fraction or {}).items()):raise ValueError("Inverted region active fraction limits")
     previous=None;difference=None
     for image in frames:
         current=np.asarray(image if image.mode=="RGB" else image.convert("RGB"),dtype=np.uint8)
@@ -511,12 +513,16 @@ def multi_region_motion_report(frames,regions,*,active_threshold=.003,min_active
     if min_active_fraction is not None:
         for name,limit in min_active_fraction.items():
             result[name]["active_fraction_passed"]=result[name]["active_fraction"]>=limit
+    if max_active_fraction is not None:
+        for name,limit in max_active_fraction.items():
+            result[name]["max_active_fraction_passed"]=result[name]["active_fraction"]<=limit
+            result[name]["active_fraction_passed"]=result[name].get("active_fraction_passed",True) and result[name]["max_active_fraction_passed"]
     return result
 
-def inspect_multi_region_motion(path,regions,*,active_threshold=.003,max_pixels=3840*2160,min_active_fraction=None):
+def inspect_multi_region_motion(path,regions,*,active_threshold=.003,max_pixels=3840*2160,min_active_fraction=None,max_active_fraction=None):
     path,w,h,_=_metadata(path,max_pixels)
     with closing(_decode_rgb(path,w,h)) as decoded:
-        return multi_region_motion_report(decoded,regions,active_threshold=active_threshold,min_active_fraction=min_active_fraction)
+        return multi_region_motion_report(decoded,regions,active_threshold=active_threshold,min_active_fraction=min_active_fraction,max_active_fraction=max_active_fraction)
 
 class HoldDifferenceAccumulator:
     """Validate authored half-open freeze ranges using already computed RGB differences."""
