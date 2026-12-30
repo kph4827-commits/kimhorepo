@@ -522,3 +522,18 @@ class SceneContractTests(unittest.TestCase):
         self.assertEqual(select_localized_action_repair_windows(report),[source])
         evidence["min_active_pairs"]=9;source["causes"]=["static_run"]
         self.assertEqual(select_localized_action_repair_windows(report),[source])
+
+    def test_balanced_jobs_lower_peak_work_and_preserve_scene_timeline(self):
+        from video_engine.story_scene_contract import build_frame_scene_contract,scene_render_jobs
+        contract=build_frame_scene_contract(["A"],[Scene(Shot("first",25/24,camera="orbit"),("A",)),Scene(Shot("second",48/24),("A",))])
+        legacy=scene_render_jobs(contract,max_frames_per_job=24,min_frames_per_job=2,continuous_orbit=True)
+        balanced=scene_render_jobs(contract,max_frames_per_job=24,min_frames_per_job=2,continuous_orbit=True,balance_job_frames=True)
+        self.assertEqual([j["frames"] for j in legacy],[23,2,24,24])
+        self.assertEqual([j["frames"] for j in balanced],[13,12,24,24])
+        self.assertEqual(len(legacy),len(balanced))
+        self.assertEqual(sum(j["frames"] for j in balanced),73)
+        self.assertEqual([j["orbit_frame_offset"] for j in balanced[:2]],[0,13])
+        self.assertEqual([(j["start_frame"],j["end_frame_exclusive"]) for j in balanced],[(0,13),(13,25),(25,49),(49,73)])
+        self.assertEqual(legacy[2:],balanced[2:])
+        with self.assertRaisesRegex(ValueError,"balanced"):
+            scene_render_jobs(contract,balance_job_frames=1)

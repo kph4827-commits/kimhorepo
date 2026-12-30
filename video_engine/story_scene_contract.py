@@ -375,10 +375,11 @@ def recommend_scene_render_profile(contract,*,resolutions=((1920,1080),(1280,720
     raise ValueError("No render profile fits workload budgets")
 
 
-def scene_render_jobs(contract,*,max_frames_per_job=24,min_frames_per_job=1,max_jobs=100000,max_dialogue_windows=None,continuous_orbit=False,resolution=(96,96),samples=2,max_job_raw_rgb_bytes=None,max_job_pixel_samples=None,max_total_raw_rgb_bytes=None,max_total_pixel_samples=None):
+def scene_render_jobs(contract,*,max_frames_per_job=24,min_frames_per_job=1,max_jobs=100000,max_dialogue_windows=None,continuous_orbit=False,resolution=(96,96),samples=2,max_job_raw_rgb_bytes=None,max_job_pixel_samples=None,max_total_raw_rgb_bytes=None,max_total_pixel_samples=None,balance_job_frames=False):
     """Split scene intervals, optionally deriving the frame cap from per-job resource budgets."""
     from itertools import pairwise
     if type(continuous_orbit) is not bool:raise ValueError("Invalid continuous orbit setting")
+    if type(balance_job_frames) is not bool:raise ValueError("Invalid balanced job setting")
     if max_dialogue_windows is not None and (type(max_dialogue_windows) is not int or max_dialogue_windows<0):raise ValueError("Invalid dialogue window limit")
     if type(max_jobs) is not int or not 1<=max_jobs<=100000:raise ValueError("Invalid job count limit")
     if type(max_frames_per_job) is not int or not 1<=max_frames_per_job<=240:
@@ -421,9 +422,12 @@ def scene_render_jobs(contract,*,max_frames_per_job=24,min_frames_per_job=1,max_
         ordered=all(a["end_frame_exclusive"]<=b["start_frame"] for a,b in pairwise(timed))
         cue_index=0
         start=first
+        # Preserve chunk count, scene boundary and authored time. Balance
+        # only when requested, so legacy job identities remain unchanged.
+        equal,remainder=divmod(length,chunks)
         for index in range(chunks):
             remaining=chunks-index-1
-            end=min(start+max_frames_per_job,last-remaining*min_frames_per_job)
+            end=start+equal+int(index<remainder) if balance_job_frames else min(start+max_frames_per_job,last-remaining*min_frames_per_job)
             windows=[];pending=list(unmapped) if index==0 else []
             if ordered:
                 while cue_index<len(timed) and timed[cue_index]["end_frame_exclusive"]<=start:cue_index+=1
