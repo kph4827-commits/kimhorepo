@@ -80,6 +80,7 @@ class SceneCharacterBindingTests(unittest.TestCase):
                                  {"buffer":0,"byteOffset":48,"byteLength":48}],
                   "buffers":[{"byteLength":96}],"scene":0,"scenes":[{"nodes":[0,1]}]}
             if req["seed"]==2:data["nodes"][0]["skin"]=3
+            if req["seed"]==14:data["nodes"].append({"mesh":0,"skin":999})
             if req["seed"]==3:data["accessors"][2]["count"]=2
             if req["seed"]==4:data["bufferViews"][2]["byteOffset"]=60
             if req["seed"]==7:data["nodes"][0]["children"]=[1];data["nodes"][1]["children"]=[0]
@@ -115,6 +116,15 @@ class SceneCharacterBindingTests(unittest.TestCase):
                 c.materialize_character_assets(d,"character_a","explorer",13,**opts,require_rig_metadata=True,require_skin_weights=True,required_skin_mesh_nodes=wrong)
             with self.assertRaises(FileNotFoundError):
                 c.materialize_character_assets(d,"character_a","explorer",13,**opts,cache_only=True,require_rig_metadata=True,require_skin_weights=True)
+            # One valid mesh cannot hide a second malformed skinned mesh.
+            with self.assertRaisesRegex(ValueError,"skin weights"):
+                c.materialize_character_assets(d,"character_a","explorer",14,**opts,require_rig_metadata=True,require_skin_weights=True)
+            with self.assertRaises(FileNotFoundError):
+                c.materialize_character_assets(d,"character_a","explorer",14,**opts,cache_only=True,require_rig_metadata=True,require_skin_weights=True)
+            permissive=c.materialize_character_assets(d,"character_a","explorer",14,**opts)
+            self.assertTrue(permissive["glb_capabilities"]["rig_metadata_present"])
+            with self.assertRaisesRegex(ValueError,"skin weights"):
+                c.materialize_character_assets(d,"character_a","explorer",14,**opts,cache_only=True,require_rig_metadata=True,require_skin_weights=True)
             b=c.materialize_character_assets(d,"character_b","mechanic",1,**opts)
             broken=c.materialize_character_assets(d,"character_b","mechanic",2,**opts)
             self.assertEqual(a["glb_capabilities"]["joint_node_count"],1)
@@ -431,3 +441,10 @@ class SceneCharacterBindingTests(unittest.TestCase):
         self.assertFalse(invalid["skin_weights_valid"])
         self.assertEqual(invalid["skin_weight_payloads_checked"],2)
         self.assertEqual(invalid["verified_skin_mesh_nodes"],[])
+        self.assertEqual(invalid["unverified_skin_mesh_node_ids"],[3])
+        data["skins"][1]["joints"]=[4,5]
+        data["nodes"].append({"mesh":0,"skin":99})
+        partial=_glb_capabilities(data,skin_reader=(io.BytesIO(payload),0))
+        self.assertFalse(partial["skin_weights_valid"])
+        self.assertEqual(partial["unverified_skin_mesh_node_ids"],[6])
+        self.assertEqual(partial["skin_weight_vertices_checked"],3)

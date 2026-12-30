@@ -241,9 +241,10 @@ def _glb_capabilities(data,*,skin_reader=None,morph_reader=None):
         if key not in weight_payload_checks:
             weight_payload_checks[key]=check_primitive_weights(primitive,accessors,joints)
         return weight_payload_checks[key]
-    linked=set();joint_nodes=set();skin_mesh_nodes={}
+    linked=set();joint_nodes=set();skin_mesh_nodes={};declared_skin_nodes=set();verified_skin_nodes=set()
     if isinstance(nodes,list) and isinstance(skins,list):
         for node_index,node in enumerate(nodes):
+            if skin_reader is not None and isinstance(node,dict) and "skin" in node:declared_skin_nodes.add(node_index)
             if not isinstance(node,dict) or not index(node.get("mesh"),meshes) or not index(node.get("skin"),skins):continue
             mesh=meshes[node["mesh"]];skin=skins[node["skin"]]
             if not isinstance(mesh,dict) or not isinstance(skin,dict):continue
@@ -271,6 +272,7 @@ def _glb_capabilities(data,*,skin_reader=None,morph_reader=None):
                 key=(node["mesh"],node["skin"])
                 if key not in weight_checks:weight_checks[key]=all(verify_primitive_weight_payload(p,accessors,joints) for p in primitives)
                 all_weights &= weight_checks[key]
+                if weight_checks[key]:verified_skin_nodes.add(node_index)
     # Named shape targets use the conventional glTF extras.targetNames.
     # Only expose names when every primitive has compatible dense POSITION
     # morph accessor metadata. No semantic facial-expression claim.
@@ -391,10 +393,15 @@ def _glb_capabilities(data,*,skin_reader=None,morph_reader=None):
                 morph_meshes+=1;morph_names.update(names)
     result={"schema_version":1,"mesh_count":len(meshes),"linked_skin_count":len(linked),"joint_node_count":len(joint_nodes),"rig_metadata_present":bool(linked),"rig_node_hierarchy_valid":hierarchy_valid,"morph_mesh_count":morph_meshes,"morph_target_names":sorted(morph_names)}
     if morph_reader is not None:result.update(morph_payload_valid=bool(morph_meshes),morph_accessors_checked=len(target_payloads),morph_vertices_checked=sum(accessors[i]["count"] for i in target_payloads),base_position_accessors_checked=len(base_payloads),base_position_vertices_checked=sum(accessors[i]["count"] for i in base_payloads),base_shading_accessors_checked=len(base_shading_payloads),base_shading_vertices_checked=sum(accessors[i]["count"] for i in base_shading_payloads),unique_payload_accessors_checked=len(checked_morphs),base_shading_pairs_checked=len(checked_shading_pairs),base_shading_pair_vertices_checked=checked_shading_vertices,morph_payload_bytes_read=payload_bytes_read)
-    if skin_reader is not None:result.update(skin_weights_valid=bool(linked) and all_weights,skin_weight_vertices_checked=checked_vertices,skin_weight_payloads_checked=len(weight_payload_checks),bind_matrices_checked=checked_matrices)
+    if skin_reader is not None:
+        unverified=declared_skin_nodes-verified_skin_nodes
+        if len(declared_skin_nodes)>16384:raise ValueError("Character skin mesh membership budget exceeded")
+        # A valid mesh must not conceal an additional malformed skinned node.
+        # Strict validation fails closed; permissive metadata remains intact.
+        result.update(skin_weights_valid=bool(linked) and all_weights and not unverified,skin_weight_vertices_checked=checked_vertices,skin_weight_payloads_checked=len(weight_payload_checks),bind_matrices_checked=checked_matrices,unverified_skin_mesh_node_ids=sorted(unverified))
     verified_skin_mesh_nodes=[]
     if skin_reader is not None:
-        if linked and all_weights:
+        if result["skin_weights_valid"]:
             if len(linked)>4096:raise ValueError("Character linked skin count budget exceeded")
             mesh_links=0
             for skin_index in sorted(linked):
