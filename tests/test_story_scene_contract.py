@@ -196,3 +196,19 @@ class SceneContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"matching asset"):bind(initial,{**carry,"asset_key":"b"*64})
         with self.assertRaisesRegex(ValueError,"Conflicting"):bind(initial,{**carry,"clip_frames":51})
         with self.assertRaisesRegex(ValueError,"continuation"):bind(initial,{**carry,"animation_offset_frames":0})
+
+    def test_verified_asset_timing_derives_clip_length_before_jobs(self):
+        from video_engine.story_scene_contract import build_frame_scene_contract,scene_render_jobs,bind_scene_expression_jobs
+        contract=build_frame_scene_contract(["A"],[Scene(Shot("one",1),("A",))])
+        cid=contract["characters"][0]["id"];sid=contract["scenes"][0]["id"]
+        jobs=scene_render_jobs(contract,max_frames_per_job=12);asset="a"*64
+        row={"asset_key":asset,"animation_offset_frames":1}
+        timing={"schema_version":1,"clips":[{"start_seconds":.125,"end_seconds":1.125}],"unique_time_accessors":1,"time_keys_checked":2}
+        def bind(r,t):
+            return bind_scene_expression_jobs(contract,jobs,{cid:{}},{},animation_bindings={sid:{cid:r}},animation_asset_timing=t)
+        result=bind(row,{asset:timing})
+        self.assertEqual([result["animation_jobs"][j["id"]][cid]["animation_offset_frames"] for j in jobs],[1,13])
+        with self.assertRaisesRegex(ValueError,"exceeds clip length"):bind({**row,"animation_offset_frames":2},{asset:timing})
+        with self.assertRaisesRegex(ValueError,"differs from verified"):bind({**row,"clip_frames":26},{asset:timing})
+        with self.assertRaisesRegex(ValueError,"Missing verified"):bind(row,{"b"*64:timing})
+        with self.assertRaisesRegex(ValueError,"single-clip"):bind(row,{asset:{**timing,"clips":timing["clips"]*2}})

@@ -384,7 +384,7 @@ def scene_render_jobs(contract,*,max_frames_per_job=24,min_frames_per_job=1,max_
     return jobs
 
 
-def bind_scene_expression_jobs(contract,jobs,requests,expressions,*,max_track_samples=24576,animation_bindings=None):
+def bind_scene_expression_jobs(contract,jobs,requests,expressions,*,max_track_samples=24576,animation_bindings=None,animation_asset_timing=None):
     """Attach per-character shot-local expressions to existing render job IDs.
 
     Compile each used character/shot track once, then slice exact existing
@@ -394,6 +394,7 @@ def bind_scene_expression_jobs(contract,jobs,requests,expressions,*,max_track_sa
     animation start; job-local offsets are derived without copying the tracks.
     Optional clip_frames rejects shot overruns before compiling expressions.
     continue_previous derives offsets from an adjacent matching character asset.
+    Optional verified asset timing map derives clip lengths once per asset at scene fps.
     """
     if (not isinstance(contract,dict) or type(contract.get("schema_version")) is not int or contract["schema_version"]!=1 or
         type(contract.get("fps")) is not int or not 24<=contract["fps"]<=60 or
@@ -412,7 +413,26 @@ def bind_scene_expression_jobs(contract,jobs,requests,expressions,*,max_track_sa
             raise ValueError("Invalid expression scene timeline")
         scenes[scene["id"]]=scene;cursor=scene["end_frame_exclusive"]
     if cursor!=contract["frame_count"] or not set(expressions)<=set(scenes):raise ValueError("Invalid expression scene mapping")
-    bindings={}
+    bindings={};verified_lengths={}
+    if animation_asset_timing is not None:
+        from math import isfinite,ceil,floor
+        if animation_bindings is None or not isinstance(animation_asset_timing,dict) or not 1<=len(animation_asset_timing)<=4096:
+            raise ValueError("Invalid animation asset timing map")
+        for key,timing in animation_asset_timing.items():
+            if (not isinstance(key,str) or len(key)!=64 or any(c not in "0123456789abcdef" for c in key) or
+                not isinstance(timing,dict) or type(timing.get("schema_version")) is not int or timing["schema_version"]!=1 or
+                type(timing.get("unique_time_accessors")) is not int or not 1<=timing["unique_time_accessors"]<=4096 or
+                type(timing.get("time_keys_checked")) is not int or not 1<=timing["time_keys_checked"]<=250000 or
+                not isinstance(timing.get("clips"),list) or len(timing["clips"])!=1):
+                raise ValueError("Invalid single-clip asset timing")
+            clip=timing["clips"][0]
+            if not isinstance(clip,dict) or set(clip)!={"start_seconds","end_seconds"}:raise ValueError("Invalid animation clip time range")
+            a,b=clip["start_seconds"],clip["end_seconds"]
+            if any(type(x) not in (int,float) or not isfinite(x) or not 0<=x<=1000000 for x in (a,b)) or a>b:
+                raise ValueError("Invalid animation clip time range")
+            length=floor(b*fps)-ceil(a*fps)+1
+            if not 1<=length<=100001:raise ValueError("Invalid derived clip length")
+            verified_lengths[key]=length
     if animation_bindings is not None:
         if not isinstance(animation_bindings,dict) or not set(animation_bindings)<=set(scenes):
             raise ValueError("Invalid animation scene mapping")
@@ -436,6 +456,12 @@ def bind_scene_expression_jobs(contract,jobs,requests,expressions,*,max_track_sa
                 length=row.get("clip_frames")
                 if "clip_frames" in row and (type(length) is not int or not 1<=length<=100001):
                     raise ValueError("Invalid animation clip length")
+                if animation_asset_timing is not None:
+                    key=row["asset_key"]
+                    if key not in verified_lengths:raise ValueError("Missing verified animation asset timing")
+                    verified=verified_lengths[key]
+                    if length is not None and length!=verified:raise ValueError("Authored clip length differs from verified timing")
+                    length=verified
                 if carry:
                     prior=previous.get(cid)
                     if prior is None or prior["asset_key"]!=row["asset_key"]:raise ValueError("Animation continuation requires adjacent matching asset")
