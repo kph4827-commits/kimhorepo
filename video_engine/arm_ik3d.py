@@ -895,3 +895,45 @@ def plan_segmented_contact_effects(contract,windows,*,radius=.12,max_events=64,d
             if end-start>1:keys.append({"frame":end-1,"intensity_milli":0})
             vfx[-1]["intensity_keys"]=keys
     return {"schema_version":1,"fps":contacts["fps"],"frames":contacts["frames"],"checked_pairs":contacts["checked_pairs"],"audio_events":audio,"vfx_events":vfx}
+
+
+def sample_contact_particles(plan,frame,*,particles_per_event=8,speed=3.,gravity=9.81,max_particles=512):
+    """Sample scene-bounded original sparks at one frame, without collision rescans.
+
+    Stable golden-angle directions give reproducible trajectories on CPU.
+    Uses the existing intensity envelope (linear decay), world-unit speed and
+    gravity along -Z. The output is renderer-ready data, not rendered pixels.
+    """
+    if (not isinstance(plan,dict) or type(plan.get("schema_version")) is not int or plan["schema_version"]!=1 or
+        type(plan.get("fps")) is not int or not 24<=plan["fps"]<=60 or type(plan.get("frames")) is not int or
+        type(frame) is not int or not 0<=frame<plan["frames"] or
+        type(particles_per_event) is not int or not 1<=particles_per_event<=32 or
+        type(max_particles) is not int or not 1<=max_particles<=2048 or
+        any(type(x) not in (int,float) or not isfinite(x) or not 0<=x<=1000 for x in (speed,gravity))):
+        raise ValueError("Invalid contact particle sampling settings")
+    events=plan.get("vfx_events")
+    if not isinstance(events,list) or len(events)>64:raise ValueError("Invalid contact particle events")
+    rows=[];seen=set()
+    for e in events:
+        if not isinstance(e,dict) or not isinstance(e.get("id"),str) or not 1<=len(e["id"])<=128 or e["id"] in seen:
+            raise ValueError("Invalid contact particle event identity")
+        seen.add(e["id"])
+        a,b=e.get("start_frame"),e.get("end_frame_exclusive")
+        strength=e.get("intensity_milli",1000)
+        pos=e.get("position")
+        if (type(a) is not int or type(b) is not int or not 0<=a<b<=plan["frames"] or b-a>24 or
+            type(strength) is not int or not 0<=strength<=1000 or not isinstance(pos,(list,tuple))):
+            raise ValueError("Invalid contact particle event")
+        _validate_xyz(pos)
+        if not a<=frame<b:continue
+        opacity=strength if b-a==1 else (strength*(b-1-frame)+(b-a-1)//2)//(b-a-1)
+        if not opacity:continue
+        if len(rows)+particles_per_event>max_particles:raise ValueError("Contact particle budget exceeded")
+        t=(frame-a)/plan["fps"];velocity_radius=speed*strength/1000
+        for i in range(particles_per_event):
+            z=1-2*(i+.5)/particles_per_event;r=sqrt(max(0.,1-z*z));angle=i*pi*(3-sqrt(5))
+            delta=(r*cos(angle),r*sin(angle),z)
+            point=[pos[k]+velocity_radius*t*delta[k] for k in range(3)]
+            point[2]-=.5*gravity*t*t
+            rows.append({"event_id":e["id"],"particle":i,"position":point,"opacity_milli":opacity})
+    return {"schema_version":1,"frame":frame,"fps":plan["fps"],"particles":rows}

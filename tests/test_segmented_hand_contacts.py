@@ -64,3 +64,19 @@ class SegmentedHandContacts(unittest.TestCase):
         single=plan_segmented_contact_effects(c,[(0,2),(2,4)],radius=.2,duration_frames=1,include_vfx_envelope=True)
         self.assertEqual(single["vfx_events"][0]["intensity_keys"],[{"frame":0,"intensity_milli":1000}])
         with self.assertRaises(ValueError):plan_segmented_contact_effects(c,[(0,2),(2,4)],include_vfx_envelope=1)
+
+    def test_particle_tracks_move_decay_and_do_not_cross_cut(self):
+        from video_engine.arm_ik3d import plan_segmented_contact_effects,sample_contact_particles
+        def rows(xs):return [dict(shoulder=[0,0,0],elbow=[0,0,0],hand=[x,0,0],clamped=False) for x in xs]
+        c=pack_motion_contract(dict(schema_version=1,fps=24,poses=rows([-1,1,1,1,1,1]),secondary_poses=rows([1,-1,-1,-1,-1,-1])))
+        p=plan_segmented_contact_effects(c,[(0,4),(4,6)],radius=.2,include_vfx_envelope=True,duration_frames=4,reference_impact_speed=192)
+        first=sample_contact_particles(p,0,particles_per_event=4)
+        next_frame=sample_contact_particles(p,1,particles_per_event=4)
+        self.assertEqual(len(first["particles"]),4)
+        self.assertEqual(first["particles"][0]["position"],[0.,0.,0.])
+        self.assertNotEqual(next_frame["particles"][0]["position"],[0.,0.,0.])
+        self.assertEqual((first["particles"][0]["opacity_milli"],next_frame["particles"][0]["opacity_milli"]),(500,333))
+        self.assertEqual(next_frame,sample_contact_particles(p,1,particles_per_event=4))
+        self.assertEqual(sample_contact_particles(p,3)["particles"],[])
+        self.assertEqual(sample_contact_particles(p,4)["particles"],[])
+        with self.assertRaisesRegex(ValueError,"budget"):sample_contact_particles(p,0,max_particles=2)
