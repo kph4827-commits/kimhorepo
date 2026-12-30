@@ -231,3 +231,21 @@ class SegmentedHandContacts(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"spark radius fraction"):
                 merge_particle_camera_bounds(base,[r],spark_radius_fraction=bad)
 
+    def test_faded_spark_bounds_use_measured_peak_opacity(self):
+        from video_engine.arm_ik3d import summarize_contact_particle_bounds,merge_particle_camera_bounds
+        base=[[-1,-1,-1],[1,1,1]]
+        row={"schema_version":1,"fps":24,"frame":0,"particles":[{"position":[3,0,0],"opacity_milli":250},{"position":[100,0,0],"opacity_milli":0}]}
+        window={"schema_version":1,"fps":24,"start_frame":0,"end_frame_exclusive":1,"particle_frames":[row]}
+        legacy=summarize_contact_particle_bounds(window)
+        measured=summarize_contact_particle_bounds(window,include_peak_opacity=True)
+        self.assertEqual(measured["peak_opacity_milli"],250)
+        self.assertEqual(measured["bounds"],legacy["bounds"])
+        a=merge_particle_camera_bounds(base,[legacy],spark_radius_fraction=.04)
+        b=merge_particle_camera_bounds(base,[measured],spark_radius_fraction=.04)
+        self.assertLess(b["spark_radius_padding"],a["spark_radius_padding"])
+        self.assertAlmostEqual(b["spark_radius_padding"],.02*max(v-u for u,v in zip(*b["camera_bounds"])))
+        self.assertEqual(merge_particle_camera_bounds(base,[measured,legacy],spark_radius_fraction=.04)["spark_radius_padding"],a["spark_radius_padding"])
+        for bad in (True,-1,0,1001):
+            with self.assertRaisesRegex(ValueError,"peak opacity"):
+                merge_particle_camera_bounds(base,[{**measured,"peak_opacity_milli":bad}],spark_radius_fraction=.04)
+
