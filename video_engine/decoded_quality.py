@@ -660,11 +660,12 @@ def compare_audio_waveform(path,reference_path,*,sample_rate,total_samples,chann
         if not isinstance(w,(tuple,list)) or len(w)!=2 or any(type(v) is not int for v in w) or not last<=w[0]<w[1]<=total_samples:raise ValueError("Invalid ordered waveform segment")
         last=w[1]
     def decode(p):
-        p=Path(p).resolve(strict=True)
         raw=subprocess.check_output(["ffmpeg","-nostdin","-v","error","-i",str(p),"-map","0:a:0","-af",f"aresample={sample_rate},atrim=end_sample={total_samples}","-ac",str(channels),"-ar",str(sample_rate),"-f","s16le","-"],timeout=timeout)
         if len(raw)!=2*channels*total_samples:raise ValueError("Decoded waveform sample count mismatch")
         return np.frombuffer(raw,dtype="<i2")
-    a,b=decode(path),decode(reference_path)
+    path=Path(path).resolve(strict=True);reference_path=Path(reference_path).resolve(strict=True)
+    a=decode(path);same=path==reference_path
+    b=a if same else decode(reference_path)
     def new():return [0.,0.,0.,0.,0.,0,0,None]
     total=new();per=[new() for _ in windows]
     # Partition the same decoded sample pairs at segment boundaries, so each
@@ -694,7 +695,7 @@ def compare_audio_waveform(path,reference_path,*,sample_rate,total_samples,chann
             result["peak_error_location"]=None if peak_index is None else {"sample_frame":peak_index//channels,"channel":peak_index%channels}
         return result
     result=report(total,max_rms_error,min_similarity,max_peak_error)
-    result.update(sample_frames=total_samples,channels=channels,decoded_pcm_bytes=4*channels*total_samples)
+    result.update(sample_frames=total_samples,channels=channels,decoded_pcm_bytes=2*channels*total_samples*(1 if same else 2),decoded_streams=1 if same else 2)
     if segment_windows is not None:
         result["segments"]=[{"start_sample":w[0],"end_sample_exclusive":w[1],**report(acc,*limits)} for w,acc,limits in zip(windows,per,effective_limits)]
         result["passed"]&=all(r["passed"] for r in result["segments"])
