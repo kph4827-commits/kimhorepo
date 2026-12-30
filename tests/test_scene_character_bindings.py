@@ -86,13 +86,14 @@ class SceneCharacterBindingTests(unittest.TestCase):
             if req["seed"]==8:data["skins"][0]["skeleton"]=0
             if req["seed"]==9:data["skins"][0]["inverseBindMatrices"]=2
             extra=b""
-            if req["seed"] in (10,11):
+            if req["seed"] in (10,11,12):
                 data["skins"][0]["inverseBindMatrices"]=3
                 data["accessors"].append({"bufferView":3,"componentType":5126,"count":1,"type":"MAT4"})
                 data["bufferViews"].append({"buffer":0,"byteOffset":96,"byteLength":64})
                 data["buffers"][0]["byteLength"]=160
                 mat=[1. if i%5==0 else 0. for i in range(16)]
                 if req["seed"]==11:mat[0]=float("nan")
+                if req["seed"]==12:mat[0]=0.
                 extra=struct.pack("<16f",*mat)
             raw=json.dumps(data).encode();raw+=b" "*(-len(raw)%4)
             indices=bytes([2]+[0]*11) if req["seed"]==5 else bytes(12)
@@ -121,8 +122,9 @@ class SceneCharacterBindingTests(unittest.TestCase):
                     c.materialize_character_assets(d,"character_b","mechanic",seed,**opts,require_rig_metadata=True,require_skin_weights=True)
             valid=c.materialize_character_assets(d,"character_b","mechanic",10,**opts,require_rig_metadata=True,require_skin_weights=True)
             self.assertEqual(valid["glb_capabilities"]["bind_matrices_checked"],1)
-            with self.assertRaisesRegex(ValueError,"rig metadata"):
-                c.materialize_character_assets(d,"character_b","mechanic",11,**opts,require_rig_metadata=True,require_skin_weights=True)
+            for seed in (11,12):
+                with self.assertRaisesRegex(ValueError,"rig metadata"):
+                    c.materialize_character_assets(d,"character_b","mechanic",seed,**opts,require_rig_metadata=True,require_skin_weights=True)
             bindings={"character_a":a["cache_key"],"character_b":b["cache_key"]}
             with patch.object(c,"_glb_capabilities",wraps=c._glb_capabilities) as check:
                 r=c.bind_scene_character_assets(d,self.contract,bindings,require_rig_metadata=True,require_skin_weights=True)
@@ -191,3 +193,25 @@ class SceneCharacterBindingTests(unittest.TestCase):
             r=c.materialize_scene_character_assets(d,self.contract,requests,required_dimension="2d")
             self.assertEqual(r["generated_characters"],2)
             self.assertEqual(len(r["characters"]["character_a"]["assets"]),2)
+
+    def test_expected_reference_fingerprint_rejects_mismatched_local_reference(self):
+        from PIL import Image
+        from pathlib import Path
+        from video_engine.stage_artifact import fingerprint_stage_artifact
+        calls=[]
+        def fixture(req,root,ref):
+            calls.append(req["character_id"])
+            with Image.open(ref) as img:img.save(root/"front.png")
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d);ref=p/"ref.png";Image.new("RGB",(16,16),"blue").save(ref)
+            fp=fingerprint_stage_artifact(ref,max_bytes=16*1024*1024)
+            opts=dict(model_id="local-ref-fixture",views=["front"],reference_path=ref,expected_reference_fingerprint=fp,generator=fixture)
+            first=c.materialize_character_assets(p/"cache","character_a","original",1,**opts)
+            cached=c.materialize_character_assets(p/"cache","character_a","original",1,**opts)
+            self.assertTrue(cached["cache_hit"]);self.assertEqual(first["cache_key"],cached["cache_key"])
+            with self.assertRaisesRegex(ValueError,"fingerprint mismatch"):
+                c.materialize_character_assets(p/"cache","character_a","original",1,**{**opts,"expected_reference_fingerprint":{**fp,"schema_version":True}})
+            Image.new("RGB",(16,16),"red").save(ref)
+            with self.assertRaisesRegex(ValueError,"fingerprint mismatch"):
+                c.materialize_character_assets(p/"cache","character_a","original",1,**opts)
+            self.assertEqual(calls,["character_a"])

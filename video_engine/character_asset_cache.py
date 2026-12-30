@@ -169,6 +169,17 @@ def _glb_capabilities(data,*,skin_reader=None):
                 enter[j]=clock;clock+=1
                 stack.append((j,True))
                 stack.extend((child,False) for child in reversed(nodes[j].get("children",[])))
+    def invertible(matrix):
+        if not all(isfinite(v) for v in matrix):return False
+        # glTF matrices are column-major. Affine transform last row is
+        # (0,0,0,1). Normalize each spatial row before testing determinant
+        # so valid small-unit rigs are not rejected just by their scale.
+        if any(abs(matrix[i])>1e-6 for i in (3,7,11)) or abs(matrix[15]-1)>1e-6:return False
+        rows=[(matrix[i],matrix[i+4],matrix[i+8]) for i in range(3)]
+        scales=[max(map(abs,row)) for row in rows]
+        if not all(scales):return False
+        (a,b,c),(d,e,f),(g,h,i)=[tuple(x/k for x in row) for row,k in zip(rows,scales)]
+        return abs(a*(e*i-f*h)-b*(d*i-f*g)+c*(d*h-e*g))>1e-8
     matrix_checks={};checked_matrices=0
     def check_matrices(i,a):
         nonlocal checked_matrices
@@ -181,7 +192,7 @@ def _glb_capabilities(data,*,skin_reader=None):
         for offset in range(0,a["count"],1024):
             n=min(1024,a["count"]-offset)
             stream.seek(start+offset*stride);raw=stream.read((n-1)*stride+64)
-            if len(raw)!=(n-1)*stride+64 or any(not all(isfinite(v) for v in struct.unpack_from("<16f",raw,k*stride)) for k in range(n)):
+            if len(raw)!=(n-1)*stride+64 or any(not invertible(struct.unpack_from("<16f",raw,k*stride)) for k in range(n)):
                 valid=False;break
         matrix_checks[i]=valid
         return valid
@@ -354,7 +365,7 @@ def _generation_lease(store,owner,key,ttl):
 def materialize_character_assets(cache_root, character_id, prompt, seed, *,
                                  model_id=_CPU_MODEL, model_version="1",
                                  dimension="2d", views=_VIEWS, outfit_color=None,
-                                 reference_path=None, generator=None,
+                                 reference_path=None, expected_reference_fingerprint=None, generator=None,
                                  cache_only=False, max_asset_bytes=_MAX_ASSET_BYTES,
                                  lease_store=None, lease_owner=None, lease_ttl=60.,require_rig_metadata=False,require_skin_weights=False):
     """Return verified assets keyed by exact request and model version.
@@ -382,6 +393,10 @@ def materialize_character_assets(cache_root, character_id, prompt, seed, *,
         raise ValueError("Character lease settings require a store")
     reference = Path(reference_path) if reference_path is not None else None
     fp = fingerprint_stage_artifact(reference, max_bytes=16*1024*1024) if reference is not None else None
+    if expected_reference_fingerprint is not None:
+        if (not isinstance(expected_reference_fingerprint,dict) or fp is None or expected_reference_fingerprint!=fp or
+            type(expected_reference_fingerprint.get("schema_version")) is not int or type(expected_reference_fingerprint.get("bytes")) is not int):
+            raise ValueError("Character reference fingerprint mismatch")
     request = _request(character_id, prompt, seed, model_id=model_id, model_version=model_version,
                        dimension=dimension, views=views, outfit_color=outfit_color,
                        reference_fingerprint=fp)
@@ -549,14 +564,15 @@ def materialize_scene_character_assets(cache_root,scene_contract,requests,*,gene
             any(not isinstance(k,str) or not callable(v) for k,v in generators.items()))):
         raise ValueError("Invalid scene generation settings")
     generators=generators or {}
-    optional={"model_id","model_version","dimension","views","outfit_color","reference_path"}
+    optional={"model_id","model_version","dimension","views","outfit_color","reference_path","expected_reference_fingerprint"}
     for cid in used:
         r=requests[cid]
         if not isinstance(r,dict) or not {"prompt","seed"}<=r.keys() or r.keys()-({"prompt","seed"}|optional):
             raise ValueError("Invalid scene character request")
         model=r.get("model_id",_CPU_MODEL);dimension=r.get("dimension","2d")
         _request(cid,r["prompt"],r["seed"],model_id=model,model_version=r.get("model_version","1"),
-                 dimension=dimension,views=r.get("views",_VIEWS),outfit_color=r.get("outfit_color"),reference_fingerprint=None)
+                 dimension=dimension,views=r.get("views",_VIEWS),outfit_color=r.get("outfit_color"),reference_fingerprint=r.get("expected_reference_fingerprint"))
+        if r.get("expected_reference_fingerprint") is not None and r.get("reference_path") is None:raise ValueError("Reference fingerprint requires local path")
         if (required_dimension is not None and dimension!=required_dimension) or (require_rig_metadata and dimension!="3d"):
             raise ValueError("Character asset dimension mismatch")
         if model==_CPU_MODEL and (dimension!="2d" or r.get("reference_path") is not None or
