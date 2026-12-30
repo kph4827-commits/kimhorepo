@@ -765,17 +765,24 @@ def _segmented_motion_parts(contract,windows):
     if cursor!=n:raise ValueError("Scene windows must cover timeline in order")
 
 
-def plan_segmented_motion_effect_cues(contract,windows,*,max_events=64,**settings):
+def plan_segmented_motion_effect_cues(contract,windows,*,max_events=64,scene_cue_settings=None,**settings):
     """Plan cues independently within contiguous scene windows."""
     if type(max_events) is not int or not 1<=max_events<=64:raise ValueError("Invalid segmented motion")
+    valid={"reference_speed","duration_frames","fade_in_frames","fade_out_frames","source_id","min_speed","min_gap_frames","pan_extent","timing_offset_frames"}
+    if scene_cue_settings is not None and (not isinstance(scene_cue_settings,dict) or len(scene_cue_settings)>32 or
+        any(type(k) is not int or k<0 or not isinstance(v,dict) or v.keys()-valid for k,v in scene_cue_settings.items())):
+        raise ValueError("Invalid scene cue settings")
+    overrides=scene_cue_settings or {};seen=set()
     events=[];n=count=0
     for a,b,part in _segmented_motion_parts(contract,windows):
-        n=b;count+=1;r=plan_motion_effect_cues(part,max_events=max_events,**settings)
+        seen.add(a);effective={**settings,**overrides.get(a,{})}
+        n=b;count+=1;r=plan_motion_effect_cues(part,max_events=max_events,**effective)
         for event in r["events"]:
             if len(events)>=max_events:break
             event["id"]=f"scene-{a}-{event['id']}"
             event["start_frame"]+=a;event["end_frame_exclusive"]+=a
             events.append(event)
+    if overrides.keys()-seen:raise ValueError("Unknown scene cue start frame")
     return {"fps":contract["fps"],"frames":n,"events":events,"scene_windows":count}
 
 
