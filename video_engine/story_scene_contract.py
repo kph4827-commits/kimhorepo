@@ -107,6 +107,39 @@ def build_character_generation_requests(contract,designs,*,project_seed=0,refere
     return result
 
 
+def plan_character_expression_preview(request,keyframes,*,fps=24,frames):
+    """Build version-1 bounded render tracks from local clip keyframes.
+
+    Keys are [local_frame, milliweight] pairs, covering both endpoints.
+    Explicit endpoints avoid ambiguous holds across scene cuts. Only named
+    targets required by the 3D character request can be animated.
+    """
+    import re
+    if type(fps) is not int or not 24<=fps<=60 or type(frames) is not int or not 1<=frames<=24:
+        raise ValueError("Invalid expression preview timeline")
+    names=request.get("required_morph_targets") if isinstance(request,dict) and request.get("dimension")=="3d" else None
+    if (not isinstance(names,list) or not 1<=len(names)<=32 or
+        any(not isinstance(n,str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}",n) for n in names) or
+        len(set(names))!=len(names) or not isinstance(keyframes,dict) or not keyframes or not set(keyframes)<=set(names)):
+        raise ValueError("Expression targets require a compatible 3D character request")
+    tracks={}
+    for name,keys in sorted(keyframes.items()):
+        if (not isinstance(keys,(list,tuple)) or not 1<=len(keys)<=frames or
+            any(not isinstance(k,(tuple,list)) or len(k)!=2 or type(k[0]) is not int or
+                type(k[1]) is not int or not 0<=k[0]<frames or not 0<=k[1]<=1000 for k in keys) or
+            keys[0][0]!=0 or keys[-1][0]!=frames-1 or
+            any(a[0]>=b[0] for a,b in zip(keys,keys[1:]))):
+            raise ValueError("Invalid expression keyframes")
+        values=[]
+        for (a,x),(b,y) in zip(keys,keys[1:]):
+            span=b-a
+            # Exact integer, half-up interpolation; no accumulated float drift.
+            values.extend((x*(b-i)+y*(i-a)+span//2)//span for i in range(a,b))
+        values.append(keys[-1][1])
+        tracks[name]=values
+    return {"schema_version":1,"fps":fps,"frames":frames,"tracks":tracks}
+
+
 def build_frame_scene_contract(characters,scenes,initial_facts=(),*,fps=24):
     """Convert absolute scene boundaries to half-open integer frame ranges.
 

@@ -98,3 +98,15 @@ class SceneContractTests(unittest.TestCase):
         self.assertEqual(r,build_character_generation_requests(contract,{cid:{**d,"required_morph_targets":["BlinkLeft","Smile"]}})[cid])
         with self.assertRaisesRegex(ValueError,"morph target design"):
             build_character_generation_requests(contract,{cid:{**d,"dimension":"2d"}})
+
+    def test_expression_preview_matches_render_contract(self):
+        from video_engine.story_scene_contract import build_character_generation_requests,plan_character_expression_preview
+        contract=build_scene_contract(["A"],[Scene(Shot("one",1),("A",))])
+        cid=contract["characters"][0]["id"]
+        req=build_character_generation_requests(contract,{cid:{"prompt":"Original explorer","model_id":"local-3d","dimension":"3d","required_morph_targets":["Smile","BlinkLeft"]}})[cid]
+        plan=plan_character_expression_preview(req,{"Smile":[(0,0),(2,1000),(4,0)],"BlinkLeft":[(0,1000),(4,0)]},frames=5)
+        self.assertEqual(plan,{"schema_version":1,"fps":24,"frames":5,"tracks":{"BlinkLeft":[1000,750,500,250,0],"Smile":[0,500,1000,500,0]}})
+        self.assertEqual(plan,json.loads(json.dumps(plan)))
+        self.assertEqual(plan_character_expression_preview(req,{"Smile":[(0,123)]},frames=1)["tracks"]["Smile"],[123])
+        for keys in ({"Smile":[(1,0),(4,1000)]},{"Smile":[(0,0),(0,1),(4,0)]},{"Smile":[(0,True),(4,0)]},{"Unknown":[(0,0),(4,0)]}):
+            with self.assertRaises(ValueError):plan_character_expression_preview(req,keys,frames=5)
