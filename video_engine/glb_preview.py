@@ -134,6 +134,20 @@ if envelopes:
     particle_auto_bounds={"visible_rows":sum(r["rows"] for r in envelopes),"radius_padding":pad,"numeric_guard":tol,"opacity_envelope_count":len(envelopes)}
 center=(lo+hi)/2
 scene=bpy.context.scene
+ground_z=settings["ground_plane_z"]
+if ground_z is not None:
+    mesh_floor=observed_lo.z if bound_frames else lo.z
+    if ground_z>mesh_floor+max(1e-6,span*1e-5) or mesh_floor-ground_z>span*4:
+        raise ValueError("Ground plane outside character floor range")
+    # Keep this stage object out of the asset mesh lists/bounds; shift by a
+    # tiny tolerance to avoid z-fighting at the feet.
+    bpy.ops.mesh.primitive_plane_add(size=span*12,location=(center.x,center.y,ground_z-max(1e-6,span*1e-5)))
+    ground=bpy.context.object;ground.name="Preview shadow ground"
+    material=bpy.data.materials.new("Neutral stage ground");material.use_nodes=True
+    bsdf=material.node_tree.nodes.get("Principled BSDF")
+    bsdf.inputs["Base Color"].default_value=(.12,.12,.12,1)
+    bsdf.inputs["Roughness"].default_value=.85
+    ground.data.materials.append(material)
 scene.render.engine="CYCLES"
 scene.cycles.device="CPU"
 scene.cycles.use_denoising=False
@@ -361,7 +375,7 @@ def _validate_preview_pngs(paths,resolution,*,reuse_static_frames=False,denoise=
 
 def render_glb_character_preview(asset_path, *, expected_sha256=None, output_path=None,
                                  resolution=(96,96), samples=2, timeout=60,
-                                 max_asset_bytes=64*1024*1024,frames=1,fps=24,orbit_degrees=45,animate=False,animation_offset_frames=0,expression_plan=None,particle_window=None,max_job_raw_rgb_bytes=None,max_job_pixel_samples=None,camera_bounds=None,lighting_preset="studio",material_mode="original",camera_view="three_quarter",camera_target_offset=(0.,0.,0.),camera_target_track=None,camera_min_margin=None,verify_fixed_camera_bounds=False,include_particle_camera_bounds=False,camera_fit_margin=None,camera_ortho_scale=None,orbit_frame_offset=0,orbit_total_frames=None,orbit_easing="linear",max_orbit_step_degrees=None,max_preview_frames=24,reuse_static_frames=False,denoise=False):
+                                 max_asset_bytes=64*1024*1024,frames=1,fps=24,orbit_degrees=45,animate=False,animation_offset_frames=0,expression_plan=None,particle_window=None,max_job_raw_rgb_bytes=None,max_job_pixel_samples=None,camera_bounds=None,lighting_preset="studio",material_mode="original",camera_view="three_quarter",camera_target_offset=(0.,0.,0.),camera_target_track=None,camera_min_margin=None,verify_fixed_camera_bounds=False,include_particle_camera_bounds=False,camera_fit_margin=None,camera_ortho_scale=None,orbit_frame_offset=0,orbit_total_frames=None,orbit_easing="linear",max_orbit_step_degrees=None,max_preview_frames=24,reuse_static_frames=False,denoise=False,ground_plane_z=None):
     """Import and render one trusted local GLB, without overwriting outputs.
 
     A private snapshot is checked before Blender; external buffers and images
@@ -387,10 +401,13 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
     Opt-in reuse_static_frames only for static assets without animation,
     expressions or particle windows: identical camera states anywhere in the same bounded job
     reuse the rendered PNG, preserving the requested timeline and cadence.
+    Optional ground_plane_z adds a neutral shadow-catching stage at an explicit
+    world Z without altering the asset camera bounds or mesh counts.
     Particle windows use Blender world coordinates and 128 visible sparks
     per frame at most. This is a bounded preview, not a full untrusted-file sandbox.
     """
     if type(denoise) is not bool:raise ValueError("Invalid preview denoising setting")
+    if ground_plane_z is not None and (type(ground_plane_z) not in (int,float) or not math.isfinite(ground_plane_z) or abs(ground_plane_z)>1e5):raise ValueError("Invalid ground plane Z")
     if type(reuse_static_frames) is not bool or (reuse_static_frames and (animate or expression_plan is not None or particle_window is not None)):
         raise ValueError("Static frame reuse requires a static asset without expression or particle tracks")
     if type(include_particle_camera_bounds) is not bool or (include_particle_camera_bounds and (camera_bounds is not None or particle_window is None)):raise ValueError("Automatic particle bounds require a particle window and no fixed camera bounds")
@@ -511,7 +528,7 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
         exe=shutil.which("blender")
         if exe is None or (frames>1 and (not shutil.which("ffmpeg") or not shutil.which("ffprobe"))):return {"status":"unavailable"}
         worker_threads=min(2,_available_cpu_count())
-        (root/"settings.json").write_text(json.dumps({"resolution":list(resolution),"samples":samples,"frames":frames,"orbit_degrees":orbit_degrees,"orbit_angles":orbit_angles,"fps":fps,"animate":animate,"animation_offset_frames":animation_offset_frames,"expression_tracks":expression_tracks,"particle_frames":particle_frames,"camera_bounds":camera_bounds,"lighting_preset":lighting_preset,"material_mode":material_mode,"camera_view":camera_view,"camera_direction":_CAMERA_VIEWS[camera_view],"camera_target_offset":list(camera_target_offset),"camera_target_track":camera_target_track,"camera_min_margin":camera_min_margin,"camera_fit_margin":camera_fit_margin,"camera_ortho_scale":camera_ortho_scale,"verify_fixed_camera_bounds":verify_fixed_camera_bounds,"spark_radius_fraction":_SPARK_RADIUS_FRACTION,"particle_envelope":list(particle_envelopes.values()),"reuse_static_frames":reuse_static_frames}))
+        (root/"settings.json").write_text(json.dumps({"resolution":list(resolution),"samples":samples,"frames":frames,"orbit_degrees":orbit_degrees,"orbit_angles":orbit_angles,"fps":fps,"animate":animate,"animation_offset_frames":animation_offset_frames,"expression_tracks":expression_tracks,"particle_frames":particle_frames,"camera_bounds":camera_bounds,"lighting_preset":lighting_preset,"material_mode":material_mode,"camera_view":camera_view,"camera_direction":_CAMERA_VIEWS[camera_view],"camera_target_offset":list(camera_target_offset),"camera_target_track":camera_target_track,"camera_min_margin":camera_min_margin,"camera_fit_margin":camera_fit_margin,"camera_ortho_scale":camera_ortho_scale,"verify_fixed_camera_bounds":verify_fixed_camera_bounds,"spark_radius_fraction":_SPARK_RADIUS_FRACTION,"particle_envelope":list(particle_envelopes.values()),"reuse_static_frames":reuse_static_frames,"ground_plane_z":ground_plane_z}))
         script=root/"preview.py";script.write_text(_SCRIPT)
         subprocess.run([exe,"-b","-t",str(worker_threads),"--factory-startup","--disable-autoexec","--python-exit-code","1",
                         "--python",str(script),"--",str(root)],capture_output=True,check=True,timeout=timeout)
@@ -519,7 +536,7 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
         hashes,png_bytes,checked=_validate_preview_pngs(paths,resolution,reuse_static_frames=reuse_static_frames,denoise=denoise)
         info=json.loads((root/"report.json").read_text())
         info["particle_bounds_rows_verified"]=verified_particles
-        report={"status":"pass","device":"CPU","worker_threads":worker_threads,"resolution":list(resolution),"samples":samples,"denoise":denoise,"denoise_method":"cpu_median_3x3" if denoise else None,
+        report={"status":"pass","device":"CPU","worker_threads":worker_threads,"resolution":list(resolution),"samples":samples,"denoise":denoise,"denoise_method":"cpu_median_3x3" if denoise else None,"ground_plane_z":ground_plane_z,
                 "asset_sha256":digest,"png_bytes":png_bytes,"validated_png_files":checked,"lighting_preset":lighting_preset,"material_mode":material_mode,"camera_view":camera_view,"camera_target_offset":list(camera_target_offset),"orbit_frame_offset":orbit_frame_offset,"orbit_total_frames":frames if orbit_total_frames is None else orbit_total_frames,"orbit_angles_degrees":orbit_angles,"orbit_easing":orbit_easing,"orbit_peak_step_degrees":_glb_orbit_peak_step(orbit_degrees,frames if orbit_total_frames is None else orbit_total_frames,orbit_easing),**info}
         output=paths[0]
         if frames>1:

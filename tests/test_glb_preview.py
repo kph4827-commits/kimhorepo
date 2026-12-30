@@ -715,3 +715,20 @@ class StaticFrameReuseTests(unittest.TestCase):
             print("Turnaround: 3 distinct decoded views, one shared framing scale")
         with self.assertRaisesRegex(ValueError,"camera view"):
             render_glb_character_preview("missing.glb",camera_view="invalid")
+
+    @unittest.skipUnless(shutil.which("blender"),"Blender required")
+    def test_ground_stage_preserves_imported_geometry_and_framing(self):
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);asset=root/"asset.glb";sample(asset,colored=True)
+            base=render_glb_character_preview(asset,output_path=root/"base.png",resolution=(64,64),samples=1,camera_view="front")
+            stage=render_glb_character_preview(asset,output_path=root/"stage.png",resolution=(64,64),samples=1,camera_view="front",ground_plane_z=base["bounds_min"][2])
+            for key in ("bounds_min","bounds_max","vertices","mesh_objects","camera_ortho_scale","asset_sha256"):
+                self.assertEqual(base[key],stage[key])
+            self.assertEqual(stage["ground_plane_z"],base["bounds_min"][2])
+            with Image.open(root/"base.png") as a, Image.open(root/"stage.png") as b:
+                self.assertNotEqual(a.tobytes(),b.tobytes())
+            print("Ground stage: unchanged character bounds and one different rendered stage image")
+        for invalid in (True,float("inf"),1e6):
+            with self.assertRaisesRegex(ValueError,"ground plane"):
+                render_glb_character_preview("missing.glb",ground_plane_z=invalid)
