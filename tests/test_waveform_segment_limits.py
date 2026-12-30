@@ -110,3 +110,19 @@ class SegmentLimits(unittest.TestCase):
             with patch.object(q,"inspect_av_alignment",return_value={"passed":False}):
                 self.assertFalse(q.compare_scene_audio_waveform(encoded,ref,review,av_tolerance_ms=30)["passed"])
             with self.assertRaises(ValueError):q.compare_scene_audio_waveform(encoded,ref,review,av_tolerance_ms=-1)
+
+    def test_scene_waveform_rejects_actual_longer_video_timeline(self):
+        import math,subprocess
+        from video_engine.decoded_quality import compare_scene_audio_waveform
+        with tempfile.TemporaryDirectory() as d:
+            ref=Path(d)/"ref.wav";encoded=Path(d)/"long.mp4"
+            values=[int(3000*math.sin(i*2*math.pi*440/16000)) for i in range(4000)]
+            with wave.open(str(ref),"wb") as w:
+                w.setnchannels(1);w.setsampwidth(2);w.setframerate(16000);w.writeframes(struct.pack("<4000h",*values))
+            subprocess.run(["ffmpeg","-nostdin","-v","error","-f","lavfi","-i","color=c=blue:s=64x64:r=24:d=0.5","-i",str(ref),"-c:v","libx264","-c:a","aac","-b:a","64k",str(encoded)],check=True)
+            review={"sample_rate":16000,"total_samples":4000,"windows":[{"scene_id":"a","start_sample":0,"end_sample_exclusive":4000}]}
+            r=compare_scene_audio_waveform(encoded,ref,review,timeline_tolerance_ms=30,av_tolerance_ms=30,min_similarity=.8)
+            self.assertFalse(r["passed"])
+            self.assertAlmostEqual(r["timeline_duration"]["error_ms"]["video"],250,places=2)
+            self.assertFalse(r["av_alignment"]["passed"])
+            self.assertEqual(r["decoded_streams"],2)
