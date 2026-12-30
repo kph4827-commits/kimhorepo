@@ -21,3 +21,25 @@ class TemporalTests(unittest.TestCase):
         with self.assertRaises(ValueError): temporal_report([solid(0)])
         with self.assertRaises(ValueError): temporal_report([solid(0),solid(0,(9,8))])
         with self.assertRaises(ValueError): temporal_report([],static_threshold=.5)
+
+    def test_static_span_earliest_tie_and_cut_reset(self):
+        r=temporal_report((solid(v) for v in [0,0,0,255,255,255,245]),include_static_span=True)
+        self.assertEqual(r["longest_static_span"],(0,2))
+        self.assertIsNone(temporal_report([solid(0),solid(255)],include_static_span=True)["longest_static_span"])
+        self.assertNotIn("longest_static_span",temporal_report([solid(0),solid(0)]))
+        with self.assertRaises(ValueError):temporal_report([solid(0)]*2,include_static_span=1)
+
+    def test_report_reuses_difference_and_matches_baseline(self):
+        from unittest.mock import patch
+        from video_engine import temporal_quality as q
+        frames=[solid(v) for v in [0,3,9,255,255,240]]
+        plain=q.TemporalAccumulator()
+        for frame in frames:plain.add(frame)
+        buffers=[]
+        orig=q.rgb_difference
+        def observe(current,previous,*,out=None):
+            buffers.append(out);return orig(current,previous,out=out)
+        with patch.object(q,"rgb_difference",side_effect=observe):
+            self.assertEqual(q.temporal_report(frames),plain.report())
+        self.assertEqual(len(buffers),5)
+        self.assertTrue(all(b is buffers[0] and b is not None for b in buffers))

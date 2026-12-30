@@ -24,6 +24,7 @@ class TemporalAccumulator:
         self.previous=None;self.last_change=None
         self.count=self.static=self.cuts=self.run=self.longest=0
         self.motion_total=0.
+        self._longest_span=None
 
     def add(self,frame):
         current=np.asarray(frame if frame.mode=="RGB" else frame.convert("RGB"),dtype=np.uint8)
@@ -43,26 +44,31 @@ class TemporalAccumulator:
                 self.motion_total+=change
                 if change<=self.static_threshold:
                     self.static+=1;self.run+=1
-                    self.longest=max(self.longest,self.run)
+                    if self.run>self.longest:
+                        self.longest=self.run
+                        self._longest_span=(self.count-self.run,self.count)
                 else:self.run=0
         self.previous=current
         self.count+=1
         return difference
 
-    def report(self):
+    def report(self,*,include_static_span=False):
+        if type(include_static_span) is not bool:raise ValueError("Invalid static span setting")
         if self.count<2:raise ValueError("At least two frames required")
         pairs=self.count-1;noncuts=pairs-self.cuts
-        return {"frames":self.count,"candidate_cuts":self.cuts,
+        result={"frames":self.count,"candidate_cuts":self.cuts,
                 "static_pairs":self.static,"static_fraction":self.static/noncuts if noncuts else None,
                 "longest_static_pairs":self.longest,
                 "mean_noncut_change":self.motion_total/noncuts if noncuts else None}
+        if include_static_span:result["longest_static_span"]=self._longest_span
+        return result
 
 
-def temporal_report(frames, *, static_threshold=.003, cut_threshold=.32):
-    """Normalized RGB difference diagnostics, not perceptual quality."""
-    acc=TemporalAccumulator(static_threshold=static_threshold,cut_threshold=cut_threshold)
+def temporal_report(frames, *, static_threshold=.003, cut_threshold=.32, include_static_span=False):
+    """Normalized RGB diagnostics; optional inclusive zero-based static span (earliest tie)."""
+    acc=TemporalAccumulator(static_threshold=static_threshold,cut_threshold=cut_threshold,reuse_difference_buffer=True)
     for frame in frames:acc.add(frame)
-    return acc.report()
+    return acc.report(include_static_span=include_static_span)
 
 
 def temporal_gate(report, *, max_static_fraction=.85, max_static_pairs=12,
