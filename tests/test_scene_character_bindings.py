@@ -215,3 +215,30 @@ class SceneCharacterBindingTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"fingerprint mismatch"):
                 c.materialize_character_assets(p/"cache","character_a","original",1,**opts)
             self.assertEqual(calls,["character_a"])
+
+    def test_named_morph_metadata_policy_checks_before_publish_and_on_cache_hit(self):
+        import struct
+        from pathlib import Path
+        from PIL import Image
+        calls=[]
+        def fixture(req,root,ref):
+            calls.append(req["seed"])
+            Image.new("RGB",(16,16),"blue").save(root/"front.png")
+            data={"asset":{"version":"2.0"},"nodes":[{"mesh":0}],"meshes":[{"primitives":[{"attributes":{"POSITION":0},"targets":[{"POSITION":1}]}],"extras":{"targetNames":["Smile"]}}],
+                "buffers":[{"byteLength":72}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":36}],
+                "accessors":[{"bufferView":0,"type":"VEC3","componentType":5126,"count":3},{"bufferView":1,"type":"VEC3","componentType":5126,"count":2 if req["seed"]==2 else 3}]}
+            if req["seed"]==3:data["nodes"]=[{}]
+            raw=json.dumps(data).encode();raw+=b" "*(-len(raw)%4);binary=struct.pack("<18f",0,0,0,1,0,0,0,1,0,0,0,0,0,0,0,0,.3,0)
+            body=struct.pack("<I4s",len(raw),b"JSON")+raw+struct.pack("<I4s",len(binary),b"BIN\0")+binary
+            (root/"character.glb").write_bytes(struct.pack("<4sII",b"glTF",2,12+len(body))+body)
+        with tempfile.TemporaryDirectory() as d:
+            opts=dict(model_id="morph-fixture",views=["front"],dimension="3d",generator=fixture)
+            first=c.materialize_character_assets(d,"character_a","original",1,**opts,required_morph_targets=["Smile"])
+            self.assertEqual(first["glb_capabilities"]["morph_target_names"],["Smile"])
+            with self.assertRaisesRegex(ValueError,"required morph targets missing"):
+                c.materialize_character_assets(d,"character_a","original",1,**opts,required_morph_targets=["BlinkLeft"])
+            for seed in (2,3):
+                with self.assertRaisesRegex(ValueError,"required morph targets missing"):
+                    c.materialize_character_assets(d,"character_a","original",seed,**opts,required_morph_targets=["Smile"])
+            self.assertEqual(calls,[1,2,3])
+            self.assertEqual(len(list(Path(d).iterdir())),1)

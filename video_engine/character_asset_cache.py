@@ -263,7 +263,38 @@ def _glb_capabilities(data,*,skin_reader=None):
                 key=(node["mesh"],node["skin"])
                 if key not in weight_checks:weight_checks[key]=all(check_primitive_weights(p,accessors,joints) for p in primitives)
                 all_weights &= weight_checks[key]
-    result={"schema_version":1,"mesh_count":len(meshes),"linked_skin_count":len(linked),"joint_node_count":len(joint_nodes),"rig_metadata_present":bool(linked),"rig_node_hierarchy_valid":hierarchy_valid}
+    # Named shape targets use the conventional glTF extras.targetNames.
+    # Only expose names when every primitive has compatible dense POSITION
+    # morph accessor metadata. No semantic facial-expression claim.
+    morph_names=set();morph_meshes=0
+    accessors=data.get("accessors",[])
+    if isinstance(accessors,list) and isinstance(nodes,list):
+        # Ignore unreferenced mesh library entries: a named target must be
+        # attached to a node, not merely declared in the unused mesh table.
+        linked_mesh_indices={n["mesh"] for n in nodes if isinstance(n,dict) and index(n.get("mesh"),meshes)}
+        for mesh_index in sorted(linked_mesh_indices):
+            mesh=meshes[mesh_index]
+            if not isinstance(mesh,dict):continue
+            extra=mesh.get("extras",{});names=extra.get("targetNames") if isinstance(extra,dict) else None
+            primitives=mesh.get("primitives")
+            if (not isinstance(names,list) or not 1<=len(names)<=128 or
+                any(not isinstance(n,str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}",n) for n in names) or len(set(names))!=len(names) or
+                not isinstance(primitives,list) or not primitives):continue
+            def valid_primitive_morph(primitive):
+                if not isinstance(primitive,dict) or not isinstance(primitive.get("attributes"),dict):return False
+                pi=primitive["attributes"].get("POSITION");targets=primitive.get("targets")
+                if not index(pi,accessors) or not isinstance(targets,list) or len(targets)!=len(names):return False
+                position=accessors[pi]
+                if not isinstance(position,dict) or type(position.get("count")) is not int or position["count"]<1 or position.get("type")!="VEC3" or position.get("componentType")!=5126 or not fits(position):return False
+                for target in targets:
+                    if not isinstance(target,dict) or not index(target.get("POSITION"),accessors):return False
+                    a=accessors[target["POSITION"]]
+                    if not isinstance(a,dict) or a.get("count")!=position["count"] or type(a.get("count")) is not int or a.get("type")!="VEC3" or a.get("componentType")!=5126 or not fits(a):return False
+                return True
+            if all(valid_primitive_morph(p) for p in primitives):
+                if len(morph_names|set(names))>4096:raise ValueError("Character morph target metadata budget exceeded")
+                morph_meshes+=1;morph_names.update(names)
+    result={"schema_version":1,"mesh_count":len(meshes),"linked_skin_count":len(linked),"joint_node_count":len(joint_nodes),"rig_metadata_present":bool(linked),"rig_node_hierarchy_valid":hierarchy_valid,"morph_mesh_count":morph_meshes,"morph_target_names":sorted(morph_names)}
     if skin_reader is not None:result.update(skin_weights_valid=bool(linked) and all_weights,skin_weight_vertices_checked=checked_vertices,bind_matrices_checked=checked_matrices)
     return result
 
@@ -365,7 +396,7 @@ def _generation_lease(store,owner,key,ttl):
 def materialize_character_assets(cache_root, character_id, prompt, seed, *,
                                  model_id=_CPU_MODEL, model_version="1",
                                  dimension="2d", views=_VIEWS, outfit_color=None,
-                                 reference_path=None, expected_reference_fingerprint=None, generator=None,
+                                 reference_path=None, expected_reference_fingerprint=None, required_morph_targets=None, generator=None,
                                  cache_only=False, max_asset_bytes=_MAX_ASSET_BYTES,
                                  lease_store=None, lease_owner=None, lease_ttl=60.,require_rig_metadata=False,require_skin_weights=False):
     """Return verified assets keyed by exact request and model version.
@@ -378,6 +409,8 @@ def materialize_character_assets(cache_root, character_id, prompt, seed, *,
     and lease_owner prevent duplicate active generation. LeaseBusy is retryable;
     cache hits do not acquire a lease. Not a distributed PC/mobile lock.
     """
+    if required_morph_targets is not None and (dimension!="3d" or not isinstance(required_morph_targets,(tuple,list)) or not 1<=len(required_morph_targets)<=32 or any(not isinstance(n,str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}",n) for n in required_morph_targets) or len(set(required_morph_targets))!=len(required_morph_targets)):
+        raise ValueError("Invalid required morph target policy")
     if type(cache_only) is not bool or type(max_asset_bytes) is not int or not 1 <= max_asset_bytes <= _MAX_ASSET_BYTES:
         raise ValueError("Invalid character cache budget")
     if type(require_skin_weights) is not bool or (require_skin_weights and not require_rig_metadata):raise ValueError("Skin weights require rig metadata policy")
@@ -411,6 +444,8 @@ def materialize_character_assets(cache_root, character_id, prompt, seed, *,
         if require_rig_metadata and not (capabilities or {}).get("rig_metadata_present"):
             raise ValueError("Character asset rig metadata missing")
         if require_skin_weights and not (capabilities or {}).get("skin_weights_valid"):raise ValueError("Character skin weights invalid")
+        if required_morph_targets is not None and not set(required_morph_targets)<=set((capabilities or {}).get("morph_target_names",[])):
+            raise ValueError("Character asset required morph targets missing")
 
     def read(hit):
         result=_read_character_asset(root,key,max_asset_bytes,expected_request=request,hit=hit,verify_skin_weights=require_skin_weights)
@@ -529,7 +564,7 @@ def _build_scene_character_plan(used,rows,load_bundle,*,max_total_asset_bytes,re
         files=manifest["assets"]
         remaining-=sum(data["bytes"] for data in files.values())
         assets[cid]={"cache_key":bundle["cache_key"],"dimension":manifest["request"]["dimension"],"assets":files}
-        if require_rig_metadata:assets[cid]["glb_capabilities"]=capability
+        if require_rig_metadata or capability.get("morph_target_names"):assets[cid]["glb_capabilities"]=capability
     result={"schema_version":1,"type":"kimho_scene_character_assets","characters":assets,
             "scenes":rows,"verified_characters":len(assets),"asset_bytes":max_total_asset_bytes-remaining}
     if required_dimension is not None:result["required_dimension"]=required_dimension
@@ -564,7 +599,7 @@ def materialize_scene_character_assets(cache_root,scene_contract,requests,*,gene
             any(not isinstance(k,str) or not callable(v) for k,v in generators.items()))):
         raise ValueError("Invalid scene generation settings")
     generators=generators or {}
-    optional={"model_id","model_version","dimension","views","outfit_color","reference_path","expected_reference_fingerprint"}
+    optional={"model_id","model_version","dimension","views","outfit_color","reference_path","expected_reference_fingerprint","required_morph_targets"}
     for cid in used:
         r=requests[cid]
         if not isinstance(r,dict) or not {"prompt","seed"}<=r.keys() or r.keys()-({"prompt","seed"}|optional):
@@ -573,6 +608,9 @@ def materialize_scene_character_assets(cache_root,scene_contract,requests,*,gene
         _request(cid,r["prompt"],r["seed"],model_id=model,model_version=r.get("model_version","1"),
                  dimension=dimension,views=r.get("views",_VIEWS),outfit_color=r.get("outfit_color"),reference_fingerprint=r.get("expected_reference_fingerprint"))
         if r.get("expected_reference_fingerprint") is not None and r.get("reference_path") is None:raise ValueError("Reference fingerprint requires local path")
+        targets=r.get("required_morph_targets")
+        if targets is not None and (dimension!="3d" or not isinstance(targets,(tuple,list)) or not 1<=len(targets)<=32 or any(not isinstance(n,str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}",n) for n in targets) or len(set(targets))!=len(targets)):
+            raise ValueError("Invalid required morph target policy")
         if (required_dimension is not None and dimension!=required_dimension) or (require_rig_metadata and dimension!="3d"):
             raise ValueError("Character asset dimension mismatch")
         if model==_CPU_MODEL and (dimension!="2d" or r.get("reference_path") is not None or
