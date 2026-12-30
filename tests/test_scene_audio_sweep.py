@@ -41,3 +41,16 @@ class AudioSweep(unittest.TestCase):
         self.assertTrue(scene_audio_windows(jobs,plan,scene_mix_limits={"0":{"max_overlap":2}})["passed"])
         with self.assertRaisesRegex(ValueError,"scene mix"):
             scene_audio_windows(jobs,plan,scene_mix_limits={"unknown":{"max_overlap":2}})
+
+    def test_longest_silence_distinguishes_gaps_from_total(self):
+        jobs=[dict(start_frame=i*4,end_frame_exclusive=(i+1)*4,frames=4,fps=24,scene_id=str(i)) for i in range(2)]
+        cues=[dict(id="a",start_sample=500,end_sample_exclusive=1000,samples=500),
+              dict(id="b",start_sample=1000,end_sample_exclusive=2000,samples=1000),
+              dict(id="c",start_sample=3000,end_sample_exclusive=3500,samples=500)]
+        plan=dict(fps=24,frames=8,sample_rate=24000,total_samples=8000,cues=cues)
+        r=scene_audio_windows(jobs,plan,include_longest_silence=True,scene_mix_limits={"0":{"max_silent_gap_samples":1000},"1":{"max_silent_gap_samples":3999}})
+        first,second=r["scenes"]
+        self.assertEqual((first["mix_stats"]["silent_samples"],first["mix_stats"]["longest_silent_gap_samples"]),(2000,1000))
+        self.assertTrue(first["mix_review"]["passed"])
+        self.assertEqual(second["mix_stats"]["longest_silent_gap_samples"],4000)
+        self.assertFalse(r["passed"])

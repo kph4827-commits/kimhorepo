@@ -351,19 +351,25 @@ def unpack_scene_render_plan(plan,*,max_jobs=100000):
     return out
 
 
-def _cue_mix_stats(cues):
+def _cue_mix_stats(cues,*,scene_window=None):
     """Sweep interval boundaries; no array proportional to audio duration."""
     edges={};input_samples=0
     for cue in cues:
         a,b=cue["start_sample"],cue["end_sample_exclusive"]
         edges[a]=edges.get(a,0)+1;edges[b]=edges.get(b,0)-1
         input_samples+=b-a
-    active=peak=covered=overlap=previous=0
+    active=peak=covered=overlap=longest=0
+    previous=0 if scene_window is None else scene_window[0]
     for position,change in sorted(edges.items()):
         if active:covered+=position-previous
+        elif scene_window is not None:longest=max(longest,position-previous)
         if active>1:overlap+=position-previous
         active+=change;peak=max(peak,active);previous=position
-    return {"max_overlap":peak,"covered_samples":covered,"overlap_samples":overlap,"input_samples":input_samples}
+    result={"max_overlap":peak,"covered_samples":covered,"overlap_samples":overlap,"input_samples":input_samples}
+    if scene_window is not None:
+        if not active:longest=max(longest,scene_window[1]-previous)
+        result["longest_silent_gap_samples"]=longest
+    return result
 
 
 def plan_scene_audio_cues(jobs,events,*,sample_rate=48000,max_events=1024,max_total_frames=768,max_overlap=None,include_mix_stats=False,scene_gain_milli=None,reject_cross_scene_cues=False):
@@ -422,13 +428,13 @@ def plan_scene_audio_cues(jobs,events,*,sample_rate=48000,max_events=1024,max_to
     return result
 
 
-def scene_audio_windows(jobs,plan,*,max_total_frames=768,include_mix_stats=False,scene_mix_limits=None):
+def scene_audio_windows(jobs,plan,*,max_total_frames=768,include_mix_stats=False,scene_mix_limits=None,include_longest_silence=False):
     """Index cue intersections by contiguous scene for bounded audio review.
 
     Sample windows are exact; source positions retain their absolute offsets.
     Metadata only: splitting a cue for review must not reapply its fades.
     """
-    if type(include_mix_stats) is not bool or not isinstance(plan,dict):raise ValueError("Invalid audio plan")
+    if type(include_mix_stats) is not bool or type(include_longest_silence) is not bool or not isinstance(plan,dict):raise ValueError("Invalid audio plan")
     rate=plan.get("sample_rate");cues=plan.get("cues")
     if not isinstance(cues,list) or len(cues)>1024:raise ValueError("Invalid audio plan")
     review=scene_review_windows(jobs,max_total_frames=max_total_frames,sample_rate=rate)
@@ -438,7 +444,7 @@ def scene_audio_windows(jobs,plan,*,max_total_frames=768,include_mix_stats=False
         ids={w["scene_id"] for w in review["windows"]}
         if not isinstance(scene_mix_limits,dict) or scene_mix_limits.keys()-ids:raise ValueError("Invalid scene mix limit mapping")
         for limit in scene_mix_limits.values():
-            if (not isinstance(limit,dict) or limit.keys()-{"max_overlap","max_silent_samples"} or
+            if (not isinstance(limit,dict) or limit.keys()-{"max_overlap","max_silent_samples","max_silent_gap_samples"} or
                 any(type(v) is not int or v<0 or v>(1024 if k=="max_overlap" else total) for k,v in limit.items())):
                 raise ValueError("Invalid scene mix limit")
     if type(plan.get("total_samples")) is not int or plan["total_samples"]!=total:raise ValueError("Audio sample count mismatch")
@@ -464,12 +470,14 @@ def scene_audio_windows(jobs,plan,*,max_total_frames=768,include_mix_stats=False
             if left<right:intersections.append({"id":name,"start_sample":left,"end_sample_exclusive":right,"source_start_sample":offset+left-u,"cue_offset_samples":left-u})
         row={**window,"cues":intersections}
         limit=(scene_mix_limits or {}).get(window["scene_id"])
-        if include_mix_stats or limit is not None:
-            stats=_cue_mix_stats(intersections)
+        track_gap=include_longest_silence or (limit is not None and "max_silent_gap_samples" in limit)
+        if include_mix_stats or limit is not None or track_gap:
+            stats=_cue_mix_stats(intersections,scene_window=(a,b) if track_gap else None)
             row["mix_stats"]={**stats,"silent_samples":b-a-stats["covered_samples"]}
         if limit is not None:
             checks={"max_overlap":limit.get("max_overlap",1024)>=stats["max_overlap"],
                     "max_silent_samples":limit.get("max_silent_samples",b-a)>=row["mix_stats"]["silent_samples"]}
+            if "max_silent_gap_samples" in limit:checks["max_silent_gap_samples"]=stats["longest_silent_gap_samples"]<=limit["max_silent_gap_samples"]
             row["mix_review"]={"passed":all(checks.values()),"checks":checks}
         out.append(row)
     result={"sample_rate":rate,"total_samples":total,"scenes":out}
