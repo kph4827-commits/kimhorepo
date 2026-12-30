@@ -47,3 +47,25 @@ class BatchSamples(unittest.TestCase):
         report=render_blender_motion_smoke(motion=m,**first)
         self.assertEqual((report["status"],report["samples"],report["rendered_frames"]),("pass",3,1))
         self.assertEqual(report["planned_rendered_pixel_samples"],12288)
+
+    def test_continuous_orbit_options_and_actual_second_clip(self):
+        import shutil
+        from video_engine.blender_smoke import plan_orbit_camera,render_blender_motion_smoke
+        a=dict(shoulder=[.6,0,1.65],elbow=[.7,0,1.15],hand=[1.,0,.9])
+        m=dict(schema_version=1,fps=24,poses=[a,a])
+        clips=[dict(motion=m,camera="orbit",orbit_frame_offset=i,orbit_total_frames=4,
+                    orbit_degrees=30,orbit_easing="smooth",max_orbit_step_degrees=15) for i in (0,2)]
+        kw=dict(resolution=(64,64),target_samples=1,max_rendered_pixel_samples=16384,include_job_options=True)
+        result=recommend_motion_batch_samples(clips,**kw)
+        job=result["job_options"][1]
+        self.assertEqual((job["orbit_frame_offset"],job["orbit_total_frames"],job["orbit_degrees"]),(2,4,30))
+        expected=plan_orbit_camera(frames=2,orbit_frame_offset=2,orbit_total_frames=4,orbit_degrees=30,orbit_easing="smooth")
+        with self.assertRaisesRegex(ValueError,"orbit frame window"):
+            recommend_motion_batch_samples([dict(clips[1],orbit_frame_offset=3)],**kw)
+        with self.assertRaisesRegex(ValueError,"require orbit"):
+            recommend_motion_batch_samples([dict(clips[1],camera="wide")],**kw)
+        if not shutil.which("blender"):self.skipTest("Blender unavailable")
+        report=render_blender_motion_smoke(motion=m,**job,min_motion_change=0)
+        self.assertEqual(report["rendered_frames"],2)
+        self.assertAlmostEqual(report["orbit_first_degrees"],expected["angles"][0])
+        self.assertAlmostEqual(report["orbit_last_degrees"],expected["angles"][1])

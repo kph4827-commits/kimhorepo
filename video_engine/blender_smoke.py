@@ -593,13 +593,18 @@ def recommend_motion_batch_samples(clips,*,resolution=(96,96),target_samples=8,m
     if not isinstance(resolution,(tuple,list)) or len(resolution)!=2 or any(type(v) is not int or not 64<=v<=1920 or v%2 for v in resolution) or resolution[0]*resolution[1]>1920*1080:raise ValueError("Invalid resolution")
     rows=list(islice(clips,33))
     if not 1<=len(rows)<=32:raise ValueError("Invalid batch clip count")
-    rendered=[];output=0;outputs=[];priorities=[]
+    rendered=[];output=0;outputs=[];priorities=[];orbit_options=[]
     for clip in rows:
         if not isinstance(clip,dict) or not isinstance(clip.get("motion"),dict):raise ValueError("Invalid render clip")
         m=clip["motion"];camera=clip.get("camera","wide")
         if camera not in ("wide","medium","close","tracking","low_angle","duel_tracking","high_angle","side_profile","orbit") or not isinstance(m.get("poses"),list):raise ValueError("Invalid render clip")
         if camera=="duel_tracking" and m.get("secondary_poses") is None:raise ValueError("Duel tracking requires secondary motion")
         n=len(m["poses"]);static=reuse_static_frames and camera!="orbit"
+        keys=("orbit_degrees","orbit_frame_offset","orbit_total_frames","orbit_easing","max_orbit_step_degrees")
+        orbit={k:clip[k] for k in keys if k in clip}
+        if orbit and camera!="orbit":raise ValueError("Orbit settings require orbit camera")
+        if camera=="orbit":plan_orbit_camera(frames=n,**orbit)
+        orbit_options.append(orbit)
         p=plan_render_geometry(frames=n,fps=m.get("fps"),motion=m,reuse_static_frames=static,reuse_repeated_frames=reuse_repeated_frames and static)
         rendered.append(p["planned_rendered_frames"]);output+=n;outputs.append(n)
         if prioritize_clips:
@@ -626,11 +631,11 @@ def recommend_motion_batch_samples(clips,*,resolution=(96,96),target_samples=8,m
         # Caller passes each original motion separately. These are renderer
         # kwargs, not a claim that GPU work has already been executed.
         result["job_options"]=[]
-        for clip,n,draws,samples in zip(rows,outputs,rendered,counts):
+        for clip,n,draws,samples,orbit in zip(rows,outputs,rendered,counts,orbit_options):
             camera=clip.get("camera","wide");static=reuse_static_frames and camera!="orbit"
             result["job_options"].append({"frames":n,"fps":clip["motion"]["fps"],
                 "resolution":list(resolution),"camera":camera,"samples":samples,
                 "reuse_static_frames":static,"reuse_repeated_frames":reuse_repeated_frames and static,
-                "max_rendered_frames":draws,"max_rendered_pixel_samples":draws*pixels*samples})
+                "max_rendered_frames":draws,"max_rendered_pixel_samples":draws*pixels*samples,**orbit})
     return result
 
