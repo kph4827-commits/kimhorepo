@@ -848,16 +848,19 @@ def segmented_hand_contacts(contract,windows,*,radius=.12,max_events=64):
                         t=cc/(-bb+sqrt(disc))
                         if 0<=t<=1:fraction=t
             if fraction is not None and len(events)<max_events:
-                if previous is None:point=_scale(_add(a,b),.5);frame=float(first+i)
+                if previous is None:point=_scale(_add(a,b),.5);frame=float(first+i);impact_speed=0.
                 else:
                     ca=_add(pa,_scale(_sub(a,pa),fraction));cb=_add(pb,_scale(_sub(b,pb),fraction))
                     point=_scale(_add(ca,cb),.5);frame=first+i-1+fraction
-                events.append({"scene_start_frame":first,"scene_end_frame_exclusive":last,"frame":frame,"time_seconds":frame/part["fps"],"position":list(point)})
+                    # Closing speed along the separation normal at first contact.
+                    delta=_sub(ca,cb);normal_length=sqrt(_dot(delta,delta))
+                    impact_speed=max(0.,-_dot(v,delta)*part["fps"]/normal_length) if normal_length>0 else 0.
+                events.append({"scene_start_frame":first,"scene_end_frame_exclusive":last,"frame":frame,"time_seconds":frame/part["fps"],"position":list(point),"impact_speed":impact_speed})
             previous=(a,b,r);inside=now
     return {"schema_version":1,"fps":contract["fps"],"frames":total,"checked_pairs":scanned,"events":events}
 
 def plan_segmented_contact_effects(contract,windows,*,radius=.12,max_events=64,duration_frames=3,
-                                   source_id="contact_effect",gain_milli=1000,pan_extent=None):
+                                   source_id="contact_effect",gain_milli=1000,pan_extent=None,reference_impact_speed=None):
     """Translate a single swept contact scan into scene-bounded audio/VFX intents.
 
     The audio events match story audio cue schema; VFX retain fractional contact
@@ -866,7 +869,8 @@ def plan_segmented_contact_effects(contract,windows,*,radius=.12,max_events=64,d
     if (type(duration_frames) is not int or not 1<=duration_frames<=24 or
         not isinstance(source_id,str) or not 1<=len(source_id)<=128 or
         type(gain_milli) is not int or not 0<=gain_milli<=2000 or
-        (pan_extent is not None and (type(pan_extent) not in (int,float) or not isfinite(pan_extent) or pan_extent<=0))):
+        (pan_extent is not None and (type(pan_extent) not in (int,float) or not isfinite(pan_extent) or pan_extent<=0)) or
+        (reference_impact_speed is not None and (type(reference_impact_speed) not in (int,float) or not isfinite(reference_impact_speed) or reference_impact_speed<=0))):
         raise ValueError("Invalid contact effect options")
     contacts=segmented_hand_contacts(contract,windows,radius=radius,max_events=max_events)
     audio=[];vfx=[]
@@ -879,4 +883,8 @@ def plan_segmented_contact_effects(contract,windows,*,radius=.12,max_events=64,d
         if pan_extent is not None:
             audio[-1]["pan_milli"]=round(1000*max(-1,min(1,event["position"][0]/pan_extent)))
         vfx.append({"id":eid,"start_frame":start,"end_frame_exclusive":end,"contact_frame":event["frame"],"position":event["position"],"effect":"contact_flash"})
+        if reference_impact_speed is not None:
+            intensity=round(1000*min(1,event["impact_speed"]/reference_impact_speed))
+            vfx[-1].update(intensity_milli=intensity,impact_speed=event["impact_speed"])
+            audio[-1]["gain_milli"]=(gain_milli*intensity+500)//1000
     return {"schema_version":1,"fps":contacts["fps"],"frames":contacts["frames"],"checked_pairs":contacts["checked_pairs"],"audio_events":audio,"vfx_events":vfx}
