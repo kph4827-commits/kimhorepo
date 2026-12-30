@@ -413,3 +413,26 @@ class SegmentedHandContacts(unittest.TestCase):
         self.assertEqual(summarize_motion_job_pose_bounds(motion,windows,selected_job_indices=[1]),only)
         with self.assertRaises(ValueError):summarize_motion_job_pose_bounds(motion,windows)
         with self.assertRaisesRegex(ValueError,"selected pose bounds jobs"):summarize_motion_job_pose_bounds(motion,windows,selected_job_indices=[3])
+
+    def test_long_sparse_particle_windows_match_chunks_and_bounds(self):
+        from video_engine import arm_ik3d as a
+        events=[{"id":"late","start_frame":40,"end_frame_exclusive":44,"position":[1,0,0]},
+                {"id":"early","start_frame":1,"end_frame_exclusive":5,"position":[0,0,0]},
+                {"id":"overlap","start_frame":42,"end_frame_exclusive":46,"position":[0,1,0],"normal":[1,0,0]}]
+        p={"schema_version":1,"fps":24,"frames":48,"vfx_events":events}
+        with self.assertRaises(ValueError):a.sample_contact_particle_window(p,0,48)
+        w=a.sample_contact_particle_window(p,0,48,max_window_frames=48,particles_per_event=4)
+        chunks=[a.sample_contact_particle_window(p,i,i+24,particles_per_event=4) for i in (0,24)]
+        self.assertEqual(w["particle_frames"],sum((c["particle_frames"] for c in chunks),[]))
+        ids=[row["event_id"] for row in w["particle_frames"][42]["particles"]]
+        self.assertEqual(ids,["late"]*4+["overlap"]*4)
+        r=a.summarize_contact_particle_bounds(w,max_window_frames=48,include_opacity_envelopes=True)
+        small=[a.summarize_contact_particle_bounds(c,include_opacity_envelopes=True) for c in chunks]
+        box=[[-1,-1,-1],[1,1,1]]
+        long=a.plan_shot_particle_camera_bounds({"a":box},[{"shot_id":"a","start_frame":0,"end_frame_exclusive":48,"particle_report":r}],max_window_frames=48)
+        short=a.plan_shot_particle_camera_bounds({"a":box},[{"shot_id":"a","start_frame":i*24,"end_frame_exclusive":(i+1)*24,"particle_report":x} for i,x in enumerate(small)])
+        self.assertEqual(long["shots"][0]["windows"],1)
+        self.assertEqual(short["shots"][0]["windows"],2)
+        self.assertEqual({k:v for k,v in long["shots"][0].items() if k!="windows"},{k:v for k,v in short["shots"][0].items() if k!="windows"})
+        with self.assertRaises(ValueError):a.summarize_contact_particle_bounds(w)
+        with self.assertRaises(ValueError):a.sample_contact_particle_window(p,0,48,max_window_frames=97)

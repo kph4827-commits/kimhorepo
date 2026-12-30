@@ -905,7 +905,7 @@ def plan_segmented_contact_effects(contract,windows,*,radius=.12,max_events=64,d
     return {"schema_version":1,"fps":contacts["fps"],"frames":contacts["frames"],"checked_pairs":contacts["checked_pairs"],"audio_events":audio,"vfx_events":vfx}
 
 
-def sample_contact_particle_window(plan,start_frame,end_frame_exclusive,*,particles_per_event=8,speed=3.,gravity=9.81,max_particles=512,speed_variation=0.,world_transform=None,gravity_axis="z",gravity_space="local",launch_drag=0.,max_particle_life_frames=None):
+def sample_contact_particle_window(plan,start_frame,end_frame_exclusive,*,particles_per_event=8,speed=3.,gravity=9.81,max_particles=512,speed_variation=0.,world_transform=None,gravity_axis="z",gravity_space="local",launch_drag=0.,max_particle_life_frames=None,max_window_frames=24):
     """Sample original contact sparks for a bounded half-open render window.
 
     Validate events and calculate stable golden-angle directions once per
@@ -916,11 +916,13 @@ def sample_contact_particle_window(plan,start_frame,end_frame_exclusive,*,partic
     applies acceleration after the axis/scale transform; local is the legacy default.
     Optional launch_drag damps initial launch velocity (inverse seconds); gravity is unchanged.
     max_particle_life_frames optionally shortens each effect and its fade.
+    Explicit max_window_frames up to 96 allows a long job while keeping the
+    prior absolute output cap of 49152 particle rows.
     """
     if (not isinstance(plan,dict) or type(plan.get("schema_version")) is not int or plan["schema_version"]!=1 or
         type(plan.get("fps")) is not int or not 24<=plan["fps"]<=60 or type(plan.get("frames")) is not int or
         type(start_frame) is not int or type(end_frame_exclusive) is not int or
-        not 0<=start_frame<end_frame_exclusive<=plan["frames"] or end_frame_exclusive-start_frame>24 or
+        not 0<=start_frame<end_frame_exclusive<=plan["frames"] or type(max_window_frames) is not int or not 1<=max_window_frames<=96 or end_frame_exclusive-start_frame>max_window_frames or
         type(particles_per_event) is not int or not 1<=particles_per_event<=32 or
         type(max_particles) is not int or not 1<=max_particles<=2048 or
         any(type(x) not in (int,float) or not isfinite(x) or not 0<=x<=1000 for x in (speed,gravity))):
@@ -981,14 +983,20 @@ def sample_contact_particle_window(plan,start_frame,end_frame_exclusive,*,partic
             for delta in directions:
                 dot=_dot(delta,normal)
                 oriented[normal].append(_sub(delta,_scale(normal,2*dot)) if dot<0 else delta)
-    samples=[]
-    for frame in range(start_frame,end_frame_exclusive):
+    # Index event intervals once, preserving original order even when they
+    # overlap. Sparse windows avoid scanning all active events each frame.
+    buckets=[[] for _ in range(end_frame_exclusive-start_frame)]
+    for event in active:
+        for frame in range(max(start_frame,event[1]),min(end_frame_exclusive,event[2])):
+            buckets[frame-start_frame].append(event)
+    samples=[];total_rows=0
+    for frame,events_here in enumerate(buckets,start_frame):
         rows=[]
-        for eid,a,b,strength,pos,normal in active:
-            if not a<=frame<b:continue
+        for eid,a,b,strength,pos,normal in events_here:
             opacity=strength if b-a==1 else (strength*(b-1-frame)+(b-a-1)//2)//(b-a-1)
             if not opacity:continue
-            if len(rows)+particles_per_event>max_particles:raise ValueError("Contact particle budget exceeded")
+            if len(rows)+particles_per_event>max_particles or total_rows+particles_per_event>49152:raise ValueError("Contact particle budget exceeded")
+            total_rows+=particles_per_event
             t=(frame-a)/fps;velocity_radius=speed*strength/1000
             travel=velocity_radius*(t if launch_drag*t<1e-8 else -expm1(-launch_drag*t)/launch_drag);fall=.5*gravity*t*t
             for i,delta in enumerate(oriented[normal]):
@@ -1013,7 +1021,7 @@ def sample_contact_particles(plan,frame,*,particles_per_event=8,speed=3.,gravity
         speed=speed,gravity=gravity,max_particles=max_particles,speed_variation=speed_variation,world_transform=world_transform,gravity_axis=gravity_axis,gravity_space=gravity_space,launch_drag=launch_drag,max_particle_life_frames=max_particle_life_frames)["particle_frames"][0]
 
 
-def summarize_contact_particle_bounds(window,*,padding=0.,include_peak_opacity=False,include_opacity_envelopes=False):
+def summarize_contact_particle_bounds(window,*,padding=0.,include_peak_opacity=False,include_opacity_envelopes=False,max_window_frames=24):
     """Bound visible sampled particles in world coordinates for camera planning.
 
     One streaming pass, no lists of copied coordinates. A caller chooses
@@ -1026,14 +1034,16 @@ def summarize_contact_particle_bounds(window,*,padding=0.,include_peak_opacity=F
         type(window.get("fps")) is not int or not 24<=window["fps"]<=60):
         raise ValueError("Invalid particle bounds request")
     a,b=window.get("start_frame"),window.get("end_frame_exclusive");rows=window.get("particle_frames")
-    if (type(a) is not int or type(b) is not int or not 0<=a<b or b-a>24 or not isinstance(rows,list) or len(rows)!=b-a):
+    if (type(a) is not int or type(b) is not int or not 0<=a<b or type(max_window_frames) is not int or not 1<=max_window_frames<=96 or b-a>max_window_frames or not isinstance(rows,list) or len(rows)!=b-a):
         raise ValueError("Invalid particle bounds window")
-    lo=hi=None;visible=0;active_frames=0;peak=0;bands={}
+    lo=hi=None;visible=0;active_frames=0;peak=0;bands={};total_rows=0
     for i,row in enumerate(rows):
         if (not isinstance(row,dict) or type(row.get("schema_version")) is not int or row["schema_version"]!=1 or
             type(row.get("frame")) is not int or row["frame"]!=a+i or type(row.get("fps")) is not int or row["fps"]!=window["fps"] or
             not isinstance(row.get("particles"),list) or len(row["particles"])>2048):
             raise ValueError("Invalid particle bounds frame")
+        total_rows+=len(row["particles"])
+        if total_rows>49152:raise ValueError("Contact particle bounds budget exceeded")
         active=False
         for p in row["particles"]:
             if (not isinstance(p,dict) or not isinstance(p.get("position"),(list,tuple)) or
@@ -1151,7 +1161,7 @@ def merge_particle_camera_bounds(base_bounds,reports,*,spark_radius_fraction=Non
     return result
 
 
-def plan_shot_particle_camera_bounds(base_bounds_by_shot,windows,*,spark_radius_fraction=.04):
+def plan_shot_particle_camera_bounds(base_bounds_by_shot,windows,*,spark_radius_fraction=.04,max_window_frames=24):
     """Plan one immutable framing box for each contiguous shot, indexed by job.
 
     Windows contain shot_id, start_frame, end_frame_exclusive and an existing
@@ -1162,6 +1172,7 @@ def plan_shot_particle_camera_bounds(base_bounds_by_shot,windows,*,spark_radius_
     """
     if not isinstance(base_bounds_by_shot,dict) or not base_bounds_by_shot or not isinstance(windows,(list,tuple)) or not 1<=len(windows)<=1024:
         raise ValueError("Invalid shot particle plan")
+    if type(max_window_frames) is not int or not 1<=max_window_frames<=96:raise ValueError("Invalid shot particle frame limit")
     shots=[];jobs=[];seen=set();cursor=0;current=None;reports=[];character_box=None
     def bounds_box(value):
         if not isinstance(value,(list,tuple)) or len(value)!=2 or any(not isinstance(row,(list,tuple)) for row in value):raise ValueError("Invalid shot character bounds")
@@ -1175,7 +1186,7 @@ def plan_shot_particle_camera_bounds(base_bounds_by_shot,windows,*,spark_radius_
         if not isinstance(row,dict) or not {"shot_id","start_frame","end_frame_exclusive","particle_report"}<=set(row) or set(row)-{"shot_id","start_frame","end_frame_exclusive","particle_report","character_bounds"}:
             raise ValueError("Invalid shot particle window")
         sid,a,b,r=(row[k] for k in ("shot_id","start_frame","end_frame_exclusive","particle_report"))
-        if not isinstance(sid,str) or not 1<=len(sid)<=128 or sid not in base_bounds_by_shot or type(a) is not int or type(b) is not int or a!=cursor or not 1<=b-a<=24 or not isinstance(r,dict) or type(r.get("active_frames")) is not int or not 0<=r["active_frames"]<=b-a:
+        if not isinstance(sid,str) or not 1<=len(sid)<=128 or sid not in base_bounds_by_shot or type(a) is not int or type(b) is not int or a!=cursor or not 1<=b-a<=max_window_frames or b>24576 or not isinstance(r,dict) or type(r.get("active_frames")) is not int or not 0<=r["active_frames"]<=b-a:
             raise ValueError("Invalid shot particle window bounds")
         if sid!=current:
             if sid in seen:raise ValueError("Noncontiguous shot particle windows")
