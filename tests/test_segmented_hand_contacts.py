@@ -398,3 +398,18 @@ class SegmentedHandContacts(unittest.TestCase):
         self.assertEqual(result["pose_rows_checked"],4)
         with self.assertRaisesRegex(ValueError,"coverage"):
             summarize_motion_job_pose_bounds(motion,[(0,2),(2,4)],evaluated_bounds=evaluated[::-1])
+
+    def test_selected_pose_bounds_skip_unselected_payload_scans(self):
+        from video_engine.arm_ik3d import summarize_motion_job_pose_bounds
+        p={"shoulder":[0,0,0],"elbow":[.5,0,0],"hand":[1,0,0],"clamped":False}
+        motion=pack_motion_contract({"schema_version":1,"fps":24,"poses":[p]*12,"secondary_poses":[p]*12})
+        windows=[(0,4),(4,8),(8,12)]
+        full=summarize_motion_job_pose_bounds(motion,windows)
+        only=summarize_motion_job_pose_bounds(motion,windows,selected_job_indices=[1])
+        self.assertEqual(only["jobs"],full["jobs"][1:2])
+        self.assertEqual((full["pose_rows_checked"],only["pose_rows_checked"]),(24,8))
+        motion["pose_rows"][0][0]=float("nan")
+        # Partial output never claims to have validated unselected payloads.
+        self.assertEqual(summarize_motion_job_pose_bounds(motion,windows,selected_job_indices=[1]),only)
+        with self.assertRaises(ValueError):summarize_motion_job_pose_bounds(motion,windows)
+        with self.assertRaisesRegex(ValueError,"selected pose bounds jobs"):summarize_motion_job_pose_bounds(motion,windows,selected_job_indices=[3])

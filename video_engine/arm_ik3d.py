@@ -1191,19 +1191,25 @@ def plan_shot_particle_camera_bounds(base_bounds_by_shot,windows,*,spark_radius_
     return {"schema_version":1,"frames":cursor,"shots":shots,"jobs":jobs}
 
 
-def summarize_motion_job_pose_bounds(contract,windows,*,padding=0.,evaluated_bounds=None):
+def summarize_motion_job_pose_bounds(contract,windows,*,padding=0.,evaluated_bounds=None,selected_job_indices=None):
     """Compute per-job shoulder/elbow/hand AABBs in one pose-row scan.
 
     Packed rows are validated without expanding joint dictionaries. Windows
     must cover the timeline contiguously; bounds describe motion guides, not
     evaluated skin geometry. Include a conservative character box separately.
+    Selected jobs retain absolute frame bounds; the complete timeline is
+    checked structurally but unselected pose payloads are not certified.
     """
     if type(padding) not in (int,float) or not isfinite(padding) or not 0<=padding<=100:raise ValueError("Invalid pose bounds padding")
     if not isinstance(contract,dict) or type(contract.get("fps")) is not int or not 24<=contract["fps"]<=60:raise ValueError("Invalid pose bounds FPS")
     if evaluated_bounds is not None and (not isinstance(evaluated_bounds,(list,tuple)) or not 1<=len(evaluated_bounds)<=32):raise ValueError("Invalid evaluated pose bounds")
-    results=[];checked=0
-    for start,end,part in _segmented_motion_parts(contract,windows):
+    if selected_job_indices is not None and (not isinstance(selected_job_indices,(list,tuple)) or not 1<=len(selected_job_indices)<=32 or any(type(i) is not int or not 0<=i<32 for i in selected_job_indices) or len(set(selected_job_indices))!=len(selected_job_indices)):raise ValueError("Invalid selected pose bounds jobs")
+    selected=None if selected_job_indices is None else set(selected_job_indices)
+    results=[];checked=0;total_jobs=0
+    for index,(start,end,part) in enumerate(_segmented_motion_parts(contract,windows)):
+        total_jobs+=1
         if end-start>24:raise ValueError("Pose bounds job frame limit exceeded")
+        if selected is not None and index not in selected:continue
         lo=[float("inf")]*3;hi=[-float("inf")]*3
         packed=part.get("format")=="packed_pose_v1"
         for key in (("pose_rows","secondary_rows") if packed else ("poses","secondary_poses")):
@@ -1224,8 +1230,8 @@ def summarize_motion_job_pose_bounds(contract,windows,*,padding=0.,evaluated_bou
         box=[[v-padding for v in lo],[v+padding for v in hi]]
         for row in box:_validate_xyz(row)
         if evaluated_bounds is not None:
-            if len(results)>=len(evaluated_bounds):raise ValueError("Invalid evaluated pose bounds coverage")
-            row=evaluated_bounds[len(results)]
+            if index>=len(evaluated_bounds):raise ValueError("Invalid evaluated pose bounds coverage")
+            row=evaluated_bounds[index]
             if not isinstance(row,dict) or set(row)!={"start_frame","end_frame_exclusive","evaluated_pose_bounds"} or type(row["start_frame"]) is not int or type(row["end_frame_exclusive"]) is not int or (row["start_frame"],row["end_frame_exclusive"])!=(start,end):raise ValueError("Invalid evaluated pose bounds coverage")
             bounds=row["evaluated_pose_bounds"]
             if not isinstance(bounds,(list,tuple)) or len(bounds)!=2 or any(not isinstance(v,(list,tuple)) for v in bounds):raise ValueError("Invalid evaluated pose bounds")
@@ -1233,5 +1239,8 @@ def summarize_motion_job_pose_bounds(contract,windows,*,padding=0.,evaluated_bou
             if any(a>b for a,b in zip(*bounds)):raise ValueError("Invalid evaluated pose bounds")
             box=[[min(a,b) for a,b in zip(box[0],bounds[0])],[max(a,b) for a,b in zip(box[1],bounds[1])]]
         results.append({"start_frame":start,"end_frame_exclusive":end,"character_bounds":box})
-    if evaluated_bounds is not None and len(results)!=len(evaluated_bounds):raise ValueError("Invalid evaluated pose bounds coverage")
-    return {"schema_version":1,"jobs":results,"pose_rows_checked":checked}
+    if evaluated_bounds is not None and total_jobs!=len(evaluated_bounds):raise ValueError("Invalid evaluated pose bounds coverage")
+    if selected is not None and max(selected)>=total_jobs:raise ValueError("Invalid selected pose bounds jobs")
+    result={"schema_version":1,"jobs":results,"pose_rows_checked":checked}
+    if selected is not None:result["selected_job_indices"]=sorted(selected)
+    return result
