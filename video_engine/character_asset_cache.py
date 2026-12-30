@@ -391,7 +391,7 @@ def _glb_capabilities(data,*,skin_reader=None,morph_reader=None):
         animations=data["animations"];accessors=data.get("accessors",[])
         if not isinstance(animations,list) or not 1<=len(animations)<=128 or not isinstance(accessors,list):
             raise ValueError("Invalid character animation metadata")
-        stream,base=reader;time_cache={};clip_ranges=[];checked_keys=0;channel_total=0;sampler_total=0
+        stream,base=reader;time_cache={};output_cache=set();rotation_checks=set();clip_ranges=[];checked_keys=0;output_values=0;scan_values=0;quaternions_checked=0;channel_total=0;sampler_total=0
         def time_range(i):
             nonlocal checked_keys
             if i in time_cache:return time_cache[i]
@@ -415,6 +415,52 @@ def _glb_capabilities(data,*,skin_reader=None,morph_reader=None):
                     if first is None:first=t
                     previous=t
             checked_keys+=count;time_cache[i]=(first,previous);return time_cache[i]
+        def check_output(channel,sampler):
+            nonlocal output_values,scan_values,quaternions_checked
+            target=channel.get("target")
+            if not isinstance(target,dict) or not isinstance(nodes,list) or not index(target.get("node"),nodes) or not isinstance(nodes[target["node"]],dict):
+                raise ValueError("Invalid character animation target")
+            path=target.get("path");interp=sampler.get("interpolation","LINEAR")
+            if path not in ("translation","rotation","scale","weights") or interp not in ("LINEAR","STEP","CUBICSPLINE"):
+                raise ValueError("Unsupported character animation channel")
+            count=accessors[sampler["input"]]["count"]*(3 if interp=="CUBICSPLINE" else 1)
+            kind="VEC4" if path=="rotation" else "VEC3"
+            if path=="weights":
+                kind="SCALAR";mi=nodes[target["node"]].get("mesh")
+                if not index(mi,meshes) or not isinstance(meshes[mi],dict):raise ValueError("Invalid animated morph mesh")
+                primitives=meshes[mi].get("primitives")
+                if not isinstance(primitives,list) or not primitives or any(not isinstance(p,dict) or not isinstance(p.get("targets"),list) or not 1<=len(p["targets"])<=128 for p in primitives):
+                    raise ValueError("Invalid animated morph targets")
+                n=len(primitives[0]["targets"])
+                if any(len(p["targets"])!=n for p in primitives):raise ValueError("Inconsistent animated morph count")
+                count*=n
+            oi=sampler.get("output")
+            if not index(oi,accessors):raise ValueError("Invalid animation output accessor")
+            a=accessors[oi]
+            if (not isinstance(a,dict) or type(a.get("count")) is not int or a["count"]!=count or
+                a.get("type")!=kind or a.get("componentType")!=5126 or not fits(a)):
+                raise ValueError("Invalid animation output shape")
+            fresh=oi not in output_cache;mode=(oi,interp=="CUBICSPLINE")
+            rotate=path=="rotation" and mode not in rotation_checks
+            if not fresh and not rotate:return
+            width={"SCALAR":1,"VEC3":3,"VEC4":4}[kind]
+            if scan_values+width*count>2000000:raise ValueError("Animation output value budget exceeded")
+            fmt=struct.Struct("<"+"f"*width);v=views[a["bufferView"]];stride=v.get("byteStride",fmt.size)
+            start=base+v.get("byteOffset",0)+a.get("byteOffset",0)
+            for offset in range(0,count,1024):
+                n=min(1024,count-offset);size=(n-1)*stride+fmt.size
+                stream.seek(start+offset*stride);raw=stream.read(size)
+                if len(raw)!=size:raise ValueError("Truncated animation output payload")
+                rows=fmt.iter_unpack(raw) if stride==fmt.size else (fmt.unpack_from(raw,j*stride) for j in range(n))
+                for j,row in enumerate(rows):
+                    if not all(map(isfinite,row)):raise ValueError("Non-finite animation output value")
+                    # Cubic tangents are derivatives, not unit rotations.
+                    if rotate and (not mode[1] or (offset+j)%3==1):
+                        if abs(sum(v*v for v in row)-1)>1e-3:raise ValueError("Non-unit animation rotation")
+                        quaternions_checked+=1
+            scan_values+=width*count
+            if fresh:output_cache.add(oi);output_values+=width*count
+            if rotate:rotation_checks.add(mode)
         for animation in animations:
             if not isinstance(animation,dict):raise ValueError("Invalid character animation metadata")
             samplers=animation.get("samplers");channels=animation.get("channels")
@@ -431,8 +477,9 @@ def _glb_capabilities(data,*,skin_reader=None,morph_reader=None):
                 sampler=samplers[j]
                 if not isinstance(sampler,dict) or not index(sampler.get("input"),accessors):raise ValueError("Invalid character animation sampler")
                 spans.append(time_range(sampler["input"]))
+            for channel in channels:check_output(channel,samplers[channel["sampler"]])
             clip_ranges.append({"start_seconds":min(a for a,b in spans),"end_seconds":max(b for a,b in spans)})
-        result["animation_timing"]={"schema_version":1,"clips":clip_ranges,"unique_time_accessors":len(time_cache),"time_keys_checked":checked_keys}
+        result["animation_timing"]={"schema_version":1,"clips":clip_ranges,"unique_time_accessors":len(time_cache),"time_keys_checked":checked_keys,"unique_output_accessors":len(output_cache),"output_values_checked":output_values,"output_scalar_values_read":scan_values,"rotation_quaternions_checked":quaternions_checked}
     return result
 
 
@@ -508,6 +555,7 @@ def _read_character_asset(root, key, max_asset_bytes, *, expected_request=None, 
         # only the bounded GLB metadata; PNGs retain fingerprint-only reuse.
         if name=="character.glb":
             capabilities=_check_format(dest/name,verify_skin_weights=verify_skin_weights,verify_morph_payload=verify_morph_payload)
+            if "animation_timing" in capabilities:capabilities["animation_timing"]["asset_sha256"]=data["sha256"]
     result={"cache_key":key,"character_id":request["character_id"],"cache_hit":hit,
             "manifest":manifest,"assets":{name:dest/name for name in names}}
     if capabilities is not None:result["glb_capabilities"]=capabilities
@@ -625,6 +673,7 @@ def materialize_character_assets(cache_root, character_id, prompt, seed, *,
                 if name=="character.glb":capabilities=inspected
                 if not verify_stage_artifact(path, data, max_bytes=remaining):
                     raise ValueError("Character asset changed during validation")
+                if name=="character.glb" and "animation_timing" in capabilities:capabilities["animation_timing"]["asset_sha256"]=data["sha256"]
                 fingerprints[name] = data
                 remaining -= data["bytes"]
             check_rig(capabilities)

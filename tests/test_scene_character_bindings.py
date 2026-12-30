@@ -304,21 +304,48 @@ class SceneCharacterBindingTests(unittest.TestCase):
     def test_actual_animation_key_spans_deduplicate_and_reject_bad_times(self):
         import io,struct
         from video_engine.character_asset_cache import _glb_capabilities
-        data={"meshes":[{}],"nodes":[{}],"buffers":[{"byteLength":24}],"bufferViews":[{"buffer":0,"byteLength":24,"byteStride":8}],
-              "accessors":[{"bufferView":0,"componentType":5126,"type":"SCALAR","count":3,"min":[0],"max":[999]}],
-              "animations":[{"samplers":[{"input":0},{"input":0}],"channels":[{"sampler":0},{"sampler":1}]},{"samplers":[{"input":0}],"channels":[{"sampler":0}]}]}
+        data={"meshes":[{}],"nodes":[{},{}],"buffers":[{"byteLength":60}],"bufferViews":[{"buffer":0,"byteLength":24,"byteStride":8},{"buffer":0,"byteOffset":24,"byteLength":36}],
+              "accessors":[{"bufferView":0,"componentType":5126,"type":"SCALAR","count":3,"min":[0],"max":[999]},
+                           {"bufferView":1,"componentType":5126,"type":"VEC3","count":3}],
+              "animations":[{"samplers":[{"input":0,"output":1},{"input":0,"output":1}],"channels":[{"sampler":0,"target":{"node":0,"path":"translation"}},{"sampler":1,"target":{"node":1,"path":"translation"}}]},
+                            {"samplers":[{"input":0,"output":1}],"channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}]}]}
         class Count(io.BytesIO):
             calls=0
             def read(self,n=-1):
                 self.calls+=1;return super().read(n)
-        def check(times):
-            raw=Count(struct.pack("<6f",times[0],0,times[1],0,times[2],0))
+        def check(times,values=(0.,)*9):
+            raw=Count(struct.pack("<6f",times[0],0,times[1],0,times[2],0)+struct.pack("<9f",*values))
             return _glb_capabilities(data,morph_reader=(raw,0)),raw.calls
         r,calls=check([.125,.25,.5])
-        self.assertEqual(r["animation_timing"],{"schema_version":1,"clips":[{"start_seconds":.125,"end_seconds":.5}]*2,"unique_time_accessors":1,"time_keys_checked":3})
-        self.assertEqual(calls,1)
+        self.assertEqual(r["animation_timing"],{"schema_version":1,"clips":[{"start_seconds":.125,"end_seconds":.5}]*2,"unique_time_accessors":1,"time_keys_checked":3,"unique_output_accessors":1,"output_values_checked":9,"output_scalar_values_read":9,"rotation_quaternions_checked":0})
+        self.assertEqual(calls,2) # one input chunk and one output chunk across three channels
         self.assertNotIn("animation_timing",_glb_capabilities(data))
         for times in ([0,0,.5],[0,.5,.25],[-.1,.25,.5],[0,float("nan"),.5]):
             with self.assertRaisesRegex(ValueError,"animation key times"):check(times)
+        with self.assertRaisesRegex(ValueError,"Non-finite animation output"):check([0,.25,.5],(float("nan"),)+(0.,)*8)
+        data["accessors"][1]["count"]=2
+        with self.assertRaisesRegex(ValueError,"animation output shape"):check([0,.25,.5])
+        data["accessors"][1]["count"]=3
+        data["animations"][0]["samplers"][0]["interpolation"]="CUBICSPLINE"
+        with self.assertRaisesRegex(ValueError,"animation output shape"):check([0,.25,.5])
+        data["animations"][0]["samplers"][0].pop("interpolation")
+        data["animations"][0]["channels"][0]["target"]["node"]=99
+        with self.assertRaisesRegex(ValueError,"animation target"):check([0,.25,.5])
+        data["animations"][0]["channels"][0]["target"]["node"]=0
         data["accessors"][0]["componentType"]=5123
         with self.assertRaisesRegex(ValueError,"animation time accessor"):check([0,.25,.5])
+
+    def test_cubic_rotation_only_checks_key_quaternions_not_tangents(self):
+        import io,struct
+        from video_engine.character_asset_cache import _glb_capabilities
+        data={"meshes":[{}],"nodes":[{}],"buffers":[{"byteLength":104}],"bufferViews":[{"buffer":0,"byteLength":8},{"buffer":0,"byteOffset":8,"byteLength":96}],
+              "accessors":[{"bufferView":0,"componentType":5126,"type":"SCALAR","count":2},{"bufferView":1,"componentType":5126,"type":"VEC4","count":6}],
+              "animations":[{"samplers":[{"input":0,"output":1,"interpolation":"CUBICSPLINE"}],"channels":[{"sampler":0,"target":{"node":0,"path":"rotation"}}]}]}
+        def check(q):
+            rows=[(0,0,0,0),(0,0,0,1),(2,0,0,0),(0,0,0,0),q,(0,0,0,0)]
+            raw=io.BytesIO(struct.pack("<26f",0,.25,*(v for row in rows for v in row)))
+            return _glb_capabilities(data,morph_reader=(raw,0))["animation_timing"]
+        result=check((0,0,1,0))
+        self.assertEqual(result["rotation_quaternions_checked"],2)
+        self.assertEqual(result["output_scalar_values_read"],24)
+        with self.assertRaisesRegex(ValueError,"Non-unit animation rotation"):check((0,0,.5,0))
