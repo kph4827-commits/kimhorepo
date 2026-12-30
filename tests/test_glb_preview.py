@@ -411,3 +411,25 @@ class GLBPreviewTests(unittest.TestCase):
             plan_fixed_shot_camera_scale(bounds,[{**chunks[1],"orbit_frame_offset":3}])
         with self.assertRaisesRegex(ValueError,"orbit frame window"):
             render_glb_character_preview("missing.glb",frames=2,orbit_frame_offset=1)
+
+    @unittest.skipUnless(shutil.which("blender") and shutil.which("ffmpeg"),"Blender/FFmpeg required")
+    def test_smooth_orbit_reports_evaluated_bounds_without_extra_pose_scan(self):
+        from video_engine.glb_preview import plan_fixed_shot_camera_scale
+        bounds=[[-2,-2,-2],[2,2,2]]
+        full={"frames":4,"camera_view":"front","orbit_degrees":40,"orbit_easing":"smooth"}
+        split=[{**full,"frames":2,"orbit_frame_offset":i,"orbit_total_frames":4} for i in (0,2)]
+        plan=plan_fixed_shot_camera_scale(bounds,split,resolution=(96,64),margin=.1)
+        self.assertAlmostEqual(plan["camera_ortho_scale"],plan_fixed_shot_camera_scale(bounds,[full],resolution=(96,64),margin=.1)["camera_ortho_scale"])
+        with tempfile.TemporaryDirectory() as d:
+            asset=Path(d)/"asset.glb";sample(asset)
+            r=render_glb_character_preview(asset,resolution=(96,64),samples=1,camera_bounds=bounds,
+                verify_fixed_camera_bounds=True,camera_ortho_scale=plan["camera_ortho_scale"],camera_min_margin=.1,**split[1])
+            self.assertEqual(r["bounds_scan_frames"],1)
+            lo,hi=r["evaluated_pose_bounds"]
+            self.assertTrue(all(a<=b<=c<=d for a,b,c,d in zip(bounds[0],lo,hi,bounds[1])))
+            self.assertLess(max(b-a for a,b in zip(lo,hi)),4)
+            self.assertAlmostEqual(r["orbit_angles_degrees"][0],40*20/27)
+            self.assertEqual(r["orbit_angles_degrees"][1],40)
+            self.assertEqual(r["orbit_easing"],"smooth")
+        with self.assertRaisesRegex(ValueError,"orbit easing"):
+            plan_fixed_shot_camera_scale(bounds,[{**full,"orbit_easing":"bogus"}])
