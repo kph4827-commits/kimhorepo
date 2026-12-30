@@ -177,3 +177,22 @@ class SceneContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"exceeds clip length"):bind(50)
         for bad in (True,0,100002,"51"):
             with self.assertRaisesRegex(ValueError,"clip length"):bind(bad)
+
+    def test_adjacent_animation_continuation_and_clip_inheritance(self):
+        from video_engine.story_scene_contract import build_frame_scene_contract,scene_render_jobs,bind_scene_expression_jobs
+        contract=build_frame_scene_contract(["A"],[Scene(Shot("one",1),("A",)),Scene(Shot("two",1),("A",))])
+        cid=contract["characters"][0]["id"];s1,s2=[s["id"] for s in contract["scenes"]]
+        jobs=scene_render_jobs(contract,max_frames_per_job=12);asset="a"*64
+        initial={"asset_key":asset,"animation_offset_frames":2,"clip_frames":50}
+        carry={"asset_key":asset,"continue_previous":True}
+        def bind(a,b):
+            mapping={s2:{cid:b}}
+            if a is not None:mapping[s1]={cid:a}
+            return bind_scene_expression_jobs(contract,jobs,{cid:{}},{},animation_bindings=mapping)
+        r=bind(initial,carry)
+        self.assertEqual([r["animation_jobs"][j["id"]][cid]["animation_offset_frames"] for j in jobs],[2,14,26,38])
+        with self.assertRaisesRegex(ValueError,"exceeds clip length"):bind({**initial,"clip_frames":49},carry)
+        with self.assertRaisesRegex(ValueError,"matching asset"):bind(None,carry)
+        with self.assertRaisesRegex(ValueError,"matching asset"):bind(initial,{**carry,"asset_key":"b"*64})
+        with self.assertRaisesRegex(ValueError,"Conflicting"):bind(initial,{**carry,"clip_frames":51})
+        with self.assertRaisesRegex(ValueError,"continuation"):bind(initial,{**carry,"animation_offset_frames":0})

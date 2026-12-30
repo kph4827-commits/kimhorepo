@@ -393,6 +393,7 @@ def bind_scene_expression_jobs(contract,jobs,requests,expressions,*,max_track_sa
     Optional scene/character bindings name a cached asset and its shot-local
     animation start; job-local offsets are derived without copying the tracks.
     Optional clip_frames rejects shot overruns before compiling expressions.
+    continue_previous derives offsets from an adjacent matching character asset.
     """
     if (not isinstance(contract,dict) or type(contract.get("schema_version")) is not int or contract["schema_version"]!=1 or
         type(contract.get("fps")) is not int or not 24<=contract["fps"]<=60 or
@@ -415,20 +416,39 @@ def bind_scene_expression_jobs(contract,jobs,requests,expressions,*,max_track_sa
     if animation_bindings is not None:
         if not isinstance(animation_bindings,dict) or not set(animation_bindings)<=set(scenes):
             raise ValueError("Invalid animation scene mapping")
-        for sid,rows in animation_bindings.items():
-            scene=scenes[sid];n=scene["end_frame_exclusive"]-scene["start_frame"]
+        previous={};previous_frames=0
+        # Resolve authored continuation in timeline order, not input map order.
+        for sid,scene in scenes.items():
+            n=scene["end_frame_exclusive"]-scene["start_frame"]
+            if sid not in animation_bindings:
+                previous={};previous_frames=n;continue
+            rows=animation_bindings[sid]
             if not isinstance(rows,dict) or not rows or not set(rows)<=set(scene["character_ids"]) or not set(rows)<=set(requests):
                 raise ValueError("Invalid animation character mapping")
+            resolved={}
             for cid,row in rows.items():
-                if (not isinstance(row,dict) or set(row) not in ({"asset_key","animation_offset_frames"},{"asset_key","animation_offset_frames","clip_frames"}) or
-                    not isinstance(row["asset_key"],str) or len(row["asset_key"])!=64 or any(c not in "0123456789abcdef" for c in row["asset_key"]) or
-                    type(row["animation_offset_frames"]) is not int or not 0<=row["animation_offset_frames"]<=100000-n+1):
+                if (not isinstance(row,dict) or set(row)-{"asset_key","animation_offset_frames","continue_previous","clip_frames"} or
+                    not isinstance(row.get("asset_key"),str) or len(row["asset_key"])!=64 or any(c not in "0123456789abcdef" for c in row["asset_key"])):
                     raise ValueError("Invalid animation asset binding")
-                if "clip_frames" in row:
-                    length=row["clip_frames"]
-                    if type(length) is not int or not 1<=length<=100001:raise ValueError("Invalid animation clip length")
-                    if row["animation_offset_frames"]+n>length:raise ValueError("Animation scene exceeds clip length")
-            bindings[sid]=rows
+                carry=row.get("continue_previous",False)
+                if type(carry) is not bool or (carry and "animation_offset_frames" in row):
+                    raise ValueError("Invalid animation continuation")
+                length=row.get("clip_frames")
+                if "clip_frames" in row and (type(length) is not int or not 1<=length<=100001):
+                    raise ValueError("Invalid animation clip length")
+                if carry:
+                    prior=previous.get(cid)
+                    if prior is None or prior["asset_key"]!=row["asset_key"]:raise ValueError("Animation continuation requires adjacent matching asset")
+                    offset=prior["animation_offset_frames"]+previous_frames
+                    prior_length=prior.get("clip_frames")
+                    if length is not None and prior_length is not None and length!=prior_length:raise ValueError("Conflicting animation clip length")
+                    if length is None:length=prior_length
+                else:offset=row.get("animation_offset_frames")
+                if type(offset) is not int or not 0<=offset<=100000-n+1:raise ValueError("Invalid animation asset binding")
+                if length is not None and offset+n>length:raise ValueError("Animation scene exceeds clip length")
+                resolved[cid]={"asset_key":row["asset_key"],"animation_offset_frames":offset}
+                if length is not None:resolved[cid]["clip_frames"]=length
+            bindings[sid]=resolved;previous=resolved;previous_frames=n
     compiled={};samples=0
     for sid,by_character in expressions.items():
         scene=scenes[sid];n=scene["end_frame_exclusive"]-scene["start_frame"]
