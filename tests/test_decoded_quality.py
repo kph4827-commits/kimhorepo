@@ -148,3 +148,23 @@ class DecodedQualityTests(unittest.TestCase):
                 self.assertIn("overexposed_frame",q.validate_render_delivery(p,**opts)["reasons"])
             with self.assertRaisesRegex(ValueError,"highlight run"):
                 q.validate_render_delivery(p,max_highlight_run_frames=True,**opts)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_highlight_total_budget_and_longest_span_one_decode(self):
+        from video_engine import decoded_quality as q
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"flash.mp4"
+            values=(90,255,90,90,255,90)
+            encode_mp4([bytes([v,v,v,255])*256 for v in values],p,16,16,24)
+            opts=dict(width=16,height=16,frames=6,fps=24,max_flicker_candidates=6,max_highlight_fraction=.4,max_highlight_run_frames=1)
+            with patch.object(q,"_decode_rgb",wraps=q._decode_rgb) as decode:
+                result=q.validate_render_delivery(p,max_highlight_total_frames=1,**opts)
+            self.assertEqual(decode.call_count,1)
+            self.assertEqual(result["reasons"],["overexposed_total"])
+            self.assertEqual(result["inspection"]["luminance"]["longest_highlight_span"],(1,2))
+            self.assertEqual(result["inspection"]["luminance"]["highlight_frames"],2)
+            self.assertTrue(q.validate_render_delivery(p,max_highlight_total_frames=2,**opts)["passed"])
+            for limit in (True,-1,7):
+                with self.assertRaisesRegex(ValueError,"highlight total"):q.validate_render_delivery(p,max_highlight_total_frames=limit,**opts)
+            with self.assertRaisesRegex(ValueError,"highlight total"):
+                q.validate_render_delivery(p,width=16,height=16,frames=6,fps=24,max_highlight_total_frames=1)
