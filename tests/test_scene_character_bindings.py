@@ -409,3 +409,25 @@ class SceneCharacterBindingTests(unittest.TestCase):
         self.assertEqual(r["animation_timing"]["clip_skin_joint_channel_nodes"],[[]])
         self.assertEqual(r["animation_timing"]["verified_skin_mesh_nodes"],[])
 
+
+    def test_shared_skin_payload_scans_once_and_respects_joint_count(self):
+        import io,struct
+        from video_engine.character_asset_cache import _glb_capabilities
+        position=struct.pack("<9f",0,0,0,1,0,0,0,1,0)
+        indices=bytes([1,0,0,0]*3);weights=struct.pack("<12f",*([1,0,0,0]*3))
+        payload=position+indices+weights
+        data={"nodes":[{"mesh":0,"skin":0},{},{},{"mesh":0,"skin":1},{},{}],
+              "skins":[{"joints":[1,2]},{"joints":[4,5]}],
+              "meshes":[{"primitives":[{"attributes":{"POSITION":0,"JOINTS_0":1,"WEIGHTS_0":2}}]}],
+              "buffers":[{"byteLength":len(payload)}],
+              "bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":12},{"buffer":0,"byteOffset":48,"byteLength":48}],
+              "accessors":[{"bufferView":0,"componentType":5126,"type":"VEC3","count":3},{"bufferView":1,"componentType":5121,"type":"VEC4","count":3},{"bufferView":2,"componentType":5126,"type":"VEC4","count":3}]}
+        out=_glb_capabilities(data,skin_reader=(io.BytesIO(payload),0))
+        self.assertTrue(out["skin_weights_valid"])
+        self.assertEqual((out["skin_weight_vertices_checked"],out["skin_weight_payloads_checked"]),(3,1))
+        self.assertEqual(out["verified_skin_mesh_nodes"],[{"skin_index":0,"mesh_node_ids":[0]},{"skin_index":1,"mesh_node_ids":[3]}])
+        data["skins"][1]["joints"]=[4]
+        invalid=_glb_capabilities(data,skin_reader=(io.BytesIO(payload),0))
+        self.assertFalse(invalid["skin_weights_valid"])
+        self.assertEqual(invalid["skin_weight_payloads_checked"],2)
+        self.assertEqual(invalid["verified_skin_mesh_nodes"],[])

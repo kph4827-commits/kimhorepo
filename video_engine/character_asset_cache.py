@@ -210,7 +210,7 @@ def _glb_capabilities(data,*,skin_reader=None,morph_reader=None):
                 a.get("type")!="MAT4" or a.get("componentType")!=5126 or not fits(a)):return False
             if skin_reader is not None and not check_matrices(i,a):return False
         return True
-    checked_vertices=0;weight_checks={};all_weights=True
+    checked_vertices=0;weight_checks={};weight_payload_checks={};all_weights=True
     def check_primitive_weights(primitive,accessors,joints):
         nonlocal checked_vertices
         attrs=primitive["attributes"];joint=accessors[attrs["JOINTS_0"]];weight=accessors[attrs["WEIGHTS_0"]]
@@ -234,6 +234,13 @@ def _glb_capabilities(data,*,skin_reader=None,morph_reader=None):
                 indices=jf.unpack_from(jr,i*js);weights=tuple(v/scale for v in wf.unpack_from(wr,i*ws))
                 if any(j>=len(joints) for j in indices) or any(not isfinite(v) or not 0<=v<=1 for v in weights) or abs(sum(weights)-1)>tolerance:return False
         return True
+    def verify_primitive_weight_payload(primitive,accessors,joints):
+        # The dense payload depends on the two accessor IDs and joint-count
+        # bound, not on the identity of the mesh node or skeleton.
+        attrs=primitive["attributes"];key=(attrs["JOINTS_0"],attrs["WEIGHTS_0"],len(joints))
+        if key not in weight_payload_checks:
+            weight_payload_checks[key]=check_primitive_weights(primitive,accessors,joints)
+        return weight_payload_checks[key]
     linked=set();joint_nodes=set();skin_mesh_nodes={}
     if isinstance(nodes,list) and isinstance(skins,list):
         for node_index,node in enumerate(nodes):
@@ -262,7 +269,7 @@ def _glb_capabilities(data,*,skin_reader=None,morph_reader=None):
             if skin_reader is not None:skin_mesh_nodes.setdefault(node["skin"],[]).append(node_index)
             if skin_reader is not None:
                 key=(node["mesh"],node["skin"])
-                if key not in weight_checks:weight_checks[key]=all(check_primitive_weights(p,accessors,joints) for p in primitives)
+                if key not in weight_checks:weight_checks[key]=all(verify_primitive_weight_payload(p,accessors,joints) for p in primitives)
                 all_weights &= weight_checks[key]
     # Named shape targets use the conventional glTF extras.targetNames.
     # Only expose names when every primitive has compatible dense POSITION
@@ -384,7 +391,7 @@ def _glb_capabilities(data,*,skin_reader=None,morph_reader=None):
                 morph_meshes+=1;morph_names.update(names)
     result={"schema_version":1,"mesh_count":len(meshes),"linked_skin_count":len(linked),"joint_node_count":len(joint_nodes),"rig_metadata_present":bool(linked),"rig_node_hierarchy_valid":hierarchy_valid,"morph_mesh_count":morph_meshes,"morph_target_names":sorted(morph_names)}
     if morph_reader is not None:result.update(morph_payload_valid=bool(morph_meshes),morph_accessors_checked=len(target_payloads),morph_vertices_checked=sum(accessors[i]["count"] for i in target_payloads),base_position_accessors_checked=len(base_payloads),base_position_vertices_checked=sum(accessors[i]["count"] for i in base_payloads),base_shading_accessors_checked=len(base_shading_payloads),base_shading_vertices_checked=sum(accessors[i]["count"] for i in base_shading_payloads),unique_payload_accessors_checked=len(checked_morphs),base_shading_pairs_checked=len(checked_shading_pairs),base_shading_pair_vertices_checked=checked_shading_vertices,morph_payload_bytes_read=payload_bytes_read)
-    if skin_reader is not None:result.update(skin_weights_valid=bool(linked) and all_weights,skin_weight_vertices_checked=checked_vertices,bind_matrices_checked=checked_matrices)
+    if skin_reader is not None:result.update(skin_weights_valid=bool(linked) and all_weights,skin_weight_vertices_checked=checked_vertices,skin_weight_payloads_checked=len(weight_payload_checks),bind_matrices_checked=checked_matrices)
     verified_skin_mesh_nodes=[]
     if skin_reader is not None:
         if linked and all_weights:
