@@ -16,6 +16,7 @@ from math import isfinite
 from pathlib import Path
 
 from .stage_artifact import fingerprint_stage_artifact, stage_cache_key, verify_stage_artifact, snapshot_verified_stage_artifact
+from .procedural_character3d import MODEL_ID as _CPU_3D_MODEL, MORPH_NAMES as _CPU_3D_MORPHS, ProceduralCharacter3DGenerator
 
 _VIEWS = ("front", "side", "back")
 _CPU_MODEL = "kimho-procedural-preview"
@@ -781,6 +782,14 @@ def materialize_character_assets(cache_root, character_id, prompt, seed, *,
             raise ValueError("Invalid character generation lease")
     elif lease_owner is not None or lease_ttl!=60.:
         raise ValueError("Character lease settings require a store")
+    if model_id==_CPU_3D_MODEL:
+        if (dimension!="3d" or generator is not None or reference_path is not None or expected_reference_fingerprint is not None):
+            raise ValueError("CPU 3D procedural backend is text-only and uses its built-in generator")
+        if required_morph_targets is not None and not set(required_morph_targets)<=set(_CPU_3D_MORPHS):
+            raise ValueError("CPU 3D procedural backend has unsupported morph target")
+        generator=ProceduralCharacter3DGenerator.from_model_version(model_version)
+        _require_view_size(generator.resolution,required_view_size)
+        model_version=generator.model_version
     reference = Path(reference_path) if reference_path is not None else None
     fp = fingerprint_stage_artifact(reference, max_bytes=16*1024*1024) if reference is not None else None
     if expected_reference_fingerprint is not None:
@@ -1024,6 +1033,8 @@ def materialize_scene_character_assets(cache_root,scene_contract,requests,*,gene
 
     requests maps declared IDs to prompt/seed and optional model settings.
     generators maps model IDs to caller-supplied local, licensed adapters.
+    Explicit kimho-procedural-3d requests use the built-in CPU text-only
+    backend; logical version 1 canonicalizes to its exact preview profile.
     Local GLBs use model kimho-local-glb with a version-1 local_glb request
     (fingerprint, view_profile, optional asset_path) and local_render_view.
     Cache-only requests can omit the source path; the original identity stays.
@@ -1077,6 +1088,12 @@ def materialize_scene_character_assets(cache_root,scene_contract,requests,*,gene
         if model==_CPU_MODEL and (dimension!="2d" or r.get("reference_path") is not None or r.get("expected_reference_fingerprint") is not None or
                                   r.get("model_version","1")!="1" or model in generators):
             raise ValueError("CPU preview supports text-seeded 2D only")
+        if model==_CPU_3D_MODEL:
+            if dimension!="3d" or model in generators or r.get("reference_path") is not None or r.get("expected_reference_fingerprint") is not None:
+                raise ValueError("CPU 3D procedural backend is text-only and uses its built-in generator")
+            profile=ProceduralCharacter3DGenerator.from_model_version(r.get("model_version","1"))
+            _require_view_size(profile.resolution,required_view_size)
+            if targets is not None and not set(targets)<=set(_CPU_3D_MORPHS):raise ValueError("CPU 3D procedural backend has unsupported morph target")
     def load(cid,budget):
         r=requests[cid];model=r.get("model_id",_CPU_MODEL)
         policy=dict(cache_only=cache_only,max_asset_bytes=budget,lease_store=lease_store,lease_owner=lease_owner,require_rig_metadata=require_rig_metadata,require_skin_weights=require_skin_weights,required_skin_mesh_nodes=selections.get(cid),required_view_size=required_view_size,require_distinct_views=require_distinct_views,require_distinct_view_pixels=require_distinct_view_pixels,min_view_opacity_milli=min_view_opacity_milli,min_outfit_color_milli=min_outfit_color_milli)
