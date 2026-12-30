@@ -130,7 +130,7 @@ def _glb_capabilities(data,*,skin_reader=None):
         if not isinstance(view,dict) or type(view.get("buffer")) is not int or view["buffer"]!=0:return False
         if type(accessor.get("componentType")) is not int or not isinstance(accessor.get("type"),str):return False
         component={5121:1,5123:2,5126:4}.get(accessor.get("componentType"))
-        width={"VEC3":3,"VEC4":4}.get(accessor.get("type"))
+        width={"VEC3":3,"VEC4":4,"MAT4":16}.get(accessor.get("type"))
         if component is None or width is None:return False
         elem=component*width;start=view.get("byteOffset",0);length=view.get("byteLength")
         offset=accessor.get("byteOffset",0);stride=view.get("byteStride",elem)
@@ -138,6 +138,42 @@ def _glb_capabilities(data,*,skin_reader=None):
         if start+length>buffer_bytes or (start+offset)%component or stride<elem or stride%component:return False
         if "byteStride" in view and (stride%4 or not 4<=stride<=252):return False
         return offset+(accessor["count"]-1)*stride+elem<=length
+    # glTF node hierarchy must be acyclic, with at most one parent per node.
+    parent={};hierarchy_valid=isinstance(nodes,list) and len(nodes)<=100000
+    if hierarchy_valid:
+        for i,node in enumerate(nodes):
+            children=node.get("children",[]) if isinstance(node,dict) else None
+            if not isinstance(children,list) or any(not index(child,nodes) or child==i or child in parent for child in children) or len(set(children))!=len(children):
+                hierarchy_valid=False;break
+            parent.update((child,i) for child in children)
+    if hierarchy_valid:
+        done=set()
+        for i in range(len(nodes)):
+            chain=set();j=i
+            while j is not None and j not in done:
+                if j in chain:hierarchy_valid=False;break
+                chain.add(j);j=parent.get(j)
+            if not hierarchy_valid:break
+            done.update(chain)
+    descendants={}
+    def skin_hierarchy(skin,joints,accessors):
+        if not hierarchy_valid:return False
+        if "skeleton" in skin:
+            root=skin["skeleton"]
+            if not index(root,nodes):return False
+            if root not in descendants:
+                seen=set();stack=[root]
+                while stack:
+                    j=stack.pop();seen.add(j);stack.extend(nodes[j].get("children",[]))
+                descendants[root]=seen
+            if not set(joints)<=descendants[root]:return False
+        if "inverseBindMatrices" in skin:
+            i=skin["inverseBindMatrices"]
+            if not index(i,accessors):return False
+            a=accessors[i]
+            if (not isinstance(a,dict) or type(a.get("count")) is not int or a["count"]!=len(joints) or
+                a.get("type")!="MAT4" or a.get("componentType")!=5126 or not fits(a)):return False
+        return True
     checked_vertices=0;weight_checks={};all_weights=True
     def check_primitive_weights(primitive,accessors,joints):
         nonlocal checked_vertices
@@ -173,7 +209,7 @@ def _glb_capabilities(data,*,skin_reader=None):
             primitives=mesh.get("primitives")
             if not isinstance(primitives,list) or not primitives:continue
             accessors=data.get("accessors",[])
-            if not isinstance(accessors,list):continue
+            if not isinstance(accessors,list) or not skin_hierarchy(skin,joints,accessors):continue
             def skinned_primitive(primitive):
                 if not isinstance(primitive,dict) or not isinstance(primitive.get("attributes"),dict):return False
                 attrs=primitive["attributes"]
@@ -191,7 +227,7 @@ def _glb_capabilities(data,*,skin_reader=None):
                 key=(node["mesh"],node["skin"])
                 if key not in weight_checks:weight_checks[key]=all(check_primitive_weights(p,accessors,joints) for p in primitives)
                 all_weights &= weight_checks[key]
-    result={"schema_version":1,"mesh_count":len(meshes),"linked_skin_count":len(linked),"joint_node_count":len(joint_nodes),"rig_metadata_present":bool(linked)}
+    result={"schema_version":1,"mesh_count":len(meshes),"linked_skin_count":len(linked),"joint_node_count":len(joint_nodes),"rig_metadata_present":bool(linked),"rig_node_hierarchy_valid":hierarchy_valid}
     if skin_reader is not None:result.update(skin_weights_valid=bool(linked) and all_weights,skin_weight_vertices_checked=checked_vertices)
     return result
 

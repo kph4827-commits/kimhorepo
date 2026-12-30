@@ -82,6 +82,9 @@ class SceneCharacterBindingTests(unittest.TestCase):
             if req["seed"]==2:data["nodes"][0]["skin"]=3
             if req["seed"]==3:data["accessors"][2]["count"]=2
             if req["seed"]==4:data["bufferViews"][2]["byteOffset"]=60
+            if req["seed"]==7:data["nodes"][0]["children"]=[1];data["nodes"][1]["children"]=[0]
+            if req["seed"]==8:data["skins"][0]["skeleton"]=0
+            if req["seed"]==9:data["skins"][0]["inverseBindMatrices"]=2
             raw=json.dumps(data).encode();raw+=b" "*(-len(raw)%4)
             indices=bytes([2]+[0]*11) if req["seed"]==5 else bytes(12)
             weights=[.5,0,0,0]*3 if req["seed"]==6 else [1,0,0,0]*3
@@ -100,6 +103,10 @@ class SceneCharacterBindingTests(unittest.TestCase):
             self.assertFalse(inconsistent["glb_capabilities"]["rig_metadata_present"])
             with self.assertRaisesRegex(ValueError,"rig metadata"):
                 c.materialize_character_assets(d,"character_b","mechanic",4,**opts,require_rig_metadata=True)
+            self.assertTrue(a["glb_capabilities"]["rig_node_hierarchy_valid"])
+            for seed in (7,8,9):
+                with self.assertRaisesRegex(ValueError,"rig metadata"):
+                    c.materialize_character_assets(d,"character_b","mechanic",seed,**opts,require_rig_metadata=True)
             for seed in (5,6):
                 with self.assertRaisesRegex(ValueError,"skin weights"):
                     c.materialize_character_assets(d,"character_b","mechanic",seed,**opts,require_rig_metadata=True,require_skin_weights=True)
