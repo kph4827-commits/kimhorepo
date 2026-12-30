@@ -431,6 +431,13 @@ class SceneContractTests(unittest.TestCase):
                 p=root/"same";p.write_bytes(b"old1");return rec(p)
             self.assertEqual(run(render_job=unchanged)["status"],"no_progress")
             self.assertFalse(any(e[0]=="assemble" for e in events))
+            events.clear()
+            def cycle(job,attempt):
+                p=root/f"cycle{attempt}";p.write_bytes(b"new1" if attempt==1 else b"old1");return rec(p)
+            out=run_bounded_scene_action_repairs(jobs,fail,artifacts,render_job=cycle,snapshot_job=snapshot,assemble_attempt=assemble,max_attempts=3,max_rendered_frames=18)
+            self.assertEqual((out["status"],out["rendered_frames"],out["published"]),("no_progress",12,False))
+            self.assertEqual(out["attempts"][-1]["reason"],"repeated_artifact_state")
+            self.assertEqual(sum(e[0]=="assemble" for e in events),1)
 
     def test_fact_clear_deltas_are_exported_and_replayable(self):
         from video_engine.story_scene_contract import build_frame_scene_contract

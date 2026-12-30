@@ -1091,7 +1091,7 @@ def run_bounded_scene_action_repairs(jobs,initial_delivery,artifacts,*,render_jo
 
     Trusted callbacks receive a 1-based attempt number. Assembly must enforce the
     actual delivery gate and publish only on pass. No retry for non-action
-    failures or identical replacement fingerprints; original artifacts remain
+    failures, identical replacements or repeated rejected complete artifact states; original artifacts remain
     independent. Reports describe completed attempts, not predicted quality.
     """
     from copy import deepcopy
@@ -1103,6 +1103,9 @@ def run_bounded_scene_action_repairs(jobs,initial_delivery,artifacts,*,render_jo
         raise ValueError("Invalid repair retry callbacks")
     rows=list(islice(jobs,33))
     current=deepcopy(artifacts);delivery=deepcopy(initial_delivery);history=[];total=0;assembly=None
+    rejected_states=set()
+    def artifact_state(records):
+        return tuple((jid,record["fingerprint"]["bytes"],record["fingerprint"]["sha256"]) for jid,record in sorted(records.items()))
     def verify(report):
         if not isinstance(report,dict) or type(report.get("passed")) is not bool or not isinstance(report.get("reasons"),list) or any(not isinstance(s,str) or not s for s in report["reasons"]):
             raise ValueError("Invalid repair delivery report")
@@ -1132,7 +1135,14 @@ def run_bounded_scene_action_repairs(jobs,initial_delivery,artifacts,*,render_jo
         history.append(entry)
         if all(value["fingerprint"]==current[jid]["fingerprint"] for jid,value in replacements.items()):
             entry["status"]="no_progress";return result("no_progress")
+        # The input mapping and new records have been validated by execute.
+        # Repeating a previously rejected *complete* asset state cannot
+        # improve a deterministic delivery gate; avoid redundant assembly.
+        rejected_states.add(artifact_state(current))
         current.update(replacements)
+        if artifact_state(current) in rejected_states:
+            entry.update(status="no_progress",reason="repeated_artifact_state")
+            return result("no_progress")
         assembly=assemble_attempt(repair["clips"],attempt)
         if not isinstance(assembly,dict) or type(assembly.get("published")) is not bool:
             raise ValueError("Invalid repair assembly report")
