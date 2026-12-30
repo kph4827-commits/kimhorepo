@@ -15,6 +15,21 @@ class BufferPlan:
     estimated_bytes: int
 
 
+def _available_cpu_count():
+    """Prefer process-visible CPUs over system-wide counts on constrained hosts."""
+    affinity = getattr(os, "sched_getaffinity", None)
+    if affinity is not None:
+        try:
+            count = len(affinity(0))
+        except (OSError, NotImplementedError):
+            pass
+        else:
+            if count:
+                return count
+    count_cpus = getattr(os, "process_cpu_count", None) or os.cpu_count
+    return count_cpus() or 1
+
+
 def plan_buffers(width, height, memory_bytes, *, channels=4,
                  supersampling=1, scratch_buffers=2, cpu_limit=None):
     """Estimate buffers, not process RSS; account for supersampled scratch."""
@@ -30,7 +45,8 @@ def plan_buffers(width, height, memory_bytes, *, channels=4,
         raise ValueError("cpu_limit must be positive")
     frame_bytes = width * height * channels
     scratch = frame_bytes * supersampling ** 2 * scratch_buffers
-    cap = min(os.cpu_count() or 1, cpu_limit or (os.cpu_count() or 1))
+    available = _available_cpu_count()
+    cap = min(available, cpu_limit or available)
     workers = min(cap, memory_bytes // (frame_bytes + scratch))
     if workers < 1:
         raise MemoryError("Budget cannot hold one output and its scratch buffers")
