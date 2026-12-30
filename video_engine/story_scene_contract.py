@@ -39,6 +39,62 @@ def build_scene_contract(characters,scenes,initial_facts=(),*,include_fact_trace
     if include_fact_trace:result["initial_facts"]=dict(initial_facts)
     return result
 
+def replay_scene_fact_trace(contract,*,scene_ids=None,fact_keys=None,max_snapshot_entries=4096):
+    """Verify the complete exported fact trace and snapshot only selected scenes/keys.
+
+    Returned before/after maps are independent and ordered by the authored
+    scene sequence. Missing keys are omitted, including explicit clears.
+    This is contract verification, not geometric or visual consistency.
+    """
+    if not isinstance(contract,dict) or type(contract.get("schema_version")) is not int or contract["schema_version"]!=1 or contract.get("type")!="kimho_scene_contract":
+        raise ValueError("Invalid scene fact contract")
+    if type(max_snapshot_entries) is not int or not 1<=max_snapshot_entries<=65536:
+        raise ValueError("Invalid fact snapshot budget")
+    def facts(value):
+        if not isinstance(value,dict) or len(value)>4096 or any(not isinstance(k,str) or not k.strip() or not isinstance(v,str) or not v.strip() for k,v in value.items()):
+            raise ValueError("Invalid fact trace mapping")
+        return value
+    def selection(value,limit,label):
+        if value is None:return None
+        if not isinstance(value,(list,tuple)) or not 1<=len(value)<=limit or any(not isinstance(v,str) or not v.strip() for v in value) or len(set(value))!=len(value):
+            raise ValueError("Invalid "+label+" selection")
+        return set(value)
+    wanted=selection(scene_ids,512,"scene");keys=selection(fact_keys,128,"fact")
+    state=dict(facts(contract.get("initial_facts")));final=facts(contract.get("final_facts"))
+    scenes=contract.get("scenes")
+    if not isinstance(scenes,list) or not 1<=len(scenes)<=512:raise ValueError("Invalid fact trace scenes")
+    seen=set();snapshots=[];copied=0;delta_count=0
+    def snapshot():
+        nonlocal copied
+        selected=state.keys() if keys is None else (k for k in sorted(keys) if k in state)
+        result={}
+        for k in selected:
+            copied+=1
+            if copied>max_snapshot_entries:raise ValueError("Fact snapshot budget exceeded")
+            result[k]=state[k]
+        return result
+    for row in scenes:
+        sid=row.get("id") if isinstance(row,dict) else None
+        if not isinstance(sid,str) or not sid.strip() or sid in seen:raise ValueError("Invalid fact trace scene identity")
+        seen.add(sid)
+        required=facts(row.get("requires"));updates=facts(row.get("updates"));clears=row.get("clears",[])
+        if not isinstance(clears,list) or len(clears)>4096 or any(not isinstance(k,str) or not k.strip() for k in clears) or len(set(clears))!=len(clears):
+            raise ValueError("Invalid fact trace clears")
+        delta_count+=len(required)+len(updates)+len(clears)
+        if delta_count>32768:raise ValueError("Fact trace delta budget exceeded")
+        if any(state.get(k)!=v for k,v in required.items()) or any(k not in state or k in updates for k in clears):
+            raise ValueError("Fact trace continuity mismatch: "+sid)
+        take=wanted is None or sid in wanted
+        before=snapshot() if take else None
+        for k in clears:del state[k]
+        state.update(updates)
+        if len(state)>4096:raise ValueError("Fact trace state budget exceeded")
+        if take:snapshots.append({"scene_id":sid,"before":before,"after":snapshot()})
+    if wanted is not None and not wanted<=seen:raise ValueError("Unknown fact trace scene")
+    if state!=final:raise ValueError("Fact trace final state mismatch")
+    return {"schema_version":1,"type":"kimho_scene_fact_states","scenes_checked":len(seen),"snapshot_entries":copied,"scenes":snapshots}
+
+
 def build_character_generation_requests(contract,designs,*,project_seed=0,reference_paths=None,reference_fingerprints=None):
     """Return portable per-ID character requests for the materialization adapter.
 

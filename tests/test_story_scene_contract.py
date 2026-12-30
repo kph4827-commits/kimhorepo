@@ -450,3 +450,23 @@ class SceneContractTests(unittest.TestCase):
         self.assertNotIn("initial_facts",legacy)
         self.assertNotIn("clears",legacy["scenes"][0])
         with self.assertRaisesRegex(ValueError,"fact trace"):build_scene_contract(["Mira"],scenes,include_fact_trace=1)
+
+    def test_selected_fact_trace_snapshots_validate_hidden_scenes(self):
+        from video_engine.story_scene_contract import replay_scene_fact_trace
+        scenes=[Scene(Shot("leave",1),("Mira",),requires=(("key","held"),),clears=("key",)),
+                Scene(Shot("find",1),("Mira",),updates=(("key","found"),)),
+                Scene(Shot("return",1),("Mira",),requires=(("key","found"),),updates=(("place","home"),))]
+        c=build_scene_contract(["Mira"],scenes,[("key","held"),("place","station")],include_fact_trace=True)
+        target=c["scenes"][1]["id"]
+        r=replay_scene_fact_trace(c,scene_ids=[target],fact_keys=["key"])
+        self.assertEqual(r["scenes"],[{"scene_id":target,"before":{},"after":{"key":"found"}}])
+        self.assertEqual((r["scenes_checked"],r["snapshot_entries"]),(3,1))
+        all_states=replay_scene_fact_trace(c)
+        self.assertGreater(all_states["snapshot_entries"],r["snapshot_entries"])
+        broken=json.loads(json.dumps(c));broken["scenes"][0]["requires"]["key"]="missing"
+        with self.assertRaisesRegex(ValueError,"continuity mismatch"):
+            replay_scene_fact_trace(broken,scene_ids=[target],fact_keys=["key"])
+        broken=json.loads(json.dumps(c));broken["final_facts"]["key"]="fake"
+        with self.assertRaisesRegex(ValueError,"final state mismatch"):replay_scene_fact_trace(broken,scene_ids=[target])
+        with self.assertRaisesRegex(ValueError,"snapshot budget"):replay_scene_fact_trace(c,max_snapshot_entries=1)
+        with self.assertRaisesRegex(ValueError,"Unknown fact trace scene"):replay_scene_fact_trace(c,scene_ids=["unknown"])
