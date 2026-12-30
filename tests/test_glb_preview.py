@@ -147,3 +147,20 @@ class GLBPreviewTests(unittest.TestCase):
             self.assertEqual(r["bounds_scan_frames"],1)
             with self.assertRaisesRegex(ValueError,"particle preview frame"):
                 render_glb_character_preview(asset,frames=2,particle_window={**window,"particle_frames":[{**rows[0],"frame":0},rows[1]]})
+
+    @unittest.skipUnless(shutil.which("blender"),"Blender required")
+    def test_fixed_camera_bounds_reuse_exact_framing(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d);asset=p/"asset.glb";sample(asset)
+            opts=dict(resolution=(64,64),samples=1)
+            auto=render_glb_character_preview(asset,output_path=p/"auto.png",**opts)
+            bounds=[auto["bounds_min"],auto["bounds_max"]]
+            fixed=render_glb_character_preview(asset,output_path=p/"fixed.png",camera_bounds=bounds,**opts)
+            self.assertEqual((auto["bounds_scan_frames"],fixed["bounds_scan_frames"]),(1,0))
+            self.assertEqual((fixed["bounds_min"],fixed["bounds_max"]),tuple(bounds))
+            from PIL import Image
+            with Image.open(p/"auto.png") as a,Image.open(p/"fixed.png") as b:
+                self.assertEqual(a.tobytes(),b.tobytes())
+            for bad in ([[0,0,0],[0,0,0]],[[2,0,0],[1,1,1]],[[0,0,0],[float("nan"),1,1]]):
+                with self.assertRaisesRegex(ValueError,"fixed camera bounds"):
+                    render_glb_character_preview(asset,camera_bounds=bad)

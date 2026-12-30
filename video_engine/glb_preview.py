@@ -80,7 +80,10 @@ def set_pose(i):
 # Evaluate each requested skeletal pose once for its world-space bounding box.
 # Keep only running extrema, not all vertices or all frame bounds.
 lo=Vector((math.inf,)*3);hi=Vector((-math.inf,)*3)
-bound_frames=settings["frames"] if animated or bindings else 1
+fixed_bounds=settings.get("camera_bounds")
+bound_frames=0 if fixed_bounds is not None else (settings["frames"] if animated or bindings else 1)
+if fixed_bounds is not None:
+    lo,hi=map(Vector,fixed_bounds)
 if len(meshes)*bound_frames>24000:raise ValueError("Animated bounds budget exceeded")
 for i in range(bound_frames):
     set_pose(i)
@@ -174,12 +177,15 @@ for i in range(frames):
 
 def render_glb_character_preview(asset_path, *, expected_sha256=None, output_path=None,
                                  resolution=(96,96), samples=2, timeout=60,
-                                 max_asset_bytes=64*1024*1024,frames=1,fps=24,orbit_degrees=45,animate=False,animation_offset_frames=0,expression_plan=None,particle_window=None,max_job_raw_rgb_bytes=None,max_job_pixel_samples=None):
+                                 max_asset_bytes=64*1024*1024,frames=1,fps=24,orbit_degrees=45,animate=False,animation_offset_frames=0,expression_plan=None,particle_window=None,max_job_raw_rgb_bytes=None,max_job_pixel_samples=None,camera_bounds=None):
     """Import and render one trusted local GLB, without overwriting outputs.
 
     A private snapshot is checked before Blender; external buffers and images
     are rejected. Explicit expression tracks may accompany imported motion:
     partial overrides preserve unplanned targets on supported legacy actions.
+    An optional trusted pair of world-space min/max bounds locks framing
+    across chunks and skips the evaluated-pose bounds scan; caller must
+    cover all poses to avoid cropping.
     Particle windows use Blender world coordinates and 128 visible sparks
     per frame at most. This is a bounded preview, not a full untrusted-file sandbox.
     """
@@ -200,6 +206,14 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
     pixels=frames*resolution[0]*resolution[1]
     for limit,required in ((max_job_raw_rgb_bytes,pixels*3),(max_job_pixel_samples,pixels*samples)):
         if limit is not None and (type(limit) is not int or limit<required):raise ValueError("GLB preview workload budget exceeded")
+    if camera_bounds is not None:
+        if (not isinstance(camera_bounds,(list,tuple)) or len(camera_bounds)!=2 or
+            any(not isinstance(row,(list,tuple)) or len(row)!=3 or
+                any(type(v) not in (int,float) or not math.isfinite(v) or abs(v)>1e6 for v in row) for row in camera_bounds)):
+            raise ValueError("Invalid fixed camera bounds")
+        lo,hi=camera_bounds
+        if any(a>b for a,b in zip(lo,hi)) or not 0<max(b-a for a,b in zip(lo,hi))<=1e5:
+            raise ValueError("Invalid fixed camera bounds")
     expression_tracks=None
     if expression_plan is not None:
         if (not isinstance(expression_plan,dict) or set(expression_plan)!={"schema_version","fps","frames","tracks"} or
@@ -274,7 +288,7 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
         root=Path(d)
         (root/"character.glb").write_bytes(raw)
         del raw
-        (root/"settings.json").write_text(json.dumps({"resolution":list(resolution),"samples":samples,"frames":frames,"orbit_degrees":orbit_degrees,"fps":fps,"animate":animate,"animation_offset_frames":animation_offset_frames,"expression_tracks":expression_tracks,"particle_frames":particle_frames}))
+        (root/"settings.json").write_text(json.dumps({"resolution":list(resolution),"samples":samples,"frames":frames,"orbit_degrees":orbit_degrees,"fps":fps,"animate":animate,"animation_offset_frames":animation_offset_frames,"expression_tracks":expression_tracks,"particle_frames":particle_frames,"camera_bounds":camera_bounds}))
         script=root/"preview.py";script.write_text(_SCRIPT)
         subprocess.run([exe,"-b","-t","2","--factory-startup","--disable-autoexec","--python-exit-code","1",
                         "--python",str(script),"--",str(root)],capture_output=True,check=True,timeout=timeout)
