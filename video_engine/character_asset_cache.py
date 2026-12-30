@@ -391,7 +391,7 @@ def _glb_capabilities(data,*,skin_reader=None,morph_reader=None):
         animations=data["animations"];accessors=data.get("accessors",[])
         if not isinstance(animations,list) or not 1<=len(animations)<=128 or not isinstance(accessors,list):
             raise ValueError("Invalid character animation metadata")
-        stream,base=reader;time_cache={};output_cache=set();rotation_checks=set();clip_ranges=[];clip_paths=[];clip_channel_counts=[];clip_channel_nodes=[];clip_interpolations=[];clip_joint_channel_nodes=[];checked_keys=0;output_values=0;scan_values=0;quaternions_checked=0;channel_total=0;sampler_total=0
+        stream,base=reader;time_cache={};output_cache=set();rotation_checks=set();clip_ranges=[];clip_paths=[];clip_channel_counts=[];clip_channel_nodes=[];clip_interpolations=[];clip_joint_channel_nodes=[];clip_skin_joint_channel_nodes=[];checked_keys=0;output_values=0;scan_values=0;quaternions_checked=0;channel_total=0;sampler_total=0
         def time_range(i):
             nonlocal checked_keys
             if i in time_cache:return time_cache[i]
@@ -461,6 +461,13 @@ def _glb_capabilities(data,*,skin_reader=None,morph_reader=None):
             scan_values+=width*count
             if fresh:output_cache.add(oi);output_values+=width*count
             if rotate:rotation_checks.add(mode)
+        joint_skins={};skin_assignments=0
+        if skin_reader is not None and linked and all_weights:
+            links=0
+            for skin_index in sorted(linked):
+                joints=skins[skin_index]["joints"];links+=len(joints)
+                if links>250000:raise ValueError("Character joint skin membership budget exceeded")
+                for node in joints:joint_skins.setdefault(node,[]).append(skin_index)
         for animation in animations:
             if not isinstance(animation,dict):raise ValueError("Invalid character animation metadata")
             samplers=animation.get("samplers");channels=animation.get("channels")
@@ -496,9 +503,17 @@ def _glb_capabilities(data,*,skin_reader=None,morph_reader=None):
                         matching=[node for node in indices if node in joint_nodes]
                         if matching:joint_channels[path]=matching
             clip_joint_channel_nodes.append(joint_channels)
+            by_skin={}
+            for path,indices in joint_channels.items():
+                for node in indices:
+                    for skin_index in joint_skins.get(node,()):
+                        skin_assignments+=1
+                        if skin_assignments>16384:raise ValueError("Character skin channel membership budget exceeded")
+                        by_skin.setdefault(skin_index,{}).setdefault(path,[]).append(node)
+            clip_skin_joint_channel_nodes.append([{"skin_index":i,"channels":by_skin[i]} for i in sorted(by_skin)])
             clip_interpolations.append(sorted({samplers[j].get("interpolation","LINEAR") for j in used}))
             clip_ranges.append({"start_seconds":min(a for a,b in spans),"end_seconds":max(b for a,b in spans)})
-        result["animation_timing"]={"schema_version":1,"clips":clip_ranges,"unique_time_accessors":len(time_cache),"time_keys_checked":checked_keys,"unique_output_accessors":len(output_cache),"output_values_checked":output_values,"output_scalar_values_read":scan_values,"rotation_quaternions_checked":quaternions_checked,"clip_channel_paths":clip_paths,"clip_channel_counts":clip_channel_counts,"clip_channel_nodes":clip_channel_nodes,"clip_interpolations":clip_interpolations,"clip_joint_channel_nodes":clip_joint_channel_nodes}
+        result["animation_timing"]={"schema_version":1,"clips":clip_ranges,"unique_time_accessors":len(time_cache),"time_keys_checked":checked_keys,"unique_output_accessors":len(output_cache),"output_values_checked":output_values,"output_scalar_values_read":scan_values,"rotation_quaternions_checked":quaternions_checked,"clip_channel_paths":clip_paths,"clip_channel_counts":clip_channel_counts,"clip_channel_nodes":clip_channel_nodes,"clip_interpolations":clip_interpolations,"clip_joint_channel_nodes":clip_joint_channel_nodes,"clip_skin_joint_channel_nodes":clip_skin_joint_channel_nodes}
     return result
 
 
