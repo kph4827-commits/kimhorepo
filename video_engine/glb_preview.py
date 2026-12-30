@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import struct
@@ -34,13 +35,32 @@ if animated:
 
 meshes=[o for o in bpy.context.scene.objects if o.type=="MESH"]
 if not meshes:raise ValueError("No imported mesh")
+shape_meshes=[o for o in meshes if o.data.shape_keys is not None and len(o.data.shape_keys.key_blocks)>1]
+shape_keys=[k for o in shape_meshes for k in o.data.shape_keys.key_blocks if k!=o.data.shape_keys.reference_key]
+if len(shape_keys)>4096:raise ValueError("Morph target preview budget exceeded")
+shape_names=sorted({k.name for k in shape_keys})
+tracks=settings.get("expression_tracks") or {}
+if set(tracks)-set(shape_names):raise ValueError("Expression target missing from imported GLB")
+# Bind target handles once; matching targets on separate mesh parts move together.
+bindings=[(k,tracks[k.name]) for k in shape_keys if k.name in tracks]
+if bindings:
+    # Explicit plans own the shape-key animation; imported weight actions
+    # would otherwise overwrite manually assigned values at render evaluation.
+    for mesh in shape_meshes:
+        if any(k.name in tracks for k in mesh.data.shape_keys.key_blocks):
+            mesh.data.shape_keys.animation_data_clear()
+def set_pose(i):
+    if animated:scene.frame_set(start+i)
+    if bindings:
+        for key,values in bindings:key.value=values[i]/1000
+        bpy.context.view_layer.update()
 # Evaluate each requested skeletal pose once for its world-space bounding box.
 # Keep only running extrema, not all vertices or all frame bounds.
 lo=Vector((math.inf,)*3);hi=Vector((-math.inf,)*3)
-bound_frames=settings["frames"] if animated else 1
+bound_frames=settings["frames"] if animated or bindings else 1
 if len(meshes)*bound_frames>24000:raise ValueError("Animated bounds budget exceeded")
 for i in range(bound_frames):
-    if animated:scene.frame_set(start+i)
+    set_pose(i)
     deps=bpy.context.evaluated_depsgraph_get()
     for mesh in meshes:
         obj=mesh.evaluated_get(deps)
@@ -84,15 +104,12 @@ frames=settings["frames"]
 base=Vector((2.8,-4,2.4))*span
 pose_signatures=set();shape_signatures=set()
 rigs=[o for o in scene.objects if o.type=="ARMATURE"]
-shape_meshes=[o for o in meshes if o.data.shape_keys is not None and len(o.data.shape_keys.key_blocks)>1]
-shape_keys=[k for o in shape_meshes for k in o.data.shape_keys.key_blocks if k!=o.data.shape_keys.reference_key]
-if len(shape_keys)>4096:raise ValueError("Morph target preview budget exceeded")
-shape_names=sorted({k.name for k in shape_keys})
 for i in range(frames):
+    set_pose(i)
     if animated:
-        scene.frame_set(start+i)
         # Track actual imported pose matrices independently of rendered pixel noise.
         pose_signatures.add(tuple(round(v,6) for o in rigs for bone in o.pose.bones for row in bone.matrix for v in row))
+    if animated or bindings:
         shape_signatures.add(tuple(round(k.value,6) for k in shape_keys))
     angle=math.radians(settings["orbit_degrees"])*i/max(1,frames-1)
     x,y,z=base
@@ -106,7 +123,7 @@ for i in range(frames):
 
 def render_glb_character_preview(asset_path, *, expected_sha256=None, output_path=None,
                                  resolution=(96,96), samples=2, timeout=60,
-                                 max_asset_bytes=64*1024*1024,frames=1,fps=24,orbit_degrees=45,animate=False,animation_offset_frames=0):
+                                 max_asset_bytes=64*1024*1024,frames=1,fps=24,orbit_degrees=45,animate=False,animation_offset_frames=0,expression_plan=None):
     """Import and render one trusted local GLB, without overwriting outputs.
 
     A private snapshot is checked before Blender; external buffers and images
@@ -120,9 +137,24 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
     if (type(frames) is not int or not 1<=frames<=24 or type(fps) is not int or not 24<=fps<=60 or
         type(animate) is not bool or (animate and frames<2) or
         type(animation_offset_frames) is not int or not 0<=animation_offset_frames<=100000 or (not animate and animation_offset_frames!=0) or
-        type(orbit_degrees) not in (int,float) or not (0 if animate else 1)<=abs(orbit_degrees)<=360 or
+        type(orbit_degrees) not in (int,float) or not (0 if animate or expression_plan is not None else 1)<=abs(orbit_degrees)<=360 or
         frames*resolution[0]*resolution[1]*samples>10000000):
         raise ValueError("Invalid GLB turntable budget")
+    expression_tracks=None
+    if expression_plan is not None:
+        if animate:raise ValueError("Explicit expression preview cannot combine imported animation")
+        if (not isinstance(expression_plan,dict) or set(expression_plan)!={"schema_version","fps","frames","tracks"} or
+            type(expression_plan["schema_version"]) is not int or expression_plan["schema_version"]!=1 or
+            type(expression_plan["fps"]) is not int or expression_plan["fps"]!=fps or
+            type(expression_plan["frames"]) is not int or expression_plan["frames"]!=frames):
+            raise ValueError("Invalid expression plan timeline")
+        expression_tracks=expression_plan["tracks"]
+        if (not isinstance(expression_tracks,dict) or not 1<=len(expression_tracks)<=32 or
+            any(not isinstance(name,str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}",name) or
+                not isinstance(values,list) or len(values)!=frames or
+                any(type(v) is not int or not 0<=v<=1000 for v in values)
+                for name,values in expression_tracks.items())):
+            raise ValueError("Invalid expression plan tracks")
     target=Path(output_path) if output_path is not None else None
     if target is not None and target.suffix.lower()!=(".png" if frames==1 else ".mp4"):
         raise ValueError("Unexpected GLB preview output extension")
@@ -152,7 +184,7 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
         root=Path(d)
         (root/"character.glb").write_bytes(raw)
         del raw
-        (root/"settings.json").write_text(json.dumps({"resolution":list(resolution),"samples":samples,"frames":frames,"orbit_degrees":orbit_degrees,"fps":fps,"animate":animate,"animation_offset_frames":animation_offset_frames}))
+        (root/"settings.json").write_text(json.dumps({"resolution":list(resolution),"samples":samples,"frames":frames,"orbit_degrees":orbit_degrees,"fps":fps,"animate":animate,"animation_offset_frames":animation_offset_frames,"expression_tracks":expression_tracks}))
         script=root/"preview.py";script.write_text(_SCRIPT)
         subprocess.run([exe,"-b","-t","2","--factory-startup","--disable-autoexec","--python-exit-code","1",
                         "--python",str(script),"--",str(root)],capture_output=True,check=True,timeout=timeout)
@@ -179,6 +211,6 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
                 "-show_entries","stream=codec_name,width,height,avg_frame_rate,nb_read_frames,pix_fmt","-of","json",str(output)],timeout=timeout))["streams"][0]
             actual=(probe["codec_name"],probe["width"],probe["height"],Fraction(probe["avg_frame_rate"]),int(probe["nb_read_frames"]),probe["pix_fmt"])
             if actual!=("h264",*resolution,Fraction(fps),frames,"yuv420p"):raise ValueError("Unexpected GLB turntable stream")
-            report.update(frames=frames,fps=fps,orbit_degrees=orbit_degrees,animated=animate,unique_rgb_frames=len(hashes),encoded_bytes=output.stat().st_size,codec="h264")
+            report.update(frames=frames,fps=fps,orbit_degrees=orbit_degrees,animated=animate or expression_tracks is not None,unique_rgb_frames=len(hashes),encoded_bytes=output.stat().st_size,codec="h264")
         if target is not None:report["publication"]=_publish_verified_mp4(output,target)
         return report

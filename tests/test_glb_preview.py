@@ -106,3 +106,16 @@ class GLBPreviewTests(unittest.TestCase):
             self.assertEqual(r["morph_target_names"],["Smile"])
             self.assertEqual(r["animated_morph_frames"],3)
             self.assertGreaterEqual(r["unique_rgb_frames"],2)
+
+            # Drive the same mesh without GLB animation through the versioned
+            # story-compatible explicit milliweight plan.
+            plan={"schema_version":1,"fps":24,"frames":3,"tracks":{"Smile":[0,1000,0]}}
+            driven=render_glb_character_preview(asset,resolution=(64,64),samples=1,frames=3,fps=24,orbit_degrees=0,expression_plan=plan)
+            self.assertEqual(driven["animated_morph_frames"],2)
+            self.assertEqual(driven["bounds_scan_frames"],3)
+            self.assertTrue(driven["animated"])
+            self.assertGreaterEqual(driven["unique_rgb_frames"],2)
+            with self.assertRaisesRegex(ValueError,"expression plan tracks"):
+                render_glb_character_preview(asset,frames=3,expression_plan={**plan,"tracks":{"Smile":[0,True,0]}})
+            with self.assertRaisesRegex(ValueError,"expression plan timeline"):
+                render_glb_character_preview(asset,frames=2,expression_plan=plan)
