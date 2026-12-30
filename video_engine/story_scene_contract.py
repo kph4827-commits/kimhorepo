@@ -384,7 +384,7 @@ def scene_render_jobs(contract,*,max_frames_per_job=24,min_frames_per_job=1,max_
     return jobs
 
 
-def bind_scene_expression_jobs(contract,jobs,requests,expressions,*,max_track_samples=24576,animation_bindings=None,animation_asset_timing=None,require_animation_fingerprint=False,required_animation_paths=None,required_scene_animation_paths=None,required_scene_joint_channels=None):
+def bind_scene_expression_jobs(contract,jobs,requests,expressions,*,max_track_samples=24576,animation_bindings=None,animation_asset_timing=None,require_animation_fingerprint=False,required_animation_paths=None,required_scene_animation_paths=None,required_scene_joint_channels=None,required_scene_skin_joint_channels=None):
     """Attach per-character shot-local expressions to existing render job IDs.
 
     Compile each used character/shot track once, then slice exact existing
@@ -398,6 +398,7 @@ def bind_scene_expression_jobs(contract,jobs,requests,expressions,*,max_track_sa
     available asset fingerprints are forwarded to the renderer for identity checks.
     Optional scene/character path policy requires a matching verified binding.
     Joint channel policies also require fingerprint-bound verified skin metadata.
+    Per-skin policies distinguish joint channels for separate linked rigs.
     """
     if (not isinstance(contract,dict) or type(contract.get("schema_version")) is not int or contract["schema_version"]!=1 or
         type(contract.get("fps")) is not int or not 24<=contract["fps"]<=60 or
@@ -423,6 +424,8 @@ def bind_scene_expression_jobs(contract,jobs,requests,expressions,*,max_track_sa
     def valid_node_map(row,paths):
         return isinstance(row,dict) and 1<=len(row)<=len(paths) and all(p in paths and isinstance(ids,(list,tuple)) and 1<=len(ids)<=4096 and all(type(i) is int and 0<=i<100000 for i in ids) and len(set(ids))==len(ids) for p,ids in row.items())
     def valid_joint_map(row):return valid_node_map(row,("translation","rotation","scale"))
+    def valid_skin_map(rows):
+        return isinstance(rows,list) and 1<=len(rows)<=4096 and all(isinstance(r,dict) and set(r)=={"skin_index","channels"} and type(r["skin_index"]) is int and 0<=r["skin_index"]<=1000000 and valid_joint_map(r["channels"]) for r in rows) and len({r["skin_index"] for r in rows})==len(rows) and sum(len(ids) for r in rows for ids in r["channels"].values())<=16384
     def validate_scene_policy(policy,validator,label):
         if animation_asset_timing is None or not isinstance(policy,dict) or not policy or not set(policy)<=set(scenes) or not isinstance(animation_bindings,dict):raise ValueError("Invalid scene "+label+" policy")
         for sid,rows in policy.items():
@@ -430,6 +433,7 @@ def bind_scene_expression_jobs(contract,jobs,requests,expressions,*,max_track_sa
             if not isinstance(rows,dict) or not rows or not isinstance(authored,dict) or not set(rows)<=set(authored) or not set(rows)<=set(scenes[sid]["character_ids"]) or not all(validator(v) for v in rows.values()):raise ValueError("Invalid or missing required scene "+label.replace(" path","")+" binding")
     if required_scene_animation_paths is not None:validate_scene_policy(required_scene_animation_paths,valid_paths,"animation path")
     if required_scene_joint_channels is not None:validate_scene_policy(required_scene_joint_channels,valid_joint_map,"joint channel")
+    if required_scene_skin_joint_channels is not None:validate_scene_policy(required_scene_skin_joint_channels,valid_skin_map,"skin joint channel")
     if required_animation_paths is not None:
         if animation_asset_timing is None or not isinstance(required_animation_paths,dict) or not 1<=len(required_animation_paths)<=4096:
             raise ValueError("Animation path policy requires verified timing")
@@ -437,7 +441,7 @@ def bind_scene_expression_jobs(contract,jobs,requests,expressions,*,max_track_sa
             if (not isinstance(key,str) or len(key)!=64 or any(c not in "0123456789abcdef" for c in key) or
                 not valid_paths(paths)):
                 raise ValueError("Invalid required animation paths")
-    bindings={};verified_lengths={};verified_digests={};verified_paths={};verified_joints={}
+    bindings={};verified_lengths={};verified_digests={};verified_paths={};verified_joints={};verified_skin_joints={}
     if animation_asset_timing is not None:
         from math import isfinite,ceil,floor
         if animation_bindings is None or not isinstance(animation_asset_timing,dict) or not 1<=len(animation_asset_timing)<=4096:
@@ -471,6 +475,15 @@ def bind_scene_expression_jobs(contract,jobs,requests,expressions,*,max_track_sa
                     channels=timing.get("clip_channel_nodes")
                     if not isinstance(channels,list) or len(channels)!=1 or not valid_node_map(channels[0],("translation","rotation","scale","weights")) or any(not ids<=set(channels[0].get(p,())) for p,ids in joints.items()):raise ValueError("Invalid verified joint channel subset")
                 verified_joints[key]=joints
+            if "clip_skin_joint_channel_nodes" in timing:
+                rows=timing["clip_skin_joint_channel_nodes"]
+                if not isinstance(rows,list) or len(rows)!=1 or not isinstance(rows[0],list) or (rows[0] and not valid_skin_map(rows[0])):raise ValueError("Invalid verified skin joint channels")
+                by_skin={r["skin_index"]:{p:set(ids) for p,ids in r["channels"].items()} for r in rows[0]}
+                aggregate={}
+                for channels in by_skin.values():
+                    for p,ids in channels.items():aggregate.setdefault(p,set()).update(ids)
+                if aggregate!=verified_joints.get(key,{}):raise ValueError("Invalid verified skin joint channel coverage")
+                verified_skin_joints[key]=by_skin
             if "asset_sha256" in timing:
                 digest=timing["asset_sha256"]
                 if not isinstance(digest,str) or len(digest)!=64 or any(c not in "0123456789abcdef" for c in digest):
@@ -512,6 +525,11 @@ def bind_scene_expression_jobs(contract,jobs,requests,expressions,*,max_track_sa
                         if key not in verified_digests:raise ValueError("Joint policy requires verified asset fingerprint")
                         available=verified_joints.get(key,{})
                         if any(not set(ids)<=available.get(p,set()) for p,ids in joint_policy.items()):raise ValueError("Missing required scene joint channels")
+                    skin_policy=(required_scene_skin_joint_channels or {}).get(sid,{}).get(cid)
+                    if skin_policy is not None:
+                        if key not in verified_digests:raise ValueError("Skin joint policy requires verified asset fingerprint")
+                        available=verified_skin_joints.get(key,{})
+                        if any(any(not set(ids)<=available.get(r["skin_index"],{}).get(p,set()) for p,ids in r["channels"].items()) for r in skin_policy):raise ValueError("Missing required scene skin joint channels")
                     verified=verified_lengths[key]
                     if length is not None and length!=verified:raise ValueError("Authored clip length differs from verified timing")
                     length=verified

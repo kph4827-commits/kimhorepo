@@ -288,3 +288,19 @@ class SceneContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"joint channel binding"):bind({s1:{cid:{"rotation":[1,1]}}})
         with self.assertRaisesRegex(ValueError,"joint channel binding"):bind({s2:{cid:{"rotation":[1]}}},authored={s1:bindings[s1]})
 
+    def test_skin_specific_joint_policy_rejects_correct_joint_on_wrong_skin(self):
+        from video_engine.story_scene_contract import build_frame_scene_contract,scene_render_jobs,bind_scene_expression_jobs
+        contract=build_frame_scene_contract(["A"],[Scene(Shot("one",.5),("A",)),Scene(Shot("two",.5),("A",))])
+        cid=contract["characters"][0]["id"];s1,s2=[s["id"] for s in contract["scenes"]];jobs=scene_render_jobs(contract,max_frames_per_job=12)
+        asset="a"*64;digest="b"*64
+        skin0={"skin_index":0,"channels":{"rotation":[1]}};skin1={"skin_index":1,"channels":{"rotation":[4]}}
+        timing={"schema_version":1,"clips":[{"start_seconds":0.,"end_seconds":1.}],"unique_time_accessors":1,"time_keys_checked":2,"clip_channel_paths":[["rotation"]],"clip_joint_channel_nodes":[{"rotation":[1,4]}],"clip_channel_nodes":[{"rotation":[0,1,4]}],"clip_skin_joint_channel_nodes":[[skin0,skin1]],"asset_sha256":digest}
+        bindings={s1:{cid:{"asset_key":asset,"animation_offset_frames":0}},s2:{cid:{"asset_key":asset,"continue_previous":True}}}
+        def bind(policy,t=timing):
+            return bind_scene_expression_jobs(contract,jobs,{cid:{}},{},animation_bindings=bindings,animation_asset_timing={asset:t},required_scene_skin_joint_channels=policy)
+        self.assertEqual(len(bind({s1:{cid:[skin0]},s2:{cid:[skin1]}})["animation_jobs"]),2)
+        with self.assertRaisesRegex(ValueError,"Missing required scene skin joint channels"):bind({s2:{cid:[{"skin_index":0,"channels":{"rotation":[4]}}]}})
+        with self.assertRaisesRegex(ValueError,"skin joint channel binding"):bind({s1:{cid:[skin0,skin0]}})
+        with self.assertRaisesRegex(ValueError,"skin joint channel coverage"):bind({s1:{cid:[skin0]}},{**timing,"clip_skin_joint_channel_nodes":[[skin0]]})
+        with self.assertRaisesRegex(ValueError,"fingerprint"):bind({s1:{cid:[skin0]}},{k:v for k,v in timing.items() if k!="asset_sha256"})
+
