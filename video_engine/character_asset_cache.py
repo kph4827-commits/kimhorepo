@@ -62,7 +62,7 @@ def _expected(request):
     return names
 
 
-def _check_image(path, formats,*,pixel_fingerprint=False):
+def _check_image(path, formats,*,pixel_fingerprint=False,min_opacity_milli=None):
     from PIL import Image
     with Image.open(path, formats=formats) as image:
         w, h = image.size
@@ -71,25 +71,36 @@ def _check_image(path, formats,*,pixel_fingerprint=False):
         image.verify()
     with Image.open(path, formats=formats) as image:
         image.load()
-        if pixel_fingerprint:
-            # Canonical RGBA pixel content, independent of PNG metadata and
-            # compression; bounded stripe conversions avoid a full RGBA copy.
-            digest=hashlib.sha256(struct.pack("<II",w,h))
-            visible=False
+        if pixel_fingerprint or min_opacity_milli is not None:
+            # Both optional checks share the already decoded image and one
+            # bounded stripe pass. Opacity is alpha-weighted area, not merely
+            # the count of nonzero pixels (near-transparent noise cannot pass).
+            digest=hashlib.sha256(struct.pack("<II",w,h)) if pixel_fingerprint else None
+            visible=False;opacity_sum=0
             for y in range(0,h,64):
                 stripe=image.crop((0,y,w,min(h,y+64))).convert("RGBA")
                 alpha=stripe.getchannel("A");amin,amax=alpha.getextrema()
                 visible|=amax>0
-                # Invisible RGB values are not visual differences. Keep
-                # partial alpha and visible colors exactly; normalize only
-                # fully transparent pixels using a bounded stripe mask.
-                if amin==0:
-                    if amax==0:stripe=Image.new("RGBA",stripe.size)
-                    else:stripe.paste((0,0,0,0),(0,0,*stripe.size),alpha.point(lambda a:255 if a==0 else 0))
-                digest.update(stripe.tobytes())
+                if min_opacity_milli is not None:
+                    if amin==amax:opacity_sum+=amin*stripe.width*stripe.height
+                    else:opacity_sum+=sum(i*n for i,n in enumerate(alpha.histogram()))
+                if digest is not None:
+                    # Keep partial alpha and visible colors exactly.
+                    if amin==0:
+                        if amax==0:stripe=Image.new("RGBA",stripe.size)
+                        else:stripe.paste((0,0,0,0),(0,0,*stripe.size),alpha.point(lambda a:255 if a==0 else 0))
+                    digest.update(stripe.tobytes())
             if not visible:raise ValueError("Character view is fully transparent")
-            return (w,h),digest.hexdigest()
+            if min_opacity_milli is not None and opacity_sum*1000<min_opacity_milli*w*h*255:
+                raise ValueError("Character view opacity coverage below minimum")
+            if digest is not None:return (w,h),digest.hexdigest()
     return (w,h)
+
+
+def _validate_view_opacity(value):
+    if value is not None and (type(value) is not int or not 1<=value<=1000):
+        raise ValueError("Invalid minimum character view opacity")
+    return value
 
 
 def _validate_view_size(size):
@@ -110,10 +121,10 @@ def _require_distinct_view_fingerprints(fingerprints,required):
         if len(hashes)!=len(set(hashes)):raise ValueError("Duplicate character view content")
 
 
-def _check_format(path,*,verify_skin_weights=False,verify_morph_payload=False,pixel_fingerprint=False):
+def _check_format(path,*,verify_skin_weights=False,verify_morph_payload=False,pixel_fingerprint=False,min_opacity_milli=None):
     """Validate PNG decode and GLB container metadata, not artistic quality."""
     if path.suffix == ".png":
-        return _check_image(path, ["PNG"],pixel_fingerprint=pixel_fingerprint)
+        return _check_image(path, ["PNG"],pixel_fingerprint=pixel_fingerprint,min_opacity_milli=min_opacity_milli)
     else:
         with path.open("rb") as f:
             header = f.read(12)
@@ -618,7 +629,7 @@ def procedural_character_preview(request, output_dir, reference_path):
         image.save(root / (view + ".png"), format="PNG")
 
 
-def _read_character_asset(root, key, max_asset_bytes, *, expected_request=None, hit=True,verify_skin_weights=False,verify_morph_payload=False,required_view_size=None,require_distinct_views=False,require_distinct_view_pixels=False):
+def _read_character_asset(root, key, max_asset_bytes, *, expected_request=None, hit=True,verify_skin_weights=False,verify_morph_payload=False,required_view_size=None,require_distinct_views=False,require_distinct_view_pixels=False,min_view_opacity_milli=None):
     """Read a verified artifact bundle by canonical identity."""
     if not isinstance(key,str) or not re.fullmatch(r"[0-9a-f]{64}",key):
         raise ValueError("Invalid character cache key")
@@ -651,10 +662,12 @@ def _read_character_asset(root, key, max_asset_bytes, *, expected_request=None, 
         remaining-=data["bytes"]
         # Legacy entries may predate the self-contained GLB policy. Recheck
         # only the bounded GLB metadata; PNGs retain fingerprint-only reuse.
-        if name!="character.glb" and require_distinct_view_pixels:
-            size,pixel_digest=_check_image(dest/name,["PNG"],pixel_fingerprint=True)
+        if name!="character.glb" and (require_distinct_view_pixels or min_view_opacity_milli is not None):
+            inspected=_check_image(dest/name,["PNG"],pixel_fingerprint=require_distinct_view_pixels,min_opacity_milli=min_view_opacity_milli)
+            if require_distinct_view_pixels:
+                size,pixel_digest=inspected;pixel_fingerprints[name]={"sha256":pixel_digest}
+            else:size=inspected
             _require_view_size(size,required_view_size)
-            pixel_fingerprints[name]={"sha256":pixel_digest}
         elif name!="character.glb" and required_view_size is not None:
             # Previously validated PNG bytes are fingerprint-verified above;
             # only the header is needed for this extra layout policy.
@@ -704,7 +717,7 @@ def materialize_character_assets(cache_root, character_id, prompt, seed, *,
                                  dimension="2d", views=_VIEWS, outfit_color=None,
                                  reference_path=None, expected_reference_fingerprint=None, required_morph_targets=None, generator=None,
                                  cache_only=False, max_asset_bytes=_MAX_ASSET_BYTES,
-                                 lease_store=None, lease_owner=None, lease_ttl=60.,require_rig_metadata=False,require_skin_weights=False,required_skin_mesh_nodes=None,required_view_size=None,require_distinct_views=False,require_distinct_view_pixels=False):
+                                 lease_store=None, lease_owner=None, lease_ttl=60.,require_rig_metadata=False,require_skin_weights=False,required_skin_mesh_nodes=None,required_view_size=None,require_distinct_views=False,require_distinct_view_pixels=False,min_view_opacity_milli=None):
     """Return verified assets keyed by exact request and model version.
 
     Generator signature: (request_dict, private_output_dir, local_reference).
@@ -718,6 +731,7 @@ def materialize_character_assets(cache_root, character_id, prompt, seed, *,
     cache hits do not acquire a lease. Not a distributed PC/mobile lock.
     """
     required_view_size=_validate_view_size(required_view_size)
+    _validate_view_opacity(min_view_opacity_milli)
     _require_distinct_view_fingerprints({},require_distinct_views)
     _require_distinct_view_fingerprints({},require_distinct_view_pixels)
     _validate_skin_selection(required_skin_mesh_nodes,require_skin_weights)
@@ -765,7 +779,7 @@ def materialize_character_assets(cache_root, character_id, prompt, seed, *,
             raise ValueError("Character asset required morph targets missing")
 
     def read(hit):
-        result=_read_character_asset(root,key,max_asset_bytes,expected_request=request,hit=hit,verify_skin_weights=require_skin_weights,verify_morph_payload=required_morph_targets is not None,required_view_size=required_view_size,require_distinct_views=require_distinct_views,require_distinct_view_pixels=require_distinct_view_pixels)
+        result=_read_character_asset(root,key,max_asset_bytes,expected_request=request,hit=hit,verify_skin_weights=require_skin_weights,verify_morph_payload=required_morph_targets is not None,required_view_size=required_view_size,require_distinct_views=require_distinct_views,require_distinct_view_pixels=require_distinct_view_pixels,min_view_opacity_milli=min_view_opacity_milli)
         check_rig(result.get("glb_capabilities"))
         return result
 
@@ -801,7 +815,7 @@ def materialize_character_assets(cache_root, character_id, prompt, seed, *,
             for name in names:
                 path = staged / name
                 data = fingerprint_stage_artifact(path, max_bytes=remaining)
-                inspected=_check_format(path,verify_skin_weights=require_skin_weights,verify_morph_payload=required_morph_targets is not None,pixel_fingerprint=require_distinct_view_pixels)
+                inspected=_check_format(path,verify_skin_weights=require_skin_weights,verify_morph_payload=required_morph_targets is not None,pixel_fingerprint=require_distinct_view_pixels,min_opacity_milli=min_view_opacity_milli)
                 if name=="character.glb":capabilities=inspected
                 elif require_distinct_view_pixels:
                     size,pixel_digest=inspected
@@ -907,25 +921,27 @@ def _build_scene_character_plan(used,rows,load_bundle,*,max_total_asset_bytes,re
 
 
 
-def bind_scene_character_assets(cache_root,scene_contract,bindings,*,max_total_asset_bytes=_MAX_ASSET_BYTES,required_dimension=None,require_rig_metadata=False,require_skin_weights=False,required_skin_mesh_nodes=None,required_view_size=None,require_distinct_views=False,require_distinct_view_pixels=False):
+def bind_scene_character_assets(cache_root,scene_contract,bindings,*,max_total_asset_bytes=_MAX_ASSET_BYTES,required_dimension=None,require_rig_metadata=False,require_skin_weights=False,required_skin_mesh_nodes=None,required_view_size=None,require_distinct_views=False,require_distinct_view_pixels=False,min_view_opacity_milli=None):
     """Resolve a storyboard's cast into a JSON-ready, verified asset plan."""
     required_view_size=_validate_view_size(required_view_size)
+    _validate_view_opacity(min_view_opacity_milli)
     _require_distinct_view_fingerprints({},require_distinct_views)
     _require_distinct_view_fingerprints({},require_distinct_view_pixels)
     _validate_scene_asset_policy(max_total_asset_bytes,required_dimension,require_rig_metadata,require_skin_weights)
     used,rows=_scene_character_rows(scene_contract,bindings)
     selections=_validate_scene_skin_selections(used,required_skin_mesh_nodes,require_skin_weights)
-    result,_=_build_scene_character_plan(used,rows,lambda cid,budget:_read_character_asset(cache_root,bindings[cid],budget,verify_skin_weights=require_skin_weights,required_view_size=required_view_size,require_distinct_views=require_distinct_views,require_distinct_view_pixels=require_distinct_view_pixels),
+    result,_=_build_scene_character_plan(used,rows,lambda cid,budget:_read_character_asset(cache_root,bindings[cid],budget,verify_skin_weights=require_skin_weights,required_view_size=required_view_size,require_distinct_views=require_distinct_views,require_distinct_view_pixels=require_distinct_view_pixels,min_view_opacity_milli=min_view_opacity_milli),
         max_total_asset_bytes=max_total_asset_bytes,required_dimension=required_dimension,require_rig_metadata=require_rig_metadata,require_skin_weights=require_skin_weights,skin_selections=selections)
     if required_view_size is not None:result["required_view_size"]=list(required_view_size)
     if require_distinct_views:result["require_distinct_views"]=True
     if require_distinct_view_pixels:result["require_distinct_view_pixels"]=True
+    if min_view_opacity_milli is not None:result["min_view_opacity_milli"]=min_view_opacity_milli
     return result
 
 
 def materialize_scene_character_assets(cache_root,scene_contract,requests,*,generators=None,cache_only=False,
         max_total_asset_bytes=_MAX_ASSET_BYTES,required_dimension=None,require_rig_metadata=False,require_skin_weights=False,
-        lease_store=None,lease_owner=None,required_skin_mesh_nodes=None,required_view_size=None,require_distinct_views=False,require_distinct_view_pixels=False):
+        lease_store=None,lease_owner=None,required_skin_mesh_nodes=None,required_view_size=None,require_distinct_views=False,require_distinct_view_pixels=False,min_view_opacity_milli=None):
     """Generate or reuse one bundle per unique used character and return a portable scene plan.
 
     requests maps declared IDs to prompt/seed and optional model settings.
@@ -936,8 +952,11 @@ def materialize_scene_character_assets(cache_root,scene_contract,requests,*,gene
     without modifying the cache key or generating missing views. Optional
     require_distinct_views checks exact PNG files; require_distinct_view_pixels
     checks canonical decoded RGBA pixels (additional decode on strict cache hits).
+    Optional min_view_opacity_milli bounds alpha-weighted canvas coverage;
+    it validates rather than changes the generator/cache identity.
     """
     required_view_size=_validate_view_size(required_view_size)
+    _validate_view_opacity(min_view_opacity_milli)
     _require_distinct_view_fingerprints({},require_distinct_views)
     _require_distinct_view_fingerprints({},require_distinct_view_pixels)
     _validate_scene_asset_policy(max_total_asset_bytes,required_dimension,require_rig_metadata,require_skin_weights)
@@ -967,11 +986,12 @@ def materialize_scene_character_assets(cache_root,scene_contract,requests,*,gene
     def load(cid,budget):
         r=requests[cid];model=r.get("model_id",_CPU_MODEL)
         return materialize_character_assets(cache_root,cid,**r,generator=generators.get(model),
-                cache_only=cache_only,max_asset_bytes=budget,lease_store=lease_store,lease_owner=lease_owner,require_rig_metadata=require_rig_metadata,require_skin_weights=require_skin_weights,required_skin_mesh_nodes=selections.get(cid),required_view_size=required_view_size,require_distinct_views=require_distinct_views,require_distinct_view_pixels=require_distinct_view_pixels)
+                cache_only=cache_only,max_asset_bytes=budget,lease_store=lease_store,lease_owner=lease_owner,require_rig_metadata=require_rig_metadata,require_skin_weights=require_skin_weights,required_skin_mesh_nodes=selections.get(cid),required_view_size=required_view_size,require_distinct_views=require_distinct_views,require_distinct_view_pixels=require_distinct_view_pixels,min_view_opacity_milli=min_view_opacity_milli)
     plan,hits=_build_scene_character_plan(used,rows,load,max_total_asset_bytes=max_total_asset_bytes,
         required_dimension=required_dimension,require_rig_metadata=require_rig_metadata,require_skin_weights=require_skin_weights,skin_selections=selections)
     if required_view_size is not None:plan["required_view_size"]=list(required_view_size)
     if require_distinct_views:plan["require_distinct_views"]=True
     if require_distinct_view_pixels:plan["require_distinct_view_pixels"]=True
+    if min_view_opacity_milli is not None:plan["min_view_opacity_milli"]=min_view_opacity_milli
     plan.update(generated_characters=len(used)-hits,cache_hits=hits)
     return plan

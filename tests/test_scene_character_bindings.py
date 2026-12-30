@@ -565,3 +565,42 @@ class SceneCharacterBindingTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"Duplicate character view"):
                 c.materialize_character_assets(d,"character_b","original",1,require_distinct_view_pixels=True,**opts)
             self.assertFalse(c.materialize_character_assets(d,"character_a","original",3,require_distinct_view_pixels=True,**opts)["cache_hit"])
+
+    def test_opacity_coverage_rejects_near_invisible_views_and_preserves_cache(self):
+        from PIL import Image
+        from unittest.mock import patch
+        from pathlib import Path
+        def generate(req,root,ref):
+            for i,view in enumerate(req["views"]):
+                im=Image.new("RGBA",(16,80),(50+i,100,200,req["seed"]))
+                im.save(root/(view+".png"))
+        with tempfile.TemporaryDirectory() as d:
+            opts=dict(model_id="local-test",views=["front","side"],generator=generate)
+            old=c.materialize_character_assets(d,"character_a","original",1,**opts)
+            with self.assertRaisesRegex(ValueError,"opacity coverage"):
+                c.materialize_character_assets(d,"character_a","original",1,cache_only=True,min_view_opacity_milli=10,**opts)
+            self.assertTrue(Path(old["assets"]["front.png"]).exists())
+            with self.assertRaisesRegex(ValueError,"opacity coverage"):
+                c.materialize_character_assets(d,"character_b","original",1,min_view_opacity_milli=10,**opts)
+            with patch.object(c,"_check_image",wraps=c._check_image) as inspect:
+                ok=c.materialize_character_assets(d,"character_b","original",128,min_view_opacity_milli=500,require_distinct_view_pixels=True,**opts)
+                self.assertEqual(inspect.call_count,2)
+            with patch.object(c,"_check_image",wraps=c._check_image) as inspect:
+                hit=c.materialize_character_assets(d,"character_b","original",128,min_view_opacity_milli=500,require_distinct_view_pixels=True,cache_only=True,**opts)
+                self.assertEqual(inspect.call_count,2)
+            self.assertEqual(ok["cache_key"],hit["cache_key"]);self.assertTrue(hit["cache_hit"])
+            with self.assertRaisesRegex(ValueError,"Invalid minimum"):
+                c.materialize_character_assets(d,"character_b","original",128,min_view_opacity_milli=True,**opts)
+            # Actual built-in CPU character generator (not a trained model).
+            cpu=c.materialize_character_assets(d,"cpu_a","Original teal explorer",42,min_view_opacity_milli=1000,require_distinct_view_pixels=True)
+            self.assertEqual(len(cpu["assets"]),3)
+            self.assertTrue(c.materialize_character_assets(d,"cpu_a","Original teal explorer",42,min_view_opacity_milli=1000,cache_only=True)["cache_hit"])
+
+            requests={cid:dict(prompt="Original explorer",seed=7,views=["front","side"]) for cid in ("character_a","character_b")}
+            plan=c.materialize_scene_character_assets(d,self.contract,requests,min_view_opacity_milli=1000)
+            self.assertEqual(plan["min_view_opacity_milli"],1000)
+            bound=c.bind_scene_character_assets(d,self.contract,{cid:entry["cache_key"] for cid,entry in plan["characters"].items()},min_view_opacity_milli=1000)
+            self.assertEqual(bound["min_view_opacity_milli"],1000)
+            self.assertEqual(bound["verified_characters"],2)
+            with self.assertRaisesRegex(ValueError,"opacity coverage"):
+                c.bind_scene_character_assets(d,self.contract,{"character_a":old["cache_key"],"character_b":ok["cache_key"]},min_view_opacity_milli=500)
