@@ -80,3 +80,18 @@ class SegmentedHandContacts(unittest.TestCase):
         self.assertEqual(sample_contact_particles(p,3)["particles"],[])
         self.assertEqual(sample_contact_particles(p,4)["particles"],[])
         with self.assertRaisesRegex(ValueError,"budget"):sample_contact_particles(p,0,max_particles=2)
+
+    def test_particle_window_reuses_direction_and_event_validation(self):
+        from unittest.mock import patch
+        from video_engine import arm_ik3d as a
+        p={"schema_version":1,"fps":24,"frames":24,"vfx_events":[{"id":"a","start_frame":0,"end_frame_exclusive":24,"position":[0,0,0]},{"id":"b","start_frame":12,"end_frame_exclusive":24,"position":[1,0,0]}]}
+        with patch.object(a,"_validate_xyz",wraps=a._validate_xyz) as check:
+            separate=[a.sample_contact_particles(p,i,particles_per_event=4) for i in range(24)]
+            self.assertEqual(check.call_count,48)
+        with patch.object(a,"_validate_xyz",wraps=a._validate_xyz) as check:
+            window=a.sample_contact_particle_window(p,0,24,particles_per_event=4)
+            self.assertEqual(check.call_count,2)
+        self.assertEqual(window["particle_frames"],separate)
+        self.assertEqual(window["particle_frames"][-1]["particles"],[])
+        self.assertEqual(a.sample_contact_particle_window(p,8,16,particles_per_event=4)["particle_frames"],separate[8:16])
+        with self.assertRaises(ValueError):a.sample_contact_particle_window(p,0,25)
