@@ -430,3 +430,51 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
             report.update(frames=frames,fps=fps,orbit_degrees=orbit_degrees,animated=animate or expression_tracks is not None or particle_frames is not None or camera_target_track is not None,unique_rgb_frames=len(hashes),encoded_bytes=output.stat().st_size,codec="h264")
         if target is not None:report["publication"]=_publish_verified_mp4(output,target)
         return report
+
+
+def plan_fixed_shot_camera_scale(camera_bounds, jobs, *, resolution=(96,96), margin=.1):
+    """Fit one explicit orthographic scale before rendering any fixed-bound jobs.
+
+    Each job contains frames, camera_view, orbit_degrees, and optionally a
+    normalized camera_target_track or camera_target_offset. AABB support
+    projections use center/half-extents rather than eight corner transforms.
+    The renderer's actual coverage verification remains the final guard.
+    """
+    if (not isinstance(camera_bounds,(list,tuple)) or len(camera_bounds)!=2 or
+        any(not isinstance(row,(list,tuple)) or len(row)!=3 or any(type(v) not in (int,float) or not math.isfinite(v) or abs(v)>1e6 for v in row) for row in camera_bounds)):
+        raise ValueError("Invalid fixed shot bounds")
+    lo,hi=camera_bounds
+    span=max(b-a for a,b in zip(lo,hi))
+    if any(a>b for a,b in zip(lo,hi)) or not 0<span<=1e5:raise ValueError("Invalid fixed shot bounds")
+    if not isinstance(resolution,(list,tuple)) or len(resolution)!=2 or any(type(v) is not int or not 64<=v<=1920 or v%2 for v in resolution) or resolution[0]*resolution[1]>1920*1080 or type(margin) not in (int,float) or not math.isfinite(margin) or not 0<=margin<=.25:
+        raise ValueError("Invalid fixed shot camera profile")
+    if not isinstance(jobs,(list,tuple)) or not 1<=len(jobs)<=1024:raise ValueError("Invalid fixed shot camera jobs")
+    half=[(b-a)/2 for a,b in zip(lo,hi)]
+    w,h=resolution;aspect=max(w,h);width=w/aspect;height=h/aspect
+    choices={"three_quarter":(2.8,-4,2.4),"front":(0,-4,.6),"high":(2.8,-4,5)}
+    def valid_offset(row):
+        return isinstance(row,(list,tuple)) and len(row)==3 and all(type(v) in (int,float) and math.isfinite(v) and abs(v)<=.25 for v in row)
+    def support(axis,target):
+        return sum(abs(a)*e for a,e in zip(axis,half))+abs(sum(a*b for a,b in zip(axis,target)))
+    peak=0.;worst_job=worst_frame=0;frame_count=0;job_scales=[]
+    for j,job in enumerate(jobs):
+        if not isinstance(job,dict) or not {"frames","camera_view","orbit_degrees"}<=set(job) or set(job)-{"frames","camera_view","orbit_degrees","camera_target_track","camera_target_offset"}:
+            raise ValueError("Invalid fixed shot camera job")
+        frames,view,orbit=(job[k] for k in ("frames","camera_view","orbit_degrees"))
+        offset=job.get("camera_target_offset",(0.,0.,0.));track=job.get("camera_target_track")
+        if type(frames) is not int or not 1<=frames<=24 or not isinstance(view,str) or view not in choices or type(orbit) not in (int,float) or not math.isfinite(orbit) or abs(orbit)>360 or not valid_offset(offset) or (track is not None and (not isinstance(track,(list,tuple)) or len(track)!=frames or any(not valid_offset(t) for t in track) or any(offset))):
+            raise ValueError("Invalid fixed shot camera job")
+        bx,by,bz=choices[view];r=math.hypot(bx,by);length=math.hypot(r,bz);job_peak=0.
+        for i in range(frames):
+            angle=math.radians(orbit)*i/max(1,frames-1)
+            x=bx*math.cos(angle)-by*math.sin(angle);y=bx*math.sin(angle)+by*math.cos(angle)
+            right=(-y/r,x/r,0.);back=(x/length,y/length,bz/length)
+            up=(-back[2]*right[1],back[2]*right[0],back[0]*right[1]-back[1]*right[0])
+            target=tuple(v*span for v in (track[i] if track is not None else offset))
+            needed=2*max(support(right,target)/width,support(up,target)/height)/(1-2*margin)
+            job_peak=max(job_peak,needed)
+            if needed>peak:peak=needed;worst_job=j;worst_frame=i
+        job_scales.append(job_peak);frame_count+=frames
+    scale=peak*1.0001
+    if not 1e-6<=scale<=1e7:raise ValueError("Fixed shot camera scale outside supported range")
+    return {"schema_version":1,"camera_ortho_scale":scale,"job_required_scales":job_scales,"frames_checked":frame_count,"axis_projections":2*frame_count,"worst_job":worst_job,"worst_frame":worst_frame,"margin":margin}

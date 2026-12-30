@@ -365,3 +365,26 @@ class GLBPreviewTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"explicit camera scale"):
             render_glb_character_preview("missing.glb",camera_fit_margin=.1,camera_ortho_scale=2)
 
+
+    @unittest.skipUnless(shutil.which("blender"),"Blender required")
+    def test_shared_shot_scale_preflights_different_job_targets(self):
+        from video_engine.glb_preview import plan_fixed_shot_camera_scale
+        bounds=[[-1,-1,-1],[1,1,1]]
+        jobs=[{"frames":1,"camera_view":"front","orbit_degrees":0,"camera_target_offset":(0,0,0)},
+              {"frames":1,"camera_view":"high","orbit_degrees":0,"camera_target_offset":(.25,0,.25)}]
+        result=plan_fixed_shot_camera_scale(bounds,jobs,resolution=(64,96),margin=.1)
+        self.assertEqual(result["axis_projections"],4)
+        self.assertGreater(result["job_required_scales"][1],result["job_required_scales"][0])
+        self.assertEqual(result["worst_job"],1)
+        with tempfile.TemporaryDirectory() as d:
+            asset=Path(d)/"asset.glb";sample(asset)
+            for j in jobs:
+                # Single-frame non-animated render requires nonzero orbit, which
+                # has no effect at frame zero.
+                r=render_glb_character_preview(asset,resolution=(64,96),samples=1,
+                    camera_view=j["camera_view"],camera_target_offset=j["camera_target_offset"],
+                    camera_bounds=bounds,camera_ortho_scale=result["camera_ortho_scale"],camera_min_margin=.1)
+                self.assertGreaterEqual(r["camera_coverage"]["min_margin"],.1)
+                self.assertAlmostEqual(r["camera_ortho_scale"],result["camera_ortho_scale"],places=5)
+        with self.assertRaisesRegex(ValueError,"camera job"):
+            plan_fixed_shot_camera_scale(bounds,[{**jobs[0],"frames":25}])
