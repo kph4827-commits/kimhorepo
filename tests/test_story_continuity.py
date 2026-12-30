@@ -24,3 +24,17 @@ class StoryContinuityTests(unittest.TestCase):
     def test_missing_fact(self):
         with self.assertRaisesRegex(ValueError,"Continuity mismatch"):
             compile_story(["Mira"],[Scene(Shot("a",1),(),requires=(("gate","open"),))])
+
+    def test_explicit_fact_clear_and_reintroduce(self):
+        scene=Scene(Shot("handoff",1),("Mira",),requires=(("key","held"),),clears=("key",))
+        r=compile_story(["Mira"],[scene],(("key","held"),))
+        self.assertNotIn("key",r.final_facts)
+        with self.assertRaisesRegex(ValueError,"Continuity mismatch"):
+            compile_story(["Mira"],[scene,Scene(Shot("later",1),(),requires=(("key","held"),))],(("key","held"),))
+        r=compile_story(["Mira"],[scene,Scene(Shot("find",1),(),updates=(("key","found"),))],(("key","held"),))
+        self.assertEqual(r.final_facts["key"],"found")
+
+    def test_invalid_fact_clear(self):
+        for clears,updates in [(("missing",),()),(("key","key"),()),(("key",),(("key","new"),)),((" ",),())]:
+            with self.subTest(clears=clears,updates=updates), self.assertRaises(ValueError):
+                compile_story(["Mira"],[Scene(Shot("a",1),(),clears=clears,updates=updates)],(("key","held"),))

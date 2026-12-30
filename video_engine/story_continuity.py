@@ -20,6 +20,7 @@ class Scene:
     requires: tuple[tuple[str,str],...] = ()
     updates: tuple[tuple[str,str],...] = ()
     dialogue: tuple[Dialogue,...] = ()
+    clears: tuple[str,...] = ()
 
 
 @dataclass(frozen=True)
@@ -70,7 +71,8 @@ def _compile_story(characters, scenes, initial_facts=(), *, collect_timing=False
     """Reject unknown cast, repeated scenes, invalid speakers and missing facts.
 
     Facts are explicit author-supplied strings, not inferred from dialogue.
-    Updates apply after each scene and may intentionally change a prior fact.
+    Updates and explicit clears apply after each scene; cleared facts cannot
+    satisfy later requirements.
     """
     characters=tuple(characters)
     if not characters or any(not isinstance(c,str) or not c.strip() for c in characters):
@@ -97,7 +99,14 @@ def _compile_story(characters, scenes, initial_facts=(), *, collect_timing=False
         for key,value in _pairs(scene.requires,"required").items():
             if facts.get(key)!=value:
                 raise ValueError(f"Continuity mismatch in {shot.name}: {key}")
-        facts.update(_pairs(scene.updates,"updated"))
+        updates=_pairs(scene.updates,"updated")
+        clears=scene.clears
+        if not isinstance(clears,tuple) or any(not isinstance(k,str) or not k.strip() for k in clears) or len(set(clears))!=len(clears):
+            raise ValueError(f"Invalid cleared facts: {shot.name}")
+        if any(k not in facts or k in updates for k in clears):
+            raise ValueError(f"Missing or conflicting cleared fact: {shot.name}")
+        for key in clears:del facts[key]
+        facts.update(updates)
         seen.add(shot.name)
         shots.append(shot)
         dialogues.append(tuple(scene.dialogue))
