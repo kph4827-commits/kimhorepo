@@ -522,3 +522,26 @@ class SceneCharacterBindingTests(unittest.TestCase):
             self.assertTrue(result["require_distinct_views"])
             with self.assertRaisesRegex(ValueError,"distinct character view policy"):
                 c.materialize_scene_character_assets(root,self.contract,requests,require_distinct_views=1)
+
+    def test_distinct_pixels_detects_reencoded_duplicate_views(self):
+        from pathlib import Path
+        from PIL import Image,PngImagePlugin
+        def duplicate(req,root,ref):
+            for view in req["views"]:
+                info=PngImagePlugin.PngInfo();info.add_text("view",view)
+                Image.new("RGB",(16,80),"blue").save(root/(view+".png"),pnginfo=info)
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            opts=dict(model_id="local-test",views=["front","side"],generator=duplicate)
+            with self.assertRaisesRegex(ValueError,"Duplicate character view"):
+                c.materialize_character_assets(root,"character_a","explorer",1,require_distinct_view_pixels=True,**opts)
+            self.assertEqual(list(root.iterdir()),[])
+            x=c.materialize_character_assets(root,"character_a","explorer",1,require_distinct_views=True,**opts)
+            self.assertNotEqual(x["manifest"]["assets"]["front.png"]["sha256"],x["manifest"]["assets"]["side.png"]["sha256"])
+            with self.assertRaisesRegex(ValueError,"Duplicate character view"):
+                c.materialize_character_assets(root,"character_a","explorer",1,cache_only=True,require_distinct_view_pixels=True,**opts)
+            requests={cid:dict(prompt="explorer",seed=i,views=["front","side","back"]) for i,cid in enumerate(("character_a","character_b"),1)}
+            plan=c.materialize_scene_character_assets(root,self.contract,requests,require_distinct_view_pixels=True)
+            self.assertTrue(plan["require_distinct_view_pixels"])
+            bind=c.bind_scene_character_assets(root,self.contract,{k:v["cache_key"] for k,v in plan["characters"].items()},require_distinct_view_pixels=True)
+            self.assertTrue(bind["require_distinct_view_pixels"])
