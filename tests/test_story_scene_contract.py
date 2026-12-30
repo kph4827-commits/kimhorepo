@@ -470,3 +470,34 @@ class SceneContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"final state mismatch"):replay_scene_fact_trace(broken,scene_ids=[target])
         with self.assertRaisesRegex(ValueError,"snapshot budget"):replay_scene_fact_trace(c,max_snapshot_entries=1)
         with self.assertRaisesRegex(ValueError,"Unknown fact trace scene"):replay_scene_fact_trace(c,scene_ids=["unknown"])
+
+    def test_localized_static_repair_preserves_source_reason_and_reuses_jobs(self):
+        import tempfile,hashlib
+        from pathlib import Path
+        from video_engine.story_scene_contract import build_frame_scene_contract,scene_render_jobs,run_bounded_scene_action_repairs,select_localized_action_repair_windows
+        contract=build_frame_scene_contract(["A"],[Scene(Shot("action",.5),("A",))])
+        sid=contract["scenes"][0]["id"];jobs=scene_render_jobs(contract,max_frames_per_job=4)
+        win={"scene_id":sid,"start_frame":0,"end_frame_exclusive":12,"causes":["static_run"]}
+        spans=[[4,7]]
+        evidence={"start_frame":0,"end_frame_exclusive":12,"pairs":11,"active_pairs":9,"min_active_pairs":0,"max_active_pairs":11,"max_static_run_limit":1,"max_static_run":2,"static_repair_spans":spans,"static_repair_span_count":1,"static_repair_spans_truncated":False}
+        fail={"passed":False,"reasons":[f"scene_action_window:{sid}:0"],"action_repair_windows":[win],"localized_action_repair_windows":[{"scene_id":sid,"source_start_frame":0,"source_end_frame_exclusive":12,"spans":spans}],"inspection":{"scene_motion":[{"scene_id":sid,"action_windows":[evidence]}]}}
+        self.assertEqual(select_localized_action_repair_windows(fail),[{**win,"start_frame":4,"end_frame_exclusive":7}])
+        bad=json.loads(json.dumps(fail));bad["inspection"]["scene_motion"][0]["action_windows"][0]["static_repair_spans_truncated"]=True
+        self.assertEqual(select_localized_action_repair_windows(bad),[win])
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);calls=[]
+            def record(p):return {"path":str(p),"fingerprint":{"schema_version":1,"bytes":p.stat().st_size,"sha256":hashlib.sha256(p.read_bytes()).hexdigest()}}
+            artifacts={}
+            for i,j in enumerate(jobs):
+                p=root/f"old{i}";p.write_bytes(f"old{i}".encode());artifacts[j["id"]]=record(p)
+            def render(job,attempt):
+                calls.append(job["id"]);p=root/"new";p.write_bytes(b"new");return record(p)
+            def snapshot(jid,value,attempt):
+                p=root/(jid+".copy");p.write_bytes(Path(value["path"]).read_bytes());return p
+            def assemble(clips,attempt):
+                self.assertEqual([Path(r["path"]).read_bytes() for r in clips],[b"old0",b"new",b"old2"])
+                return {"published":True,"delivery":{"passed":True,"reasons":[],"action_repair_windows":[]}}
+            opts=dict(render_job=render,snapshot_job=snapshot,assemble_attempt=assemble,max_rendered_frames=4)
+            self.assertEqual(run_bounded_scene_action_repairs(jobs,fail,artifacts,**opts)["status"],"frame_budget")
+            r=run_bounded_scene_action_repairs(jobs,fail,artifacts,use_localized_static_repairs=True,**opts)
+            self.assertEqual((r["status"],r["rendered_frames"],calls),("passed",4,[jobs[1]["id"]]))

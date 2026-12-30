@@ -1029,7 +1029,61 @@ def execute_scene_action_repair_jobs(jobs,repair_windows,artifacts,*,render_job,
             "clips":[{"path":snapshots[r["id"]],"frames":r["frames"]} for r in rows]}
 
 
-def run_bounded_scene_action_repairs(jobs,initial_delivery,artifacts,*,render_job,snapshot_job,assemble_attempt,max_attempts=2,max_rendered_frames=48,context_frames=0,max_total_frames=768):
+def select_localized_action_repair_windows(delivery):
+    """Narrow static-only windows only when complete inspection evidence agrees.
+
+    Missing, truncated, conflicting or malformed hints conservatively fall
+    back to the original source windows. Original delivery reasons stay intact.
+    The inspection and delivery report are produced by a trusted quality gate.
+    """
+    original=delivery.get("action_repair_windows",[])
+    hints=delivery.get("localized_action_repair_windows")
+    inspection=delivery.get("inspection",{})
+    rows=inspection.get("scene_motion") if isinstance(inspection,dict) else None
+    if not isinstance(hints,list) or not isinstance(rows,list) or not hints or len(hints)>1024 or len(rows)>257:return original
+    def identity(sid,a,b):
+        if isinstance(sid,str) and type(a) is int and type(b) is int and 0<=a<b:return (sid,a,b)
+        return None
+    evidence={}
+    for row in rows:
+        if not isinstance(row,dict):return original
+        wins=row.get("action_windows",[])
+        if not isinstance(wins,list) or len(wins)>128:return original
+        for w in wins:
+            if not isinstance(w,dict):return original
+            key=identity(row.get("scene_id"),w.get("start_frame"),w.get("end_frame_exclusive"))
+            if key is None or key in evidence:return original
+            evidence[key]=w
+    localized={}
+    for h in hints:
+        if not isinstance(h,dict):return original
+        key=identity(h.get("scene_id"),h.get("source_start_frame"),h.get("source_end_frame_exclusive"))
+        if key is None or key in localized:return original
+        w=evidence.get(key,{})
+        spans=h.get("spans")
+        limit=w.get("max_static_run_limit");count=w.get("static_repair_span_count")
+        if (not isinstance(spans,list) or not 1<=len(spans)<=32 or type(count) is not int or count!=len(spans) or
+            w.get("static_repair_spans_truncated") is not False or w.get("static_repair_spans")!=spans or
+            type(limit) is not int or limit<0 or w.get("pairs")!=key[2]-key[1]-1 or
+            type(w.get("active_pairs")) is not int or type(w.get("min_active_pairs")) is not int or type(w.get("max_active_pairs")) is not int or
+            not w["min_active_pairs"]<=w["active_pairs"]<=w["max_active_pairs"]):continue
+        cursor=key[1];prepared=[]
+        for span in spans:
+            if not isinstance(span,list) or len(span)!=2 or any(type(v) is not int for v in span):break
+            a,b=span
+            if not cursor<=a<b<=key[2] or b-a-1<=limit:break
+            prepared.append({"scene_id":key[0],"start_frame":a,"end_frame_exclusive":b,"causes":["static_run"]});cursor=b
+        if len(prepared)==len(spans) and max(b-a-1 for a,b in spans)==w.get("max_static_run"):
+            localized[key]=prepared
+    selected=[]
+    for w in original:
+        key=identity(w.get("scene_id"),w.get("start_frame"),w.get("end_frame_exclusive"))
+        selected.extend(localized.get(key,[w]) if w.get("causes")==["static_run"] else [w])
+        if len(selected)>1024:return original
+    return selected
+
+
+def run_bounded_scene_action_repairs(jobs,initial_delivery,artifacts,*,render_job,snapshot_job,assemble_attempt,max_attempts=2,max_rendered_frames=48,context_frames=0,max_total_frames=768,use_localized_static_repairs=False):
     """Retry action-window-only failures within explicit attempt/frame budgets.
 
     Trusted callbacks receive a 1-based attempt number. Assembly must enforce the
@@ -1039,6 +1093,7 @@ def run_bounded_scene_action_repairs(jobs,initial_delivery,artifacts,*,render_jo
     """
     from copy import deepcopy
     from itertools import islice
+    if type(use_localized_static_repairs) is not bool:raise ValueError("Invalid localized repair setting")
     if type(max_attempts) is not int or not 1<=max_attempts<=5 or type(max_rendered_frames) is not int or not 1<=max_rendered_frames<=3840:
         raise ValueError("Invalid repair retry budget")
     if not all(callable(cb) for cb in (render_job,snapshot_job,assemble_attempt)):
@@ -1050,22 +1105,24 @@ def run_bounded_scene_action_repairs(jobs,initial_delivery,artifacts,*,render_jo
             raise ValueError("Invalid repair delivery report")
         windows=report.get("action_repair_windows",[])
         plan=plan_scene_action_repair_jobs(rows,windows,context_frames=context_frames,max_total_frames=max_total_frames)
+        selected_windows=select_localized_action_repair_windows(report) if use_localized_static_repairs else windows
+        if selected_windows!=windows:plan=plan_scene_action_repair_jobs(rows,selected_windows,context_frames=context_frames,max_total_frames=max_total_frames)
         if report["passed"] and (report["reasons"] or windows):
             raise ValueError("Inconsistent repair delivery report")
         expected={"scene_action_window:"+w["scene_id"]+":"+str(w["start_frame"]) for w in windows}
-        return plan, bool(expected) and set(report["reasons"])==expected
+        return plan, bool(expected) and set(report["reasons"])==expected,selected_windows
     def result(status):
         return {"schema_version":1,"status":status,"passed":delivery["passed"],"published":bool(assembly and assembly["published"]),
                 "attempts":history,"rendered_frames":total,"delivery":delivery,"assembly":assembly}
     for attempt in range(1,max_attempts+1):
-        plan,eligible=verify(delivery)
+        plan,eligible,selected_windows=verify(delivery)
         if delivery["passed"]:return result("passed" if history else "already_passed")
         if not eligible:return result("non_action_failure")
         if total+plan["selected_frames"]>max_rendered_frames:return result("frame_budget")
         replacements={}
         def render(row):
             record=render_job(row,attempt);replacements[row["id"]]=deepcopy(record);return record
-        repair=execute_scene_action_repair_jobs(rows,delivery["action_repair_windows"],current,render_job=render,
+        repair=execute_scene_action_repair_jobs(rows,selected_windows,current,render_job=render,
             snapshot_job=lambda jid,record:snapshot_job(jid,record,attempt),context_frames=context_frames,max_total_frames=max_total_frames)
         total+=repair["selected_frames"]
         entry={"attempt":attempt,"selected_job_ids":repair["selected_job_ids"],"selected_frames":repair["selected_frames"],"reused_jobs":repair["reused_jobs"]}
