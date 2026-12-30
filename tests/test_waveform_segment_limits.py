@@ -60,3 +60,18 @@ class SegmentLimits(unittest.TestCase):
             self.assertTrue(compare_audio_waveform(a,b,**kw,max_segment_error_frame_fraction=.2,segment_limits=[{},{"max_error_frame_fraction":.4}])["passed"])
             with self.assertRaisesRegex(ValueError,"error frame fraction"):
                 compare_audio_waveform(a,b,sample_rate=8000,total_samples=10,max_error_frame_fraction=.2)
+
+    def test_encoded_lossless_offset_comparison(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as d:
+            ref=Path(d)/"ref.wav";encoded=Path(d)/"encoded.flac"
+            with wave.open(str(ref),"wb") as w:
+                w.setnchannels(1);w.setsampwidth(2);w.setframerate(8000)
+                w.writeframes(struct.pack("<40h",*range(0,400,10)))
+            subprocess.run(["ffmpeg","-nostdin","-v","error","-i",str(ref),"-c:a","flac",str(encoded)],check=True)
+            r=compare_audio_waveform(encoded,ref,sample_rate=8000,total_samples=20,start_sample=10,reference_start_sample=10,max_rms_error=0)
+            self.assertTrue(r["passed"]);self.assertEqual(r["rms_error"],0)
+            different=compare_audio_waveform(ref,ref,sample_rate=8000,total_samples=20,start_sample=10,max_rms_error=0)
+            self.assertEqual(different["decoded_streams"],2);self.assertFalse(different["passed"])
+            with self.assertRaisesRegex(ValueError,"sample offset"):
+                compare_audio_waveform(encoded,ref,sample_rate=8000,total_samples=20,max_samples=25,start_sample=6)

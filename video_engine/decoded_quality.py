@@ -630,7 +630,7 @@ def _audio_activity_edges(pcm,windows,*,threshold,tolerance,margin):
 
 
 
-def compare_audio_waveform(path,reference_path,*,sample_rate,total_samples,channels=1,max_rms_error=None,min_similarity=None,max_samples=1536000,timeout=30,segment_windows=None,min_segment_similarity=None,max_segment_rms_error=None,segment_limits=None,max_peak_error=None,max_segment_peak_error=None,include_peak_location=False,error_frame_threshold=None,max_error_frame_fraction=None,max_segment_error_frame_fraction=None):
+def compare_audio_waveform(path,reference_path,*,sample_rate,total_samples,channels=1,max_rms_error=None,min_similarity=None,max_samples=1536000,timeout=30,segment_windows=None,min_segment_similarity=None,max_segment_rms_error=None,segment_limits=None,max_peak_error=None,max_segment_peak_error=None,include_peak_location=False,error_frame_threshold=None,max_error_frame_fraction=None,max_segment_error_frame_fraction=None,start_sample=0,reference_start_sample=0):
     """Bounded aligned PCM waveform comparison, not a perceptual audio score.
 
     Decode the selected local audio streams once each; report sample RMSE,
@@ -642,6 +642,7 @@ def compare_audio_waveform(path,reference_path,*,sample_rate,total_samples,chann
     for fraction in (max_error_frame_fraction,max_segment_error_frame_fraction):
         if fraction is not None and (error_frame_threshold is None or type(fraction) not in (int,float) or not isfinite(fraction) or not 0<=fraction<=1):raise ValueError("Invalid error frame fraction limit")
     if type(sample_rate) is not int or not 8000<=sample_rate<=48000 or type(channels) is not int or channels not in (1,2) or type(max_samples) is not int or not 1<=max_samples<=1536000 or type(total_samples) is not int or not 1<=total_samples<=max_samples or type(timeout) is not int or not 1<=timeout<=120:raise ValueError("Invalid waveform budget")
+    if any(type(v) is not int or not 0<=v<=max_samples-total_samples for v in (start_sample,reference_start_sample)):raise ValueError("Invalid waveform sample offset")
     if max_rms_error is not None and (type(max_rms_error) not in (int,float) or not isfinite(max_rms_error) or not 0<=max_rms_error<=65535):raise ValueError("Invalid waveform RMS limit")
     if min_similarity is not None and (type(min_similarity) not in (int,float) or not isfinite(min_similarity) or not -1<=min_similarity<=1):raise ValueError("Invalid waveform similarity limit")
     from itertools import islice
@@ -664,13 +665,13 @@ def compare_audio_waveform(path,reference_path,*,sample_rate,total_samples,chann
     for w in windows:
         if not isinstance(w,(tuple,list)) or len(w)!=2 or any(type(v) is not int for v in w) or not last<=w[0]<w[1]<=total_samples:raise ValueError("Invalid ordered waveform segment")
         last=w[1]
-    def decode(p):
-        raw=subprocess.check_output(["ffmpeg","-nostdin","-v","error","-i",str(p),"-map","0:a:0","-af",f"aresample={sample_rate},atrim=end_sample={total_samples}","-ac",str(channels),"-ar",str(sample_rate),"-f","s16le","-"],timeout=timeout)
+    def decode(p,offset):
+        raw=subprocess.check_output(["ffmpeg","-nostdin","-v","error","-i",str(p),"-map","0:a:0","-af",f"aresample={sample_rate},atrim=start_sample={offset}:end_sample={offset+total_samples}","-ac",str(channels),"-ar",str(sample_rate),"-f","s16le","-"],timeout=timeout)
         if len(raw)!=2*channels*total_samples:raise ValueError("Decoded waveform sample count mismatch")
         return np.frombuffer(raw,dtype="<i2")
     path=Path(path).resolve(strict=True);reference_path=Path(reference_path).resolve(strict=True)
-    a=decode(path);same=path==reference_path
-    b=a if same else decode(reference_path)
+    a=decode(path,start_sample);same=path==reference_path and start_sample==reference_start_sample
+    b=a if same else decode(reference_path,reference_start_sample)
     def new():return [0.,0.,0.,0.,0.,0,0,None,0]
     total=new();per=[new() for _ in windows]
     # Partition the same decoded sample pairs at segment boundaries, so each
@@ -707,6 +708,7 @@ def compare_audio_waveform(path,reference_path,*,sample_rate,total_samples,chann
         return result
     result=report(total,max_rms_error,min_similarity,max_peak_error,max_error_frame_fraction)
     result.update(sample_frames=total_samples,channels=channels,decoded_pcm_bytes=2*channels*total_samples*(1 if same else 2),decoded_streams=1 if same else 2)
+    if start_sample or reference_start_sample:result.update(start_sample=start_sample,reference_start_sample=reference_start_sample)
     if segment_windows is not None:
         result["segments"]=[{"start_sample":w[0],"end_sample_exclusive":w[1],**report(acc,*limits)} for w,acc,limits in zip(windows,per,effective_limits)]
         result["passed"]&=all(r["passed"] for r in result["segments"])
