@@ -392,6 +392,7 @@ def bind_scene_expression_jobs(contract,jobs,requests,expressions,*,max_track_sa
     expression-authored scenes require plans. Return an independent V1 map.
     Optional scene/character bindings name a cached asset and its shot-local
     animation start; job-local offsets are derived without copying the tracks.
+    Optional clip_frames rejects shot overruns before compiling expressions.
     """
     if (not isinstance(contract,dict) or type(contract.get("schema_version")) is not int or contract["schema_version"]!=1 or
         type(contract.get("fps")) is not int or not 24<=contract["fps"]<=60 or
@@ -419,10 +420,14 @@ def bind_scene_expression_jobs(contract,jobs,requests,expressions,*,max_track_sa
             if not isinstance(rows,dict) or not rows or not set(rows)<=set(scene["character_ids"]) or not set(rows)<=set(requests):
                 raise ValueError("Invalid animation character mapping")
             for cid,row in rows.items():
-                if (not isinstance(row,dict) or set(row)!={"asset_key","animation_offset_frames"} or
+                if (not isinstance(row,dict) or set(row) not in ({"asset_key","animation_offset_frames"},{"asset_key","animation_offset_frames","clip_frames"}) or
                     not isinstance(row["asset_key"],str) or len(row["asset_key"])!=64 or any(c not in "0123456789abcdef" for c in row["asset_key"]) or
                     type(row["animation_offset_frames"]) is not int or not 0<=row["animation_offset_frames"]<=100000-n+1):
                     raise ValueError("Invalid animation asset binding")
+                if "clip_frames" in row:
+                    length=row["clip_frames"]
+                    if type(length) is not int or not 1<=length<=100001:raise ValueError("Invalid animation clip length")
+                    if row["animation_offset_frames"]+n>length:raise ValueError("Animation scene exceeds clip length")
             bindings[sid]=rows
     compiled={};samples=0
     for sid,by_character in expressions.items():

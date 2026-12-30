@@ -164,3 +164,16 @@ class SceneContractTests(unittest.TestCase):
         for row in ({**rows[a],"asset_key":"bad"},{**rows[a],"animation_offset_frames":100000},{**rows[a],"animation_offset_frames":True}):
             with self.assertRaisesRegex(ValueError,"animation asset binding"):
                 bind_scene_expression_jobs(contract,jobs,req,{},animation_bindings={sid:{a:row}})
+
+    def test_animation_clip_length_preflight_and_exact_boundary(self):
+        from video_engine.story_scene_contract import build_frame_scene_contract,scene_render_jobs,bind_scene_expression_jobs
+        contract=build_frame_scene_contract(["A"],[Scene(Shot("one",2),("A",))])
+        cid=contract["characters"][0]["id"];sid=contract["scenes"][0]["id"]
+        jobs=scene_render_jobs(contract,max_frames_per_job=24);base={"asset_key":"a"*64,"animation_offset_frames":3}
+        def bind(length):
+            return bind_scene_expression_jobs(contract,jobs,{cid:{}},{},animation_bindings={sid:{cid:{**base,"clip_frames":length}}})
+        r=bind(51)
+        self.assertEqual(r["animation_jobs"][jobs[-1]["id"]][cid],{"asset_key":"a"*64,"animation_offset_frames":27})
+        with self.assertRaisesRegex(ValueError,"exceeds clip length"):bind(50)
+        for bad in (True,0,100002,"51"):
+            with self.assertRaisesRegex(ValueError,"clip length"):bind(bad)
