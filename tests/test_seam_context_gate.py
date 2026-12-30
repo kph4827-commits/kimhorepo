@@ -157,3 +157,21 @@ class ContextGate(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"scene motion limits"):
                 q.validate_render_delivery("x",scene_motion_limits={"a":{"min_peak_change":.2,"max_peak_change":.1}},**opts)
 
+    def test_scene_contiguous_active_run_distinguishes_burst_from_isolated_changes(self):
+        imgs=[Image.new("RGB",(4,4),(i,i,i)) for i in (80,90,100,100,100,100,180,190,190,200,200,200)]
+        review={"fps":24,"frames":12,"sample_rate":48000,"total_samples":24000,"windows":[
+            {"scene_id":"a","start_frame":0,"end_frame_exclusive":6,"start_sample":0,"end_sample_exclusive":12000},
+            {"scene_id":"b","start_frame":6,"end_frame_exclusive":12,"start_sample":12000,"end_sample_exclusive":24000}]}
+        opts=dict(width=4,height=4,frames=12,fps=24,scene_review=review,max_flicker_candidates=12,max_seam_change=.5)
+        with patch.object(q,"_metadata",return_value=(Path("x"),4,4,"h264")),patch.object(q,"_decode_rgb",side_effect=lambda *a:(f for f in imgs)) as decode,patch.object(q,"inspect_frame_timing",return_value={"passed":True}):
+            out=q.validate_render_delivery("x",scene_motion_limits={"a":{"min_active_run":2},"b":{"min_active_run":2}},**opts)
+            rows=out["inspection"]["scene_motion"]
+            self.assertEqual([r["max_active_run"] for r in rows],[2,1])
+            self.assertEqual([r["static_fraction"] for r in rows],[.6,.6])
+            self.assertAlmostEqual(rows[0]["mean_change"],rows[1]["mean_change"])
+            self.assertEqual(out["reasons"],["scene_motion:b"])
+            self.assertEqual(decode.call_count,1)
+        with patch.object(q,"_metadata",side_effect=AssertionError("unneeded probe")):
+            for bad in (-1,True,1.5):
+                with self.assertRaisesRegex(ValueError,"scene motion limits"):q.validate_render_delivery("x",scene_motion_limits={"a":{"min_active_run":bad}},**opts)
+
