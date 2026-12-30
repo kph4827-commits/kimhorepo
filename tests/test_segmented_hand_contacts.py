@@ -214,3 +214,20 @@ class SegmentedHandContacts(unittest.TestCase):
         self.assertEqual(base,[[-1,-1,-1],[1,1,1]])
         with self.assertRaisesRegex(ValueError,"particle bounds report"):
             merge_particle_camera_bounds(base,[{**empty,"visible_particle_rows":1}])
+
+    def test_merge_particle_bounds_accounts_for_final_spark_radius(self):
+        from video_engine.arm_ik3d import merge_particle_camera_bounds
+        base=[[-1,-1,-1],[1,1,1]]
+        r={"schema_version":1,"bounds":[[2,0,0],[3,0,0]],"visible_particle_rows":1,"active_frames":1}
+        result=merge_particle_camera_bounds(base,[r],spark_radius_fraction=.04)
+        lo,hi=result["camera_bounds"];pad=result["spark_radius_padding"]
+        self.assertAlmostEqual(pad,4*.04/.92)
+        self.assertAlmostEqual(pad,.04*max(b-a for a,b in zip(lo,hi)))
+        self.assertEqual(base,[[-1,-1,-1],[1,1,1]])
+        self.assertEqual(r["bounds"],[[2,0,0],[3,0,0]])
+        empty={**r,"bounds":None,"visible_particle_rows":0,"active_frames":0}
+        self.assertEqual(merge_particle_camera_bounds(base,[empty],spark_radius_fraction=.04)["camera_bounds"],base)
+        for bad in (True,-1,.21,float("nan")):
+            with self.assertRaisesRegex(ValueError,"spark radius fraction"):
+                merge_particle_camera_bounds(base,[r],spark_radius_fraction=bad)
+

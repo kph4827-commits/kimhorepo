@@ -1050,11 +1050,12 @@ def summarize_contact_particle_bounds(window,*,padding=0.):
     return {"schema_version":1,"bounds":bounds,"visible_particle_rows":visible,"active_frames":active_frames}
 
 
-def merge_particle_camera_bounds(base_bounds,reports):
+def merge_particle_camera_bounds(base_bounds,reports,*,spark_radius_fraction=None):
     """Union verified particle point bounds with a character box in O(windows).
 
     Separate windows may overlap: returned counts are sums, not unique frames.
-    No particle positions are retained or scanned a second time.
+    No particle positions are retained or scanned a second time. Optional
+    spark fraction conservatively covers spheres scaled by the final span.
     """
     def box(value):
         if not isinstance(value,(list,tuple)) or len(value)!=2 or any(not isinstance(row,(list,tuple)) for row in value):
@@ -1062,6 +1063,7 @@ def merge_particle_camera_bounds(base_bounds,reports):
         for row in value:_validate_xyz(row)
         if any(a>b for a,b in zip(*value)):raise ValueError("Invalid camera bounds box")
         return [list(row) for row in value]
+    if spark_radius_fraction is not None and (type(spark_radius_fraction) not in (int,float) or not isfinite(spark_radius_fraction) or not 0<=spark_radius_fraction<=.2):raise ValueError("Invalid spark radius fraction")
     lo,hi=box(base_bounds)
     if not isinstance(reports,(list,tuple)) or not 1<=len(reports)<=1024:raise ValueError("Invalid particle bounds reports")
     total=active=0
@@ -1076,5 +1078,12 @@ def merge_particle_camera_bounds(base_bounds,reports):
             a,b=box(r["bounds"])
             for k in range(3):lo[k]=min(lo[k],a[k]);hi[k]=max(hi[k],b[k])
         total+=r["visible_particle_rows"];active+=r["active_frames"]
+    span=max(b-a for a,b in zip(lo,hi));pad=0.
+    if spark_radius_fraction is not None and total:
+        pad=span*spark_radius_fraction/(1-2*spark_radius_fraction)
+        lo=[v-pad for v in lo];hi=[v+pad for v in hi]
+        _validate_xyz(lo);_validate_xyz(hi)
     if not 0<max(b-a for a,b in zip(lo,hi))<=1e5:raise ValueError("Invalid merged camera span")
-    return {"schema_version":1,"camera_bounds":[lo,hi],"visible_particle_rows":total,"active_frames_sum":active,"windows":len(reports)}
+    result={"schema_version":1,"camera_bounds":[lo,hi],"visible_particle_rows":total,"active_frames_sum":active,"windows":len(reports)}
+    if spark_radius_fraction is not None:result["spark_radius_padding"]=pad
+    return result
