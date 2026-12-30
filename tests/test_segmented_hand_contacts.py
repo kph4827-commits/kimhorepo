@@ -436,3 +436,22 @@ class SegmentedHandContacts(unittest.TestCase):
         self.assertEqual({k:v for k,v in long["shots"][0].items() if k!="windows"},{k:v for k,v in short["shots"][0].items() if k!="windows"})
         with self.assertRaises(ValueError):a.summarize_contact_particle_bounds(w)
         with self.assertRaises(ValueError):a.sample_contact_particle_window(p,0,48,max_window_frames=97)
+
+    def test_long_pose_bounds_selected_job_avoids_unused_slices(self):
+        from video_engine.arm_ik3d import summarize_motion_job_pose_bounds as bounds
+        p={"shoulder":[0,0,0],"elbow":[.5,0,0],"hand":[1,0,0],"clamped":False}
+        m=pack_motion_contract({"schema_version":1,"fps":24,"poses":[p]*72,"secondary_poses":[p]*72})
+        cuts=[(0,24),(24,72)]
+        with self.assertRaisesRegex(ValueError,"frame limit"):bounds(m,cuts)
+        full=bounds(m,cuts,max_window_frames=48)
+        slices=[]
+        class Trace(list):
+            def __getitem__(self,key):
+                if isinstance(key,slice):slices.append((key.start,key.stop))
+                return super().__getitem__(key)
+        m["pose_rows"]=Trace(m["pose_rows"]);m["secondary_rows"]=Trace(m["secondary_rows"])
+        only=bounds(m,cuts,max_window_frames=48,selected_job_indices=[1])
+        self.assertEqual(only["jobs"],full["jobs"][1:])
+        self.assertEqual((full["pose_rows_checked"],only["pose_rows_checked"]),(144,96))
+        self.assertEqual(slices,[(24,72),(24,72)])
+        with self.assertRaisesRegex(ValueError,"frame limit"):bounds(m,cuts,max_window_frames=97)
