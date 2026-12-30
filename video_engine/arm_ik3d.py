@@ -1149,3 +1149,33 @@ def merge_particle_camera_bounds(base_bounds,reports,*,spark_radius_fraction=Non
     if spark_radius_fraction is not None:result["spark_radius_padding"]=pad
     if use_opacity_envelopes:result["opacity_envelope_count"]=len(bands)
     return result
+
+
+def plan_shot_particle_camera_bounds(base_bounds_by_shot,windows,*,spark_radius_fraction=.04):
+    """Plan one immutable framing box for each contiguous shot, indexed by job.
+
+    Windows contain shot_id, start_frame, end_frame_exclusive and an existing
+    particle_report. Camera boxes are stored once; contiguous jobs reference
+    them by index. Cut to a different shot to permit different framing.
+    """
+    if not isinstance(base_bounds_by_shot,dict) or not base_bounds_by_shot or not isinstance(windows,(list,tuple)) or not 1<=len(windows)<=1024:
+        raise ValueError("Invalid shot particle plan")
+    shots=[];jobs=[];seen=set();cursor=0;current=None;reports=[]
+    def finish():
+        merged=merge_particle_camera_bounds(base_bounds_by_shot[current],reports,spark_radius_fraction=spark_radius_fraction,tight_spark_bounds=True,use_opacity_envelopes=True)
+        shots[-1].update(merged);shots[-1]["end_frame_exclusive"]=cursor
+    for row in windows:
+        if not isinstance(row,dict) or set(row)!={"shot_id","start_frame","end_frame_exclusive","particle_report"}:
+            raise ValueError("Invalid shot particle window")
+        sid,a,b,r=(row[k] for k in ("shot_id","start_frame","end_frame_exclusive","particle_report"))
+        if not isinstance(sid,str) or not 1<=len(sid)<=128 or sid not in base_bounds_by_shot or type(a) is not int or type(b) is not int or a!=cursor or not 1<=b-a<=24 or not isinstance(r,dict) or type(r.get("active_frames")) is not int or not 0<=r["active_frames"]<=b-a:
+            raise ValueError("Invalid shot particle window bounds")
+        if sid!=current:
+            if sid in seen:raise ValueError("Noncontiguous shot particle windows")
+            if current is not None:finish()
+            seen.add(sid);current=sid;reports=[]
+            shots.append({"shot_id":sid,"start_frame":a})
+        reports.append(r);jobs.append({"shot_index":len(shots)-1,"start_frame":a,"end_frame_exclusive":b});cursor=b
+    finish()
+    if seen!=set(base_bounds_by_shot):raise ValueError("Unused shot camera bounds")
+    return {"schema_version":1,"frames":cursor,"shots":shots,"jobs":jobs}

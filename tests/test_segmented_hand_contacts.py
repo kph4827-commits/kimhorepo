@@ -331,3 +331,22 @@ class SegmentedHandContacts(unittest.TestCase):
                 for k,v in enumerate(row["position"]):
                     self.assertLessEqual(lo[k],v-radius+1e-9)
                     self.assertGreaterEqual(hi[k],v+radius-1e-9)
+
+    def test_shot_bounds_reuse_one_box_across_jobs_and_reset_at_cut(self):
+        from video_engine.arm_ik3d import plan_shot_particle_camera_bounds,merge_particle_camera_bounds
+        base={"a":[[-1,-1,-1],[1,1,1]],"b":[[-2,-2,-2],[2,2,2]]}
+        empty={"schema_version":1,"bounds":None,"visible_particle_rows":0,"active_frames":0}
+        far={"schema_version":1,"bounds":[[4,0,0],[4,0,0]],"visible_particle_rows":1,"active_frames":1,"peak_opacity_milli":250}
+        windows=[{"shot_id":sid,"start_frame":i*4,"end_frame_exclusive":i*4+4,"particle_report":p} for i,(sid,p) in enumerate([("a",empty),("a",far),("b",empty)])]
+        plan=plan_shot_particle_camera_bounds(base,windows)
+        self.assertEqual(plan["frames"],12)
+        self.assertEqual([row["shot_index"] for row in plan["jobs"]],[0,0,1])
+        expected=merge_particle_camera_bounds(base["a"],[empty,far],spark_radius_fraction=.04,tight_spark_bounds=True,use_opacity_envelopes=True)
+        self.assertEqual(plan["shots"][0]["camera_bounds"],expected["camera_bounds"])
+        self.assertEqual(plan["shots"][0]["end_frame_exclusive"],8)
+        self.assertEqual(plan["shots"][1]["camera_bounds"],base["b"])
+        with self.assertRaisesRegex(ValueError,"Noncontiguous"):
+            plan_shot_particle_camera_bounds(base,[windows[0],{**windows[1],"shot_id":"b"},{**windows[2],"shot_id":"a"}])
+        with self.assertRaisesRegex(ValueError,"window bounds"):
+            plan_shot_particle_camera_bounds(base,[windows[0],{**windows[1],"start_frame":5},windows[2]])
+
