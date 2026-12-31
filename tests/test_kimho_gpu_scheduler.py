@@ -137,3 +137,26 @@ class SchedulerTests(unittest.TestCase):
             dispatch_u32_grid("add",4,operands,executor=fake_add,verifier=lambda *a,**kw:unsafe_iter(),lanes=4)
         with self.assertRaisesRegex(ValueError,"verification"):
             dispatch_u32_grid("add",4,operands,executor=fake_add,verifier=lambda *a,**kw:(True,2,3,4),lanes=4)
+
+class WorkgroupBudgetTests(unittest.TestCase):
+    def test_budget_rejects_before_any_callback(self):
+        from video_engine.kimho_gpu_scheduler import dispatch_u32_program_grid
+        calls=[]
+        def row(i):calls.append(i);return (i,1)
+        with self.assertRaisesRegex(ValueError,"workgroup budget"):
+            dispatch_u32_grid("add",9,row,executor=fake_add,lanes=4,max_groups=2)
+        with self.assertRaisesRegex(ValueError,"workgroup budget"):
+            dispatch_u32_program_grid([0],9,row,executor=lambda *a:None,lanes=4,max_groups=2)
+        self.assertEqual(calls,[])
+        for bad in (0,True,1048577):
+            with self.assertRaises(ValueError):plan_grid(1,max_groups=bad)
+        self.assertEqual(plan_grid(8,4,max_groups=2).groups,2)
+
+    def test_single_group_avoids_worker_pool(self):
+        from unittest.mock import patch
+        with patch("video_engine.kimho_gpu_scheduler.ThreadPoolExecutor",
+                   side_effect=AssertionError("unneeded pool")):
+            result=dispatch_u32_grid("add",3,lambda i:(i,1),executor=fake_add,lanes=4,workers=8)
+        self.assertEqual(struct.unpack("<3I",result.buffer),(1,2,3))
+        self.assertEqual(result.max_inflight,1)
+

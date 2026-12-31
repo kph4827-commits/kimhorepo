@@ -29,12 +29,14 @@ class GridResult:
     workers:int
     max_inflight:int
 
-def plan_grid(invocations,lanes=32,max_output_bytes=32*1024*1024):
+def plan_grid(invocations,lanes=32,max_output_bytes=32*1024*1024,*,max_groups=1_048_576):
     if (type(invocations) is not int or invocations<1 or type(lanes) is not int or
         lanes not in (4,8,16,32,64,128,256) or type(max_output_bytes) is not int or
         not 4<=max_output_bytes<=256*1024*1024 or invocations>max_output_bytes//4):
         raise ValueError("Invalid compute grid or output budget")
     groups=(invocations+lanes-1)//lanes
+    if type(max_groups) is not int or not 1<=max_groups<=1_048_576 or groups>max_groups:
+        raise ValueError("Compute workgroup budget exceeded")
     return GridPlan(invocations,lanes,groups,groups*lanes-invocations,invocations*4)
 
 def contiguous_u32_transactions(invocations,*,base_byte=0,line_bytes=64):
@@ -61,7 +63,7 @@ def _run_grid(plan,workers,prepare,run):
         start,n,raw=result
         if n==lanes:full_pack.pack_into(out,start*4,*raw)
         else:tail_pack.pack_into(out,start*4,*raw[:n])
-    if workers==1:
+    if workers==1 or plan.groups==1:
         for group in range(plan.groups):emit(run(prepare(group)))
     else:
         pending=deque()
@@ -77,7 +79,7 @@ def _run_grid(plan,workers,prepare,run):
     return GridResult(bytes(out),plan,workers,min(workers,plan.groups))
 
 def dispatch_u32_grid(op,invocations,operand_at,*,executor,verifier=None,lanes=32,
-                      max_output_bytes=32*1024*1024,workers=1):
+                      max_output_bytes=32*1024*1024,workers=1,max_groups=1_048_576):
     """Generate operands groupwise and return tightly packed LE uint32 output.
 
     operand_at(index) returns (u32,u32). Executor signatures follow ALU v1.
@@ -86,7 +88,7 @@ def dispatch_u32_grid(op,invocations,operand_at,*,executor,verifier=None,lanes=3
     At most workers groups are outstanding and each group is independently
     verifiable. Threads run on CPU; this is not a hardware GPU driver.
     """
-    plan=plan_grid(invocations,lanes,max_output_bytes)
+    plan=plan_grid(invocations,lanes,max_output_bytes,max_groups=max_groups)
     if (type(op) is not str or op not in _OPS or not callable(operand_at) or not callable(executor)
         or (verifier is not None and not callable(verifier)) or type(workers) is not int or not 1<=workers<=8):
         raise ValueError("Invalid compute grid backend")
@@ -118,7 +120,7 @@ def dispatch_u32_grid(op,invocations,operand_at,*,executor,verifier=None,lanes=3
 
 def dispatch_u32_program_grid(words,invocations,register_at,*,executor=None,
                               selected_executor=None,output_register=0,verifier=None,lanes=32,
-                              max_output_bytes=32*1024*1024,workers=1):
+                              max_output_bytes=32*1024*1024,workers=1,max_groups=1_048_576):
     """Dispatch an ISA-v1 program and publish only one selected register.
 
     register_at(index) returns eight u32 initial words. The executor and
@@ -130,7 +132,7 @@ def dispatch_u32_program_grid(words,invocations,register_at,*,executor=None,
     must remain zero in *every* register. No full intermediate grid exists.
     A failing group aborts the return; callbacks must be pure/thread-safe.
     """
-    plan=plan_grid(invocations,lanes,max_output_bytes)
+    plan=plan_grid(invocations,lanes,max_output_bytes,max_groups=max_groups)
     if (not isinstance(words,(list,tuple)) or not 1<=len(words)<=64 or
         any(type(w) is not int or not 0<=w<8192 or (w&15)>=12 for w in words)
         or type(output_register) is not int or not 0<=output_register<8
