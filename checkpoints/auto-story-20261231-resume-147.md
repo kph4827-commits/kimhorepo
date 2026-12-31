@@ -1,0 +1,8 @@
+# Story engine checkpoint 147 — 2026-12-31 KST
+Parent: 689acd1216d94a4eaca2e60f8178700fdc77ac0399b2b5c083b044b67dd15136
+Dedicated branch: auto/story-20261227-1628.
+- Shared bounded compact transport validator for legacy expansion and direct motion GPU command path. Reuses immutable character/key/fingerprint tuples per scene, derives frame offsets per job without expanding per-job dictionaries, retains output budget, exact bytes and callback-safe snapshot. Rejects malformed dispatch cast and duplicate per-scene asset IDs before callbacks.
+- 192-job / 4608-binding benchmark under identical fixture and environment: median peak Python traced memory (5 runs) 1,218,832 -> 114,418 bytes (90.6% lower); median command preparation (5 repeats x 20) 6.909 -> 3.146 ms (54.5% lower). Reproduce with PYTHONPATH=. python tests/bench_story_motion_commands.py. This measures command preparation only, not total process RSS, renderer or physical GPU speed.
+- Command: PYTHONPATH=tests:. python -m unittest -q test_story_gpu_motion_compact test_story_gpu_motion_native test_story_gpu_motion test_story_animation_transport test_story_asset_animation test_story_character_assets test_story_gpu_dispatch test_story_gpu_runtime test_story_scene_contract
+- 89 passed, 0 failed/skipped, 0.174 s, exit 0; compileall passed. All native and legacy test cases retained. Independent standard library implementation reusing existing project modules; no new dependency or external copied code, no paid API.
+- Next: presentation-specific verified rig/skin validation. Real GLB, physical GPU/FPGA/RTL and full repository tests remain unverified.

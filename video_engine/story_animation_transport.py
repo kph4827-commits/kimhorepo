@@ -41,11 +41,11 @@ def compile_compact_scene_asset_animation(contract, asset_plan, dispatch_plan, *
             "motion_catalog": catalog, "scene_motions": scene_motions}
 
 
-def expand_compact_scene_asset_animation(compact, dispatch_plan, *, max_job_bindings=65536):
-    """Restore exact legacy animation jobs after bounded structural validation.
+def _validate_compact_motion_transport(compact, dispatch_plan, *, max_job_bindings=65536):
+    """Validate the complete bounded transport once without expanding jobs.
 
-    Use payloads from the trusted compiler; the dispatch digest detects
-    mismatches but is not a signature. Loaders still verify actual asset bytes.
+    Internal callers consume returned references synchronously before callbacks.
+    The dispatch digest detects mismatches, not authentication.
     """
     if type(max_job_bindings) is not int or not 1 <= max_job_bindings <= 65536:
         raise ValueError("Invalid animation job binding budget")
@@ -77,13 +77,18 @@ def expand_compact_scene_asset_animation(compact, dispatch_plan, *, max_job_bind
         raise ValueError("Invalid compact scene assets")
     used = set()
     for idx, (scene, rows, assets) in enumerate(zip(scenes, motions, shared["scenes"])):
-        cast = scene["character_ids"]
+        cast = scene.get("character_ids")
+        if (not isinstance(cast, list) or len(cast) > 128
+                or any(not isinstance(cid, str) or not cid for cid in cast)
+                or len(set(cast)) != len(cast)):
+            raise ValueError("Invalid compact dispatch cast")
         if (not isinstance(assets, dict) or type(assets.get("scene_index")) is not int
                 or assets["scene_index"] != idx or assets.get("scene_id") != scene["scene_id"]
                 or not isinstance(assets.get("asset_ids"), list)
                 or len(assets["asset_ids"]) != len(cast)
                 or any(not isinstance(a, str) or not a.startswith("story_asset_")
-                       or not _hex_digest(a[12:]) for a in assets["asset_ids"])):
+                       or not _hex_digest(a[12:]) for a in assets["asset_ids"])
+                or len(set(assets["asset_ids"])) != len(cast)):
             raise ValueError("Invalid compact scene assets")
         if not isinstance(rows, dict) or not set(rows) <= set(cast):
             raise ValueError("Invalid compact animated cast")
@@ -105,8 +110,15 @@ def expand_compact_scene_asset_animation(compact, dispatch_plan, *, max_job_bind
         if rows and (not 2 <= job["frames"] <= 24 or
                      any(r[1] + job["scene_end_frame_exclusive"] > 100001 for r in rows.values())):
             raise ValueError("Invalid compact job animation bounds")
+    return packed, catalog, motions, shared
+
+
+def expand_compact_scene_asset_animation(compact, dispatch_plan, *, max_job_bindings=65536):
+    """Restore exact legacy job maps after shared whole-transport validation."""
+    packed, catalog, motions, shared = _validate_compact_motion_transport(
+        compact, dispatch_plan, max_job_bindings=max_job_bindings)
     expanded = {}
-    for job in jobs:
+    for job in packed["jobs"]:
         rows = motions[job["scene_index"]]
         if rows:
             expanded[job["id"]] = {

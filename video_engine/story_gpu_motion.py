@@ -8,7 +8,7 @@ does not implement skinning, rasterization or a physical GPU.
 from dataclasses import dataclass
 from struct import pack_into
 
-from .story_animation_transport import expand_compact_scene_asset_animation
+from .story_animation_transport import _validate_compact_motion_transport
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,20 +42,25 @@ def _commands(compact, dispatch_plan, lanes, max_output_bytes, max_job_bindings)
     if (type(lanes) is not int or lanes not in (4, 8, 16, 32, 64, 128, 256)
             or type(max_output_bytes) is not int or not 1 <= max_output_bytes <= 2**31):
         raise ValueError("Invalid motion GPU limits")
-    expanded = expand_compact_scene_asset_animation(compact, dispatch_plan,
-                                                     max_job_bindings=max_job_bindings)
+    packed, catalog, motions, _ = _validate_compact_motion_transport(
+        compact, dispatch_plan, max_job_bindings=max_job_bindings)
+    # Snapshot immutable shared metadata once per scene. No expanded job
+    # dictionaries, and every callback sees the same original command plan.
+    scene_commands = []
+    for scene, rows in zip(packed["scenes"], motions):
+        cast = tuple(c for c in scene["character_ids"] if c in rows)
+        scene_commands.append((cast, tuple(rows[c][1] for c in cast),
+                               tuple(catalog[rows[c][0]][0] for c in cast),
+                               tuple(catalog[rows[c][0]][1] for c in cast)))
     commands = []
     total_bytes = 0
-    packed = dispatch_plan["render_plan"]
     for job in packed["jobs"]:
-        rows = expanded["animation_jobs"].get(job["id"])
-        if not rows:
+        cast, bases, keys, fingerprints = scene_commands[job["scene_index"]]
+        if not cast:
             continue
-        cast = tuple(c for c in packed["scenes"][job["scene_index"]]["character_ids"] if c in rows)
+        local = job["scene_start_frame"]
         cmd = _MotionCommand(job["id"], job["frames"], cast,
-                             tuple(rows[c]["animation_offset_frames"] for c in cast),
-                             tuple(rows[c]["asset_key"] for c in cast),
-                             tuple(rows[c]["expected_sha256"] for c in cast), lanes)
+                             tuple(base + local for base in bases), keys, fingerprints, lanes)
         total_bytes += cmd.invocations * 4
         if total_bytes > max_output_bytes:
             raise ValueError("Motion GPU output byte budget exceeded")
