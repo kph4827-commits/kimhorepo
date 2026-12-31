@@ -6,7 +6,7 @@ This contract is suitable for a future independent compute/RTL backend; it
 does not implement skinning, rasterization or a physical GPU.
 """
 from dataclasses import dataclass
-from struct import pack_into
+from struct import Struct, pack_into
 
 from .story_animation_transport import _validate_compact_motion_transport
 
@@ -78,9 +78,15 @@ def iter_motion_gpu_commands(compact, dispatch_plan, *, lanes=32,
 def _reference(cmd):
     raw = bytearray(cmd.invocations * 4)
     count = len(cmd.offsets)
-    for frame in range(cmd.frames):
-        for character, base in enumerate(cmd.offsets):
-            pack_into("<I", raw, (frame * count + character) * 4, base + frame)
+    if count >= 8:
+        # One little-endian struct operation per frame, not per character.
+        row = Struct("<" + "I" * count)
+        for frame in range(cmd.frames):
+            row.pack_into(raw, frame * row.size, *(base + frame for base in cmd.offsets))
+    else:
+        for frame in range(cmd.frames):
+            for character, base in enumerate(cmd.offsets):
+                pack_into("<I", raw, (frame * count + character) * 4, base + frame)
     return bytes(raw)
 
 

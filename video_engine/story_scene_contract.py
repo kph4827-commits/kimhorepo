@@ -1,6 +1,7 @@
 """Versioned JSON-ready storyboard contract for downstream 3D consumers."""
 from hashlib import sha256
-from .story_continuity import _compile_story
+from .story_continuity import (_compile_story, _bounded_tuple, _valid_text,
+                               _MAX_CHARACTERS, _MAX_SCENES, _MAX_FACTS, _MAX_TEXT_CHARS)
 
 def _id(kind,text):
     return kind+"_"+sha256(text.encode("utf-8")).hexdigest()[:24]
@@ -12,9 +13,9 @@ def build_scene_contract(characters,scenes,initial_facts=(),*,include_fact_trace
     Optional trace stores initial facts once and scene deltas, not full copies.
     """
     if type(include_fact_trace) is not bool:raise ValueError("Invalid fact trace option")
-    if include_fact_trace:initial_facts=tuple(initial_facts)
-    characters=tuple(characters);scenes=tuple(scenes)
-    if len(characters)>128 or len(scenes)>512:raise ValueError("Scene contract exceeds bounds")
+    if include_fact_trace:initial_facts=_bounded_tuple(initial_facts,_MAX_FACTS,"Initial fact")
+    characters=_bounded_tuple(characters,_MAX_CHARACTERS,"Character")
+    scenes=_bounded_tuple(scenes,_MAX_SCENES,"Scene")
     story,timings=_compile_story(characters,scenes,initial_facts,collect_timing=True)
     cast_map={c:_id("character",c) for c in characters}
     timeline=[];start=0.
@@ -50,13 +51,23 @@ def replay_scene_fact_trace(contract,*,scene_ids=None,fact_keys=None,max_snapsho
         raise ValueError("Invalid scene fact contract")
     if type(max_snapshot_entries) is not int or not 1<=max_snapshot_entries<=65536:
         raise ValueError("Invalid fact snapshot budget")
+    # Export may repeat initial/updated values in final_facts; allow that
+    # second copy, while bounding the total external trace text inspected.
+    text_chars=0
+    def charge(count):
+        nonlocal text_chars
+        text_chars+=count
+        if text_chars>2*_MAX_TEXT_CHARS:raise ValueError("Fact trace text budget exceeded")
     def facts(value):
-        if not isinstance(value,dict) or len(value)>4096 or any(not isinstance(k,str) or not k.strip() or not isinstance(v,str) or not v.strip() for k,v in value.items()):
+        if not isinstance(value,dict) or len(value)>4096:
             raise ValueError("Invalid fact trace mapping")
+        for k,v in value.items():
+            if not _valid_text(k,256) or not _valid_text(v,4096):raise ValueError("Invalid fact trace mapping")
+            charge(len(k)+len(v))
         return value
     def selection(value,limit,label):
         if value is None:return None
-        if not isinstance(value,(list,tuple)) or not 1<=len(value)<=limit or any(not isinstance(v,str) or not v.strip() for v in value) or len(set(value))!=len(value):
+        if not isinstance(value,(list,tuple)) or not 1<=len(value)<=limit or any(not _valid_text(v,256) for v in value) or len(set(value))!=len(value):
             raise ValueError("Invalid "+label+" selection")
         return set(value)
     wanted=selection(scene_ids,512,"scene");keys=selection(fact_keys,128,"fact")
@@ -75,11 +86,12 @@ def replay_scene_fact_trace(contract,*,scene_ids=None,fact_keys=None,max_snapsho
         return result
     for row in scenes:
         sid=row.get("id") if isinstance(row,dict) else None
-        if not isinstance(sid,str) or not sid.strip() or sid in seen:raise ValueError("Invalid fact trace scene identity")
+        if not _valid_text(sid,256) or sid in seen:raise ValueError("Invalid fact trace scene identity")
         seen.add(sid)
         required=facts(row.get("requires"));updates=facts(row.get("updates"));clears=row.get("clears",[])
-        if not isinstance(clears,list) or len(clears)>4096 or any(not isinstance(k,str) or not k.strip() for k in clears) or len(set(clears))!=len(clears):
+        if not isinstance(clears,list) or len(clears)>4096 or any(not _valid_text(k,256) for k in clears) or len(set(clears))!=len(clears):
             raise ValueError("Invalid fact trace clears")
+        charge(sum(map(len,clears)))
         delta_count+=len(required)+len(updates)+len(clears)
         if delta_count>32768:raise ValueError("Fact trace delta budget exceeded")
         if any(state.get(k)!=v for k,v in required.items()) or any(k not in state or k in updates for k in clears):
@@ -260,10 +272,13 @@ def build_frame_scene_contract(characters,scenes,initial_facts=(),*,fps=24,inclu
     Dialogue intervals remain null if unknown; a known sub-frame cue may
     have zero frame duration but its exact seconds are retained.
     """
-    from math import floor
+    from math import floor, isfinite
     if type(fps) is not int or not 1<=fps<=120:raise ValueError("Invalid frame rate")
     result=build_scene_contract(characters,scenes,initial_facts,include_fact_trace=include_fact_trace)
-    def frame(t):return floor(t*fps+.5)
+    def frame(t):
+        scaled=float(t)*fps
+        if not isfinite(scaled):raise ValueError("Frame timeline exceeds numeric bounds")
+        return floor(scaled+.5)
     for scene in result["scenes"]:
         first,last=frame(scene["start_seconds"]),frame(scene["end_seconds"])
         if last<=first:raise ValueError("Scene has no frames at requested rate")

@@ -5,8 +5,21 @@ implementations or use the shared modules after integration. Outputs keep
 the original frame-major u32le ABI and exact outer batch verification.
 """
 from dataclasses import dataclass
-from struct import iter_unpack
+from struct import Struct, iter_unpack
 from .story_gpu_motion_native import NativeMotionBackend
+
+def _matches_motion_buffer(buf, offsets):
+    """Exact frame-major u32le comparison; no full reference buffer allocation."""
+    count = len(offsets)
+    if count < 8:
+        return not any(v != offsets[i % count] + i // count
+                       for i, (v,) in enumerate(iter_unpack("<I", buf)))
+    # For wide casts, unpack a complete frame at once. Still compare every
+    # value and stop at the first wrong frame, using only O(cast) scratch.
+    row = Struct("<" + "I" * count)
+    return all(actual == tuple(base + frame for base in offsets)
+               for frame, actual in enumerate(row.iter_unpack(buf)))
+
 
 @dataclass(frozen=True,slots=True)
 class MotionSimtStats:
@@ -100,7 +113,7 @@ class SimtMotionBackend:
                 raise ValueError("Invalid SIMT motion dispatch report")
             # A direct caller must receive verified values even with caching and
             # selected execution disabled; metadata alone cannot authenticate data.
-            if any(v!=offsets[i%count]+i//count for i,(v,) in enumerate(iter_unpack("<I",buf))):
+            if not _matches_motion_buffer(buf, offsets):
                 raise ValueError("Invalid SIMT motion backend buffer")
             if self.reuse_identical or self.reuse_prefix:cache[key]=buf
             result.append(buf[:requested]);wg+=groups;active+=size//4;padded+=groups*lanes-size//4

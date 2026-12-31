@@ -151,3 +151,21 @@ class StorySimtTests(unittest.TestCase):
         oversized=dict(cmd,character_ids=["x"*257]*len(cmd["offsets"]))
         with self.assertRaises(ValueError):backend.submit_batch([cmd,oversized])
         self.assertEqual(calls,[1])
+
+    def test_wide_cast_row_verification_and_reference_exact(self):
+        from video_engine.story_gpu_motion import _MotionCommand, _reference
+        for n in (1,7,8,32,128):
+            for frames in (1,24):
+                with self.subTest(cast=n,frames=frames):
+                    offsets=tuple(99000+i for i in range(n));cast=tuple(f"c{i}" for i in range(n))
+                    cmd=_MotionCommand("wide",frames,cast,offsets,(),(),32)
+                    expected=struct.pack("<"+"I"*(n*frames),*(base+frame for frame in range(frames) for base in offsets))
+                    self.assertEqual(_reference(cmd),expected)
+                    self.assertEqual(SimtMotionBackend(add,dispatcher=dispatch)(cmd.wire()),expected)
+                    for index in (0,len(expected)-1):
+                        def corrupt(*a,**kw):
+                            result=dispatch(*a,**kw);data=bytearray(result.buffer);data[index]^=1;result.buffer=bytes(data);return result
+                        backend=SimtMotionBackend(add,dispatcher=corrupt,reuse_prefix=True)
+                        with self.assertRaisesRegex(ValueError,"backend buffer"):
+                            backend(cmd.wire())
+                        self.assertIsNone(backend.last_stats)
