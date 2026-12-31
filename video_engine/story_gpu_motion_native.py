@@ -28,7 +28,7 @@ class NativeMotionBackend:
             self._batch_kernel.restype = ctypes.c_int
 
     @staticmethod
-    def _normalize(command):
+    def _normalize(command, *, min_frames=2):
         if (not isinstance(command, dict) or type(command.get("schema_version")) is not int
                 or command["schema_version"] != 1
                 or command.get("kernel") != "kimho_motion_frame_u32le_v1"):
@@ -36,7 +36,7 @@ class NativeMotionBackend:
         frames, offsets = command.get("frames"), command.get("offsets")
         workgroup, groups = command.get("workgroup_size"), command.get("group_counts")
         cast = command.get("character_ids")
-        if (type(frames) is not int or not 2 <= frames <= 24
+        if (min_frames not in (1,2) or type(frames) is not int or not min_frames <= frames <= 24
                 or not isinstance(offsets, list) or not 1 <= len(offsets) <= 128
                 or any(type(v) is not int or not 0 <= v <= 100001-frames for v in offsets)
                 or not isinstance(cast, list) or len(cast) != len(offsets)

@@ -1,0 +1,62 @@
+import struct
+from types import SimpleNamespace
+import unittest
+import test_story_gpu_motion as fixtures
+from video_engine.story_gpu_motion import iter_motion_gpu_commands,iter_motion_gpu_buffers
+from video_engine.story_gpu_motion_batch import iter_motion_gpu_batch_buffers
+from video_engine.story_gpu_motion_simt import SimtMotionBackend
+
+def add(op,a,b,*,mask,prior):
+    assert op=="add"
+    return tuple(x+y if m else p for x,y,m,p in zip(a,b,mask,prior))
+
+def dispatch(op,n,operand_at,*,executor,verifier,lanes,max_output_bytes,workers):
+    values=[]
+    for start in range(0,n,lanes):
+        count=min(lanes,n-start);pairs=[operand_at(i) for i in range(start,start+count)]
+        a,b=zip(*(pairs+[(0,0)]*(lanes-count)))
+        v=executor(op,a,b,mask=(1,)*count+(0,)*(lanes-count),prior=(0,)*lanes)
+        values.extend(v[:count])
+    groups=(n+lanes-1)//lanes
+    return SimpleNamespace(buffer=struct.pack("<"+"I"*n,*values),max_inflight=min(workers,groups),
+        plan=SimpleNamespace(invocations=n,lanes=lanes,groups=groups,padded_lanes=groups*lanes-n,output_bytes=n*4))
+
+class StorySimtTests(unittest.TestCase):
+    def setUp(self):
+        self.fixture=fixtures.StoryGpuMotionTests();self.fixture.setUp()
+        self.compact=self.fixture.compact;self.plan=self.fixture.f.dispatch
+
+    def test_existing_motion_batch_exact_and_stats(self):
+        backend=SimtMotionBackend(add,dispatcher=dispatch,workers=2)
+        rows=list(iter_motion_gpu_batch_buffers(self.compact,self.plan,lanes=8,submit_batch=backend.submit_batch,max_batch_jobs=6))
+        ref=list(iter_motion_gpu_buffers(self.compact,self.plan,lanes=8))
+        self.assertEqual([r["buffer"] for r in rows],[r["buffer"] for r in ref])
+        self.assertEqual((backend.last_stats.commands,backend.last_stats.workgroups,backend.last_stats.active_lanes,
+                          backend.last_stats.padded_lanes,backend.last_stats.output_bytes),(6,12,72,24,288))
+
+    def test_late_invalid_command_no_dispatch(self):
+        called=[]
+        def record(*a,**kw):called.append(1);return dispatch(*a,**kw)
+        backend=SimtMotionBackend(add,dispatcher=record)
+        cmd=next(iter_motion_gpu_commands(self.compact,self.plan,lanes=8))
+        with self.assertRaises(ValueError):backend.submit_batch([cmd,dict(cmd,output_bytes=1)])
+        self.assertEqual(called,[]);self.assertIsNone(backend.last_stats)
+        with self.assertRaisesRegex(ValueError,"budget"):
+            SimtMotionBackend(add,dispatcher=record,max_batch_bytes=4).submit_batch([cmd])
+        self.assertEqual(called,[])
+
+    def test_outer_verification_rejects_wrong_values(self):
+        def corrupt(*a,**kw):
+            r=dispatch(*a,**kw);r.buffer=b"\0"*len(r.buffer);return r
+        backend=SimtMotionBackend(add,dispatcher=corrupt)
+        with self.assertRaisesRegex(ValueError,"backend buffer"):
+            list(iter_motion_gpu_batch_buffers(self.compact,self.plan,submit_batch=backend.submit_batch))
+
+    def test_one_frame_tail_and_legacy_native_limit(self):
+        from video_engine.story_gpu_motion_native import NativeMotionBackend
+        cmd=next(iter_motion_gpu_commands(self.compact,self.plan,lanes=8))
+        tail=dict(cmd,frames=1,active_invocations=len(cmd["offsets"]),output_bytes=4*len(cmd["offsets"]),group_counts=[1,1,1])
+        with self.assertRaises(ValueError):NativeMotionBackend._normalize(tail)
+        backend=SimtMotionBackend(add,dispatcher=dispatch)
+        self.assertEqual(backend(tail),struct.pack("<"+"I"*len(tail["offsets"]),*tail["offsets"]))
+        self.assertEqual(backend.last_stats.padded_lanes,8-len(tail["offsets"]))
