@@ -909,7 +909,7 @@ def plan_segmented_contact_effects(contract,windows,*,radius=.12,max_events=64,d
     return {"schema_version":1,"fps":contacts["fps"],"frames":contacts["frames"],"checked_pairs":contacts["checked_pairs"],"audio_events":audio,"vfx_events":vfx}
 
 
-def sample_contact_particle_window(plan,start_frame,end_frame_exclusive,*,particles_per_event=8,speed=3.,gravity=9.81,max_particles=512,speed_variation=0.,world_transform=None,gravity_axis="z",gravity_space="local",launch_drag=0.,max_particle_life_frames=None,max_window_frames=24,adaptive_particle_count=False,floor_z=None,floor_restitution=.25,floor_friction=0.):
+def sample_contact_particle_window(plan,start_frame,end_frame_exclusive,*,particles_per_event=8,speed=3.,gravity=9.81,max_particles=512,speed_variation=0.,world_transform=None,gravity_axis="z",gravity_space="local",launch_drag=0.,max_particle_life_frames=None,max_window_frames=24,adaptive_particle_count=False,floor_z=None,floor_restitution=.25,floor_friction=0.,floor_bounces=1):
     """Sample original contact sparks for a bounded half-open render window.
 
     Validate events and calculate stable golden-angle directions once per
@@ -922,7 +922,9 @@ def sample_contact_particle_window(plan,start_frame,end_frame_exclusive,*,partic
     Optional floor_z enables a single analytic rebound followed by rest on a
     Z-up floor (world-space gravity for transformed assets, no launch drag).
     floor_friction reduces tangential velocity only after first contact;
-    zero preserves ballistic X/Y, one stops sliding. This is a single-impact model.
+    zero preserves ballistic X/Y, one stops sliding. Opt-in floor_bounces
+    permits up to eight analytic rebounds and applies friction at each impact.
+    The default one-impact result remains unchanged.
     max_particle_life_frames optionally shortens each effect and its fade.
     Opt-in adaptive_particle_count scales density with authored intensity,
     selecting evenly spaced stable particle IDs within the full direction set.
@@ -945,6 +947,7 @@ def sample_contact_particle_window(plan,start_frame,end_frame_exclusive,*,partic
     if gravity_space not in ("local","world"):raise ValueError("Invalid gravity space")
     if type(floor_restitution) not in (int,float) or not isfinite(floor_restitution) or not 0<=floor_restitution<=1:raise ValueError("Invalid floor restitution")
     if type(floor_friction) not in (int,float) or not isfinite(floor_friction) or not 0<=floor_friction<=1 or (floor_friction and floor_z is None):raise ValueError("Invalid floor friction")
+    if type(floor_bounces) is not int or not 1<=floor_bounces<=8 or (floor_bounces!=1 and floor_z is None):raise ValueError("Invalid particle floor bounce count")
     if floor_z is not None and (type(floor_z) not in (int,float) or not isfinite(floor_z) or abs(floor_z)>1000000 or gravity_axis!="z" or (world_transform is not None and gravity_space!="world") or launch_drag!=0):raise ValueError("Invalid particle floor policy")
     gravity_index=("x","y","z").index(gravity_axis)
     transform=None
@@ -1038,14 +1041,29 @@ def sample_contact_particle_window(plan,start_frame,end_frame_exclusive,*,partic
                             rebound=floor_restitution*root
                         elif vz<0:hit=height/-vz;rebound=-floor_restitution*vz
                         else:hit=float("inf");rebound=0.
-                        floor_hits[key]=(hit,rebound)
-                    hit,rebound=floor_hits[key]
+                        # Precompute finite impact segments once per particle.
+                        # Each entry holds absolute time, vertical speed, the
+                        # integrated tangential travel time, and velocity factor.
+                        segments=[(hit,rebound,hit,1-floor_friction)]
+                        for _ in range(floor_bounces-1):
+                            if not gravity or rebound<=1e-12:break
+                            dt=2*rebound/gravity
+                            hit+=dt
+                            integral=segments[-1][2]+segments[-1][3]*dt
+                            rebound*=floor_restitution
+                            segments.append((hit,rebound,integral,segments[-1][3]*(1-floor_friction)))
+                        floor_hits[key]=segments
+                    segments=floor_hits[key]
+                    hit,rebound,integral,factor=segments[0]
                     if t>=hit:
+                        for next_hit in segments[1:]:
+                            if t<next_hit[0]:break
+                            hit,rebound,integral,factor=next_hit
                         elapsed=t-hit;point[2]=floor_z+max(0.,rebound*elapsed-.5*gravity*elapsed*elapsed)
                         if floor_friction:
-                            # Interpolate along the original launch ray in
-                            # world coordinates, preserving the hit point.
-                            effective_travel=velocity_radius*(hit+(1-floor_friction)*elapsed)
+                            # Integrate piecewise tangential damping, without
+                            # accumulating error between independent windows.
+                            effective_travel=velocity_radius*(integral+factor*elapsed)
                             for j in range(2):
                                 k,scale=transform[0][j] if transform is not None else (j,1.)
                                 point[j]=(pos[k]+effective_travel*delta[k])*scale+(transform[1][j] if transform is not None else 0.)
@@ -1055,11 +1073,11 @@ def sample_contact_particle_window(plan,start_frame,end_frame_exclusive,*,partic
     return {"schema_version":1,"fps":fps,"start_frame":start_frame,"end_frame_exclusive":end_frame_exclusive,"particle_frames":samples}
 
 
-def sample_contact_particles(plan,frame,*,particles_per_event=8,speed=3.,gravity=9.81,max_particles=512,speed_variation=0.,world_transform=None,gravity_axis="z",gravity_space="local",launch_drag=0.,max_particle_life_frames=None,adaptive_particle_count=False,floor_z=None,floor_restitution=.25,floor_friction=0.):
+def sample_contact_particles(plan,frame,*,particles_per_event=8,speed=3.,gravity=9.81,max_particles=512,speed_variation=0.,world_transform=None,gravity_axis="z",gravity_space="local",launch_drag=0.,max_particle_life_frames=None,adaptive_particle_count=False,floor_z=None,floor_restitution=.25,floor_friction=0.,floor_bounces=1):
     """Sample one frame through the same window sampler."""
     if type(frame) is not int:raise ValueError("Invalid contact particle sampling settings")
     return sample_contact_particle_window(plan,frame,frame+1,particles_per_event=particles_per_event,
-        speed=speed,gravity=gravity,max_particles=max_particles,speed_variation=speed_variation,world_transform=world_transform,gravity_axis=gravity_axis,gravity_space=gravity_space,launch_drag=launch_drag,max_particle_life_frames=max_particle_life_frames,adaptive_particle_count=adaptive_particle_count,floor_z=floor_z,floor_restitution=floor_restitution,floor_friction=floor_friction)["particle_frames"][0]
+        speed=speed,gravity=gravity,max_particles=max_particles,speed_variation=speed_variation,world_transform=world_transform,gravity_axis=gravity_axis,gravity_space=gravity_space,launch_drag=launch_drag,max_particle_life_frames=max_particle_life_frames,adaptive_particle_count=adaptive_particle_count,floor_z=floor_z,floor_restitution=floor_restitution,floor_friction=floor_friction,floor_bounces=floor_bounces)["particle_frames"][0]
 
 
 def summarize_contact_particle_bounds(window,*,padding=0.,include_peak_opacity=False,include_opacity_envelopes=False,max_window_frames=24):
