@@ -47,12 +47,13 @@ def _record_action_static_span(window,end_exclusive,cap):
         window["static_repair_spans"].append([end_exclusive-1-run,end_exclusive])
 
 
-def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2160,expected_fps=None,tolerance_ms=1.,av_tolerance_ms=None,require_audio=True,vfr_gap_limits=None,reference_timestamps=None,relative_timestamps=True,luminance=False,regions=None,region_active_thresholds=None,region_motion_windows=None,hold_ranges=None,max_hold_change=.003,max_frames=None,max_decoded_rgb_bytes=None,seam_boundaries=None,max_seam_change=.08,seam_boundary_limits=None,seam_context_pairs=0,max_seam_context_ratio=None,seam_boundary_context_limits=None,scene_motion_windows=None,scene_static_thresholds=None,scene_action_windows=None,include_static_span=False,static_span_limit=None,action_static_span_limit=None,include_highlights=False,highlight_fraction_limit=None,include_dark_span=False):
+def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2160,expected_fps=None,tolerance_ms=1.,av_tolerance_ms=None,require_audio=True,vfr_gap_limits=None,reference_timestamps=None,relative_timestamps=True,luminance=False,regions=None,region_active_thresholds=None,region_motion_windows=None,hold_ranges=None,max_hold_change=.003,max_frames=None,max_decoded_rgb_bytes=None,seam_boundaries=None,max_seam_change=.08,seam_boundary_limits=None,seam_context_pairs=0,max_seam_context_ratio=None,seam_boundary_context_limits=None,scene_motion_windows=None,scene_static_thresholds=None,scene_action_windows=None,include_static_span=False,static_span_limit=None,action_static_span_limit=None,include_highlights=False,highlight_fraction_limit=None,include_dark_span=False,dark_span_limit=None):
     """Inspect a full video; optional budget limits RGB payload processed by metrics.
     include_static_span returns inclusive zero-based global freeze bounds in the
     existing one-pass report (earliest tie); no second decode is needed.
     """
     if type(include_static_span) is not bool:raise ValueError("Invalid static span setting")
+    if dark_span_limit is not None and (not luminance or type(dark_span_limit) is not int or not 1<=dark_span_limit<=256):raise ValueError("Invalid dark span limit")
     if static_span_limit is not None and (type(static_span_limit) is not int or not 1<=static_span_limit<=256):raise ValueError("Invalid static span limit")
     if action_static_span_limit is not None and (type(action_static_span_limit) is not int or not 1<=action_static_span_limit<=32 or scene_action_windows is None):raise ValueError("Invalid action static span limit")
     if max_frames is not None and (type(max_frames) is not int or max_frames<2):raise ValueError("Invalid inspection frame limit")
@@ -113,7 +114,7 @@ def inspect_mp4(path,*,static_threshold=.003,cut_threshold=.32,max_pixels=3840*2
     if type(include_highlights) is not bool or (include_highlights and not luminance):raise ValueError("Highlight metrics require luminance inspection")
     if highlight_fraction_limit is not None and not (luminance and include_highlights):raise ValueError("Highlight fraction limit requires highlight inspection")
     if type(include_dark_span) is not bool or (include_dark_span and not luminance):raise ValueError("Dark span requires luminance diagnostics")
-    luma=LuminanceAccumulator(include_highlights=include_highlights,highlight_fraction_limit=highlight_fraction_limit,include_dark_span=include_dark_span) if luminance else None
+    luma=LuminanceAccumulator(include_highlights=include_highlights,highlight_fraction_limit=highlight_fraction_limit,include_dark_span=include_dark_span,dark_span_limit=dark_span_limit) if luminance else None
     _validate_region_thresholds(regions,region_active_thresholds)
     _validate_region_motion_windows(regions,region_motion_windows,max_frames)
     regional=RegionDifferenceAccumulator(regions,active_thresholds=region_active_thresholds,windows=region_motion_windows) if regions is not None else None
@@ -468,7 +469,7 @@ def _delivery_scene_cuts(review,frames,fps):
     if cursor!=frames:raise ValueError("Incomplete delivery scene review")
     return cuts
 
-def validate_render_delivery(path,*,width,height,frames,fps,max_dark_fraction=0.,max_flicker_candidates=0,regions=None,region_active_thresholds=None,region_motion_windows=None,hold_ranges=None,max_hold_change=.003,max_longest_static_pairs=None,max_decoded_rgb_bytes=None,min_region_active_fraction=None,max_region_active_fraction=None,max_candidate_cut_fraction=None,seam_boundaries=None,max_seam_change=.08,av_tolerance_ms=None,seam_boundary_limits=None,seam_context_pairs=0,max_seam_context_ratio=None,seam_boundary_context_limits=None,scene_review=None,scene_motion_limits=None,include_static_span=False,static_span_limit=None,action_static_span_limit=None,max_highlight_fraction=None,max_highlight_run_frames=0,max_highlight_total_frames=None,max_dark_run_frames=None):
+def validate_render_delivery(path,*,width,height,frames,fps,max_dark_fraction=0.,max_flicker_candidates=0,regions=None,region_active_thresholds=None,region_motion_windows=None,hold_ranges=None,max_hold_change=.003,max_longest_static_pairs=None,max_decoded_rgb_bytes=None,min_region_active_fraction=None,max_region_active_fraction=None,max_candidate_cut_fraction=None,seam_boundaries=None,max_seam_change=.08,av_tolerance_ms=None,seam_boundary_limits=None,seam_context_pairs=0,max_seam_context_ratio=None,seam_boundary_context_limits=None,scene_review=None,scene_motion_limits=None,include_static_span=False,static_span_limit=None,action_static_span_limit=None,max_highlight_fraction=None,max_highlight_run_frames=0,max_highlight_total_frames=None,max_dark_run_frames=None,dark_span_limit=None):
     """Check actual decoded delivery against a requested CFR video format."""
     if type(include_static_span) is not bool:raise ValueError("Invalid static span setting")
     from math import isfinite
@@ -487,6 +488,9 @@ def validate_render_delivery(path,*,width,height,frames,fps,max_dark_fraction=0.
     if max_candidate_cut_fraction is not None and (type(max_candidate_cut_fraction) not in (int,float) or not isfinite(max_candidate_cut_fraction) or not 0<=max_candidate_cut_fraction<=1):raise ValueError("Invalid cut fraction limit")
     options={} if max_decoded_rgb_bytes is None else {"max_decoded_rgb_bytes":max_decoded_rgb_bytes}
     if max_dark_run_frames is not None:options["include_dark_span"]=True
+    if dark_span_limit is not None:
+        if type(dark_span_limit) is not int or not 1<=dark_span_limit<=256:raise ValueError("Invalid dark span limit")
+        options["dark_span_limit"]=dark_span_limit
     if max_highlight_fraction is not None:options.update(include_highlights=True,highlight_fraction_limit=max_highlight_fraction)
     if av_tolerance_ms is not None:
         if type(av_tolerance_ms) not in (int,float) or not isfinite(av_tolerance_ms) or av_tolerance_ms<0:raise ValueError("Invalid AV boundary tolerance")

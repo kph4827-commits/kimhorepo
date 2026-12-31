@@ -113,7 +113,7 @@ def temporal_gate(report, *, max_static_fraction=.85, max_static_pairs=12,
 
 class LuminanceAccumulator:
     """Incremental global luminance diagnostics for shared decode pipelines."""
-    def __init__(self,*,dark_threshold=.025,flicker_threshold=.18,include_highlights=False,highlight_fraction_limit=None,include_dark_span=False):
+    def __init__(self,*,dark_threshold=.025,flicker_threshold=.18,include_highlights=False,highlight_fraction_limit=None,include_dark_span=False,dark_span_limit=None):
         if any(type(v) not in (int,float) or not isfinite(v) or not 0<=v<=1 for v in (dark_threshold,flicker_threshold)) or flicker_threshold==0:
             raise ValueError("Invalid luminance threshold")
         if type(include_highlights) is not bool:raise ValueError("Invalid highlight measurement setting")
@@ -122,6 +122,9 @@ class LuminanceAccumulator:
         self.longest_highlight_span=None
         if type(include_dark_span) is not bool:raise ValueError("Invalid dark span setting")
         self.include_dark_span=include_dark_span;self.longest_dark_span=None
+        if dark_span_limit is not None and (type(dark_span_limit) is not int or not 1<=dark_span_limit<=256):
+            raise ValueError("Invalid dark span limit")
+        self.dark_span_limit=dark_span_limit;self.dark_spans=[];self.dark_span_count=0
         self.dark_threshold=dark_threshold;self.flicker_threshold=flicker_threshold
         self.include_highlights=include_highlights;self.peak_highlight_fraction=0.;self.peak_highlight_frame=0
         self.count=self.dark=self.longest=self.run=self.flicker=0
@@ -162,7 +165,12 @@ class LuminanceAccumulator:
             if self.run>self.longest:
                 self.longest=self.run
                 if self.include_dark_span:self.longest_dark_span=(self.count-self.run,self.count)
-        else:self.run=0
+        else:
+            if self.run and self.dark_span_limit is not None:
+                self.dark_span_count+=1
+                if len(self.dark_spans)<self.dark_span_limit:
+                    self.dark_spans.append((self.count-1-self.run,self.count-1))
+            self.run=0
         if self.previous is not None:
             delta=level-self.previous
             if self.prior_delta is not None and delta*self.prior_delta<0 and min(abs(delta),abs(self.prior_delta))>=self.flicker_threshold:self.flicker+=1
@@ -174,6 +182,10 @@ class LuminanceAccumulator:
         result={"frames":self.count,"dark_frames":self.dark,"longest_dark_run":self.longest,
                 "alternating_brightness_candidates":self.flicker,"dark_fraction":self.dark/self.count}
         if self.include_dark_span:result["longest_dark_span"]=self.longest_dark_span
+        if self.dark_span_limit is not None:
+            spans=list(self.dark_spans);count=self.dark_span_count+bool(self.run)
+            if self.run and len(spans)<self.dark_span_limit:spans.append((self.count-self.run,self.count))
+            result.update(dark_spans=spans,dark_span_count=count,dark_spans_truncated=count>len(spans))
         if self.include_highlights:result.update(peak_highlight_fraction=self.peak_highlight_fraction,peak_highlight_frame=self.peak_highlight_frame,highlight_luma_threshold=250)
         if self.highlight_fraction_limit is not None:result.update(highlight_frames=self.highlight_frames,longest_highlight_run=self.longest_highlight_run,longest_highlight_span=self.longest_highlight_span)
         return result
