@@ -40,3 +40,13 @@ class CameraTests(unittest.TestCase):
             with self.assertRaises(ValueError):project_camera_triangles([inside],32,32,**bad)
         with self.assertRaises(ValueError):
             project_camera_triangles([inside,{"vertices":[(float("nan"),0,1)]*3,"rgb":(0,0,0)}],32,32)
+
+    def test_oversized_records_and_malformed_geometry_rejected(self):
+        oversized={"vertices":[(0,0,2),(1,0,2),(0,1,2)],"rgb":(0,0,0)}
+        oversized.update({str(i):0 for i in range(10000)})
+        for fn in (project_camera_triangles,rasterize_tiles):
+            with self.assertRaises(ValueError):fn([oversized],16,16)
+        for v in (float("inf"),float("nan"),10**100,True):
+            bad={"vertices":[(v,0,2),(1,0,2),(0,1,2)],"rgb":(0,0,0)}
+            with self.assertRaises(ValueError):project_camera_triangles([bad],16,16)
+            with self.assertRaises(ValueError):rasterize_tiles([bad],16,16)

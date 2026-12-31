@@ -50,7 +50,7 @@ def project_camera_triangles(triangles,width,height,*,fov_y=60.0,near=0.1,far=10
     # Prevalidate all triangles before clipping.
     prepared=[]
     for tr in triangles:
-        if not isinstance(tr,dict) or set(tr) not in ({"vertices","rgb"},{"vertices","vertex_rgb"}):
+        if not isinstance(tr,dict) or len(tr)!=2 or set(tr) not in ({"vertices","rgb"},{"vertices","vertex_rgb"}):
             raise ValueError("Invalid camera triangle")
         vv=tr["vertices"]
         if (not isinstance(vv,(tuple,list)) or len(vv)!=3 or any(

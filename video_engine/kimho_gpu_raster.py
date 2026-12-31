@@ -55,7 +55,7 @@ def rasterize_tiles(triangles,width,height,*,tile_size=8,background=(0,0,0),
     bins=[[] for _ in range(cols*rows)]
     budget=refs=valid=0
     for tri in triangles:
-        if not isinstance(tri,dict) or set(tri) not in ({"vertices","rgb"},{"vertices","vertex_rgb"}):
+        if not isinstance(tri,dict) or len(tri)!=2 or set(tri) not in ({"vertices","rgb"},{"vertices","vertex_rgb"}):
             raise ValueError("Invalid raster triangle")
         vertices=tri["vertices"]
         if "rgb" in tri:color=_color(tri["rgb"]);gradient=None
@@ -65,7 +65,7 @@ def rasterize_tiles(triangles,width,height,*,tile_size=8,background=(0,0,0),
             gradient=tuple(_color(row) for row in rgb);color=None
         if (not isinstance(vertices,(list,tuple)) or len(vertices)!=3 or any(
             not isinstance(v,(list,tuple)) or len(v)!=3 or any(type(q) is not int for q in v)
-            or abs(v[0])>32768 or abs(v[1])>32768 or not 0<=v[2]<=65535 for v in vertices)):
+            or not -32768<=v[0]<=32768 or not -32768<=v[1]<=32768 or not 0<=v[2]<=65535 for v in vertices)):
             raise ValueError("Invalid raster vertex")
         a,b,c=map(tuple,vertices);area=_edge(a,b,c[0],c[1])
         if not area:continue
