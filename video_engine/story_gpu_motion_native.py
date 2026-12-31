@@ -18,8 +18,17 @@ class NativeMotionBackend:
             ctypes.c_uint32, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint8),
             ctypes.c_size_t)
         self._kernel.restype = ctypes.c_int
+        # Older shared libraries keep supporting single commands.
+        self._batch_kernel = getattr(self._library, "kimho_motion_batch_v1", None)
+        if self._batch_kernel is not None:
+            self._batch_kernel.argtypes = (
+                ctypes.POINTER(ctypes.c_uint32), ctypes.c_size_t,
+                ctypes.POINTER(ctypes.c_uint32), ctypes.c_size_t,
+                ctypes.POINTER(ctypes.c_uint8), ctypes.c_size_t)
+            self._batch_kernel.restype = ctypes.c_int
 
-    def __call__(self, command):
+    @staticmethod
+    def _normalize(command):
         if (not isinstance(command, dict) or type(command.get("schema_version")) is not int
                 or command["schema_version"] != 1
                 or command.get("kernel") != "kimho_motion_frame_u32le_v1"):
@@ -47,9 +56,41 @@ class NativeMotionBackend:
                 or type(command.get("output_bytes")) is not int
                 or command["output_bytes"] != active*4):
             raise ValueError("Invalid motion native output bounds")
+        return offsets, frames, lanes, groups[0], active*4
+
+    def __call__(self, command):
+        offsets, frames, lanes, groups, size = self._normalize(command)
         source = (ctypes.c_uint32 * len(offsets))(*offsets)
-        output = (ctypes.c_uint8 * (active*4))()
-        status = self._kernel(source, len(offsets), frames, lanes, groups[0], output, len(output))
+        output = (ctypes.c_uint8 * size)()
+        status = self._kernel(source, len(offsets), frames, lanes, groups, output, len(output))
         if status != 0:
             raise ValueError("Native motion kernel rejected command: " + str(status))
         return bytes(output)
+
+    def submit_batch(self, commands):
+        """One native call for up to 256 validated, independent commands."""
+        if self._batch_kernel is None:
+            raise NotImplementedError("Native motion library has no batch ABI")
+        if not isinstance(commands,(tuple,list)) or not 1<=len(commands)<=256:
+            raise ValueError("Invalid native motion batch size")
+        offsets,descriptors,sizes=[],[],[]
+        total=0
+        for cmd in commands:
+            row,frames,lanes,groups,size=self._normalize(cmd)
+            offsets.extend(row)
+            descriptors.extend((len(row),frames,lanes,groups))
+            sizes.append(size)
+            total+=size
+        source=(ctypes.c_uint32*len(offsets))(*offsets)
+        desc=(ctypes.c_uint32*len(descriptors))(*descriptors)
+        output=(ctypes.c_uint8*total)()
+        status=self._batch_kernel(source,len(offsets),desc,len(descriptors),output,total)
+        if status!=0:
+            raise ValueError("Native motion batch rejected: "+str(status))
+        raw=bytes(output)
+        result=[]
+        start=0
+        for size in sizes:
+            result.append(raw[start:start+size])
+            start+=size
+        return result
