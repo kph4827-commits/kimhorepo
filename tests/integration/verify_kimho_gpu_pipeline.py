@@ -1,4 +1,4 @@
-"""Cross-role 154 smoke: C99 ALU -> bounded grid -> story motion -> tensor -> raster -> real MP4.
+"""Cross-role 156 smoke: C99 ALU -> bounded grid -> story motion -> tensor -> raster -> real MP4.
 
 Run with the five role source roots and prior engine modules on PYTHONPATH.
 The story uses synthetic verified-shape motion metadata; it does not load GLBs
@@ -13,11 +13,11 @@ import subprocess
 import tracemalloc
 from PIL import Image
 from video_engine.kimho_gpu_core import NativeU32Core,execute_u32,encode_instruction,execute_program_u32
-from video_engine.kimho_gpu_scheduler import dispatch_u32_grid,contiguous_u32_transactions
-from video_engine.kimho_gpu_tensor import matmul_i8
+from video_engine.kimho_gpu_scheduler import dispatch_u32_grid,dispatch_u32_program_grid,contiguous_u32_transactions
+from video_engine.kimho_gpu_tensor import matmul_i8_requantized
 from video_engine.kimho_gpu_raster import rasterize_tiles
 from video_engine.story_gpu_motion_simt import SimtMotionBackend
-from video_engine.story_gpu_motion import iter_motion_gpu_buffers
+from video_engine.story_gpu_motion import iter_motion_gpu_buffers,iter_motion_gpu_commands
 from video_engine.story_gpu_motion_batch import iter_motion_gpu_batch_buffers
 from video_engine.story_continuity import Scene
 from video_engine.storyboard import Shot
@@ -82,23 +82,51 @@ def run(core_source):
         values=struct.unpack("<48I",b"".join(r["buffer"] for r in rows))
         assert values==tuple(x for f in range(24) for x in (f,f+20))
         print("Native story motion:",backend.last_stats,flush=True)
-        out_frames=[];unique=set();candidates=coverage=0
+        # Reuse a longer story command for two shorter prefixes, without
+        # changing the existing scene-batch format or output order.
+        cmd=next(iter_motion_gpu_commands(compact,dispatch,lanes=8))
+        def prefix(frames):
+            n=len(cmd["offsets"])*frames
+            return dict(cmd,frames=frames,active_invocations=n,output_bytes=n*4,
+                        group_counts=[(n+7)//8,1,1])
+        requests=[prefix(2),prefix(11),prefix(1)]
+        pref=SimtMotionBackend(native,verifier=execute_u32,workers=2,reuse_prefix=True)
+        assert pref.submit_batch(requests)==backend.submit_batch(requests)
+        assert pref.last_stats.reused_commands==2
+        print("Story prefix integration:",pref.last_stats,flush=True)
+        # Fused program maps each motion index to x=v+8 in one workgroup run.
+        code=[encode_instruction("add",3,0,1),encode_instruction("mul",4,3,2),encode_instruction("shr",5,4,6)]
+        mapped=dispatch_u32_program_grid(code,len(values),lambda i:(values[i],8,2,0,0,0,1,0),
+            executor=lambda w,b,mask:native.execute_program(w,b,mask=mask,verify=False),
+            verifier=execute_program_u32,output_register=5,lanes=8,workers=2)
+        xs=struct.unpack("<48I",mapped.buffer)
+        assert xs==tuple(v+8 for v in values)
+        print("Fused program integration:",mapped.plan.groups,"groups,",mapped.plan.output_bytes,"bytes",flush=True)
+        out_frames=[];unique=set();candidates=coverage=skipped=0
         for frame in range(24):
             v0,v1=values[2*frame:2*frame+2]
             # Quantized linear coordinate transform by the independent tensor kernel.
-            tensor=matmul_i8(bytes((v0,1,v1,1)),bytes((1,0,8,12)),m=2,k=2,n=2,tile_rows=1,tile_columns=1)
-            x0,y0,x1,y1=struct.unpack("<4i",tensor.buffer)
-            assert (x0,x1)==(v0+8,v1+8)
+            tensor=matmul_i8_requantized(bytes((v0,1,v1,1)),bytes((1,0,0,8,12,0)),
+                m=2,k=2,n=3,tile_rows=1,tile_columns=1,shift=0,skip_zero_tiles=True)
+            x0,y0,z0,x1,y1,z1=struct.unpack("6b",tensor.buffer)
+            assert (x0,x1)==xs[2*frame:2*frame+2] and (z0,y0,z1,y1)==(0,12,0,12)
+            skipped+=tensor.skipped_tiles
             triangles=[]
             for x,y,color,z in ((x0,y0+10,(60,210,250),200),(x1,y1+28,(245,138,35),100)):
                 p=[((x+dx)*16,(y+dy)*16,z) for dx,dy in ((-3,-4),(3,-4),(3,4),(-3,4))]
-                triangles.extend(({"vertices":[p[0],p[1],p[2]],"rgb":color},{"vertices":[p[0],p[2],p[3]],"rgb":color}))
+                dark=tuple(c//2 for c in color);bright=tuple(min(255,c+24) for c in color)
+                triangles.extend(({"vertices":[p[0],p[1],p[2]],"vertex_rgb":[dark,color,bright]},
+                                  {"vertices":[p[0],p[2],p[3]],"vertex_rgb":[dark,bright,color]}))
             r=rasterize_tiles(triangles,64,64,background=(32,42,56))
             assert r.depth_writes==96 and r.covered_samples==96
+            if frame==0:
+                depth=rasterize_tiles(triangles,64,64,depth_only=True)
+                assert depth.rgb==b"" and depth.depth_u32le==r.depth_u32le
             candidates+=r.candidate_pixels;coverage+=r.covered_samples
             unique.add(r.rgb)
             out_frames.append(Image.frombytes("RGB",(64,64),r.rgb).convert("RGBA").tobytes())
-        assert len(unique)==24
+        assert len(unique)==24 and skipped==48
+        print("Sparse tensor integration:",skipped,"zero tiles skipped across 24 frames; depth-only parity verified",flush=True)
         mp4=root/"compute_preview.mp4";assert encode_mp4(out_frames,mp4,64,64,24)==24
         check=validate_render_delivery(mp4,width=64,height=64,frames=24,fps=24,
                         max_dark_fraction=0,max_flicker_candidates=24,max_longest_static_pairs=0,

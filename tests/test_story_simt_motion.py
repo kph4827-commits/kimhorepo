@@ -85,3 +85,33 @@ class StorySimtTests(unittest.TestCase):
         good(cmd);self.assertIsNotNone(good.last_stats)
         with self.assertRaises(ValueError):good.submit_batch([cmd,dict(cmd,output_bytes=1)])
         self.assertIsNone(good.last_stats)
+
+    def test_prefix_reuse_longest_preserves_order_and_group_keys(self):
+        cmd=next(iter_motion_gpu_commands(self.compact,self.plan,lanes=8))
+        def resized(frames,lanes=8,offsets=None):
+            row=dict(cmd,frames=frames,workgroup_size=[lanes,1,1])
+            if offsets is not None:row["offsets"]=offsets
+            n=frames*len(row["offsets"])
+            return dict(row,active_invocations=n,output_bytes=n*4,group_counts=[(n+lanes-1)//lanes,1,1])
+        mixed=[resized(2),resized(12),resized(1),resized(6),resized(6,4),resized(2,offsets=[v+1 for v in cmd["offsets"]]),resized(12)]
+        calls=[]
+        def record(*a,**kw):calls.append(a[1]);return dispatch(*a,**kw)
+        base=SimtMotionBackend(add,dispatcher=dispatch).submit_batch(mixed)
+        backend=SimtMotionBackend(add,dispatcher=record,reuse_prefix=True)
+        self.assertEqual(backend.submit_batch(mixed),base)
+        self.assertEqual(len(calls),3);self.assertEqual(backend.last_stats.reused_commands,4)
+        self.assertEqual(backend.last_stats.output_bytes,sum(len(x) for x in base))
+        self.assertEqual(calls[0],12*len(cmd["offsets"]))
+        self.assertEqual(backend.last_stats.active_lanes,sum(calls))
+        print("Distinct-length prefix reuse: 7 logical commands ->",len(calls),"dispatches, exact ordering")
+
+    def test_prefix_invalid_late_command_and_corrupt_longest(self):
+        cmd=next(iter_motion_gpu_commands(self.compact,self.plan,lanes=8));calls=[]
+        def corrupt(*a,**kw):
+            calls.append(a[1]);r=dispatch(*a,**kw);r.buffer=b"\xff"*len(r.buffer);return r
+        backend=SimtMotionBackend(add,dispatcher=corrupt,reuse_prefix=True)
+        n=12*len(cmd["offsets"]);long=dict(cmd,frames=12,active_invocations=n,output_bytes=n*4,group_counts=[(n+7)//8,1,1])
+        with self.assertRaises(ValueError):backend.submit_batch([cmd,dict(long,output_bytes=1)])
+        self.assertEqual(calls,[])
+        with self.assertRaisesRegex(ValueError,"backend buffer"):backend.submit_batch([cmd,long])
+        self.assertEqual(calls,[n]);self.assertIsNone(backend.last_stats)

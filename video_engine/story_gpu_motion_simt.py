@@ -20,8 +20,8 @@ class MotionSimtStats:
     reused_commands:int=0
 
 class SimtMotionBackend:
-    def __init__(self,executor=None,*,dispatcher=None,verifier=None,workers=1,max_batch_bytes=1024*1024,reuse_identical=False):
-        if type(reuse_identical) is not bool:raise ValueError("Invalid SIMT reuse option")
+    def __init__(self,executor=None,*,dispatcher=None,verifier=None,workers=1,max_batch_bytes=1024*1024,reuse_identical=False,reuse_prefix=False):
+        if type(reuse_identical) is not bool or type(reuse_prefix) is not bool:raise ValueError("Invalid SIMT reuse option")
         if type(workers) is not int or not 1<=workers<=8 or type(max_batch_bytes) is not int or not 4<=max_batch_bytes<=256*128*24*4:
             raise ValueError("Invalid SIMT motion backend budget")
         if executor is None:
@@ -35,7 +35,7 @@ class SimtMotionBackend:
         self.executor=executor;self.dispatcher=dispatcher;self.verifier=verifier
         self.workers=workers;self.max_batch_bytes=max_batch_bytes;self.last_stats=None
         # Opt-in cache is scoped to one batch only; reused buffers are immutable.
-        self.reuse_identical=reuse_identical
+        self.reuse_identical=reuse_identical;self.reuse_prefix=reuse_prefix
 
     def __call__(self,command):
         return self.submit_batch([command])[0]
@@ -43,7 +43,8 @@ class SimtMotionBackend:
     def submit_batch(self,commands):
         """Reuse identical validated numeric commands only within this call.
 
-        With reuse enabled, dispatches must be pure; cast IDs are metadata and
+        With prefix reuse, one longest frame-major buffer per offsets/lanes
+        pair serves shorter commands in original order. Dispatches must be pure; cast IDs are metadata and
         never enter the numeric ABI. All byte budgets remain logical bounds.
         """
         self.last_stats=None
@@ -58,11 +59,17 @@ class SimtMotionBackend:
             total+=size
             if total>self.max_batch_bytes:raise ValueError("SIMT motion batch byte budget exceeded")
             validated.append((tuple(offsets),frames,lanes,groups,size))
-        result=[];wg=active=padded=inflight=reused=0;cache={}
+        result=[];wg=active=padded=inflight=reused=0;cache={};longest={}
+        if self.reuse_prefix:
+            for row in validated:
+                key=(row[0],row[2])
+                if key not in longest or row[1]>longest[key][1]:longest[key]=row
         for offsets,frames,lanes,groups,size in validated:
-            key=(offsets,frames,lanes)
-            if self.reuse_identical and key in cache:
-                result.append(cache[key]);reused+=1;continue
+            requested=size
+            key=(offsets,lanes) if self.reuse_prefix else (offsets,frames,lanes)
+            if (self.reuse_identical or self.reuse_prefix) and key in cache:
+                result.append(cache[key][:requested]);reused+=1;continue
+            if self.reuse_prefix:offsets,frames,lanes,groups,size=longest[key]
             count=len(offsets)
             def operands(i):
                 frame,character=divmod(i,count)
@@ -76,12 +83,12 @@ class SimtMotionBackend:
                 or getattr(plan,"output_bytes",None)!=size or type(pending) is not int
                 or not 1<=pending<=min(self.workers,groups)):
                 raise ValueError("Invalid SIMT motion dispatch report")
-            if self.reuse_identical:
+            if self.reuse_identical or self.reuse_prefix:
                 # Never cache a wrong value, even if the grid report is valid.
                 if any(v!=offsets[i%count]+i//count for i,(v,) in enumerate(iter_unpack("<I",buf))):
                     raise ValueError("Invalid SIMT motion backend buffer")
                 cache[key]=buf
-            result.append(buf);wg+=groups;active+=size//4;padded+=groups*lanes-size//4
+            result.append(buf[:requested]);wg+=groups;active+=size//4;padded+=groups*lanes-size//4
             inflight=max(inflight,pending)
         self.last_stats=MotionSimtStats(len(result),wg,active,padded,total,inflight,reused)
         return result
