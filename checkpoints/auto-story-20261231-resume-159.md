@@ -1,0 +1,30 @@
+# Story checkpoint 159 — bounded authored input and row-wise motion verification
+
+Date: 2026-12-31 Asia/Seoul; manual role-5 execution started approximately 17:58. Branch `auto/story-20261227-1628`. Exact remote parent `c2e99ef51a533d0ccac35f59d3c64c52a1396bf072a3ca29db6f72064933f1bc`; main `09b0f597952099d51e2db293f6beeb403161e4435ecb0b619fc801ca0f000a63`; related issue #2, PR #7. No changes to other branches. Local git direct connection failed certificate verification; authorized GitHub API used instead without disabling TLS. Remote files for targeted suites retrieved at exact commit IDs; these are targeted source snapshots, not full repository checkouts. Local PC/mobile uncommitted edits not observable.
+
+## Changed implementation
+- `video_engine/story_continuity.py`: bounded iterable materialization (limit + 1), per-text/collection and aggregate story limits, replayable scene fields, strict UTF-8 text and finite cumulative timing, single-pass timing mode. `video_engine/story_scene_contract.py`: apply bounds before hashing/exports, bound fact-trace text and frame arithmetic. Existing v1 shape/IDs retained for valid stories; overly large chapters and single-use nested iterators now rejected intentionally. Limits: characters 128, scenes 512, facts 4096, fact deltas 32768, dialogue 128 per scene/8192 per chapter, 2 Mi characters of authored text; values 4096, names/fact keys 256, dialogue text 8192. Long works should be split into chapters. Model-generated text remains data; no new shell/network/file operations or execution authority.
+- `video_engine/story_gpu_motion.py` and `video_engine/story_gpu_motion_simt.py`: frame-row little-endian pack/unpack for casts >= 8; smaller casts retain the existing scalar strategy; verification still compares every output, including no-cache path. No full verification buffer newly allocated. Only existing CPU reference/software SIMT contract, no real GPU/RTL/FPGA claim.
+- `tests/test_story_continuity.py` (4 new tests), `tests/test_story_simt_motion.py` (1 new parameterized test spanning 5 cast widths x 2 frame counts, first and last byte corruption), `tests/bench_story_motion_rows.py` reproducible benchmark.
+
+## Actual tests (exit 0)
+Exact story snapshot: `PYTHONPATH=.:tests python -m unittest -v test_story_continuity test_story_scene_contract test_story_simt_motion test_story_gpu_motion test_story_gpu_motion_batch test_story_gpu_motion_native test_story_gpu_motion_compact test_story_gpu_dispatch test_story_asset_animation test_story_character_assets test_story_animation_transport test_story_cached_motion test_story_gpu_runtime` — 120 passed, 0 failed, 0 skipped, 0.187 s unittest (0.283 s shell). Before edits the six closest suites had 66 passing tests. Expanded regression since story contract and kernel verifier changed. Native C99 differential grid covered 84 cases/34,419 indices. Other repository roles, render/video outputs, device platform and full CI not executed.
+
+Latest separate mobile snapshot `b895f4e883612e3a1a222f23fdb1cd0748500dadbeae77a11f204844f649e6f7`: `python -m unittest discover -s kimho_android/tests -v` 22 passed/0 failed/0 skipped, 10.145 s; `python -m unittest discover -s kimho_pc/tests -v` 7 passed/0 failed/0 skipped, 0.537 s. Tests include local TLS, exact peer admission, rejected spoofed/forged/replayed/expired/tampered requests, malformed JSON, traversal, connection-rate/slot limits, total deadline, key file permissions and symlink rejection. No real Windows/S24/router firewall settings or external scanning. Application ingress controls are not OS firewall rules; local privileged or paired-device compromise, dependency issues and real network flooding remain outside this verification.
+
+Static review: no new shell, network, filesystem, model or third-party execution path in changed story implementation. Reviewed existing mobile ingress, signature/nonce/time/body checks, bounded input/connection/time settings, certificate/key handling. `python -m compileall -q story mobile` exit 0; `gcc -std=c99 -Wall -Wextra -Werror -fanalyzer -c story/video_engine/native/story_motion_kernel.c` GCC 14.2.0 exit 0, no diagnostics. `python -m pip check` exit 0, no broken installed requirements. Bandit, pip-audit, OSV-Scanner, Icarus, Verilator not installed; no authorized vulnerability database scan performed. Python 3.12.16, OpenSSL 3.5.10, cryptography 50.0.0 (outside bridge's declared >=43,<49 range: declared dependency lockset not tested; do not treat pip check as CVE scan). Existing certificate directory/ACL trust and actual deployment security remain to validate. No new external code, libraries or paid APIs: independent implementation using existing Python standard library struct/itertools and repository contracts; no third-party source copied.
+
+## CPU microbenchmark
+`PYTHONPATH=. python tests/bench_story_motion_rows.py`, 24 frames, exact equal bytes, median 5 runs of 1000 calls, milliseconds:
+
+| Cast | Output bytes | reference before | reference after | verify before | verify after |
+|---:|---:|---:|---:|---:|---:|
+| 2 | 192 | 6.078 | 6.921 | 4.527 | 4.174 |
+| 8 | 768 | 18.185 | 16.178 | 13.821 | 11.798 |
+| 32 | 3072 | 71.752 | 32.082 | 54.345 | 35.096 |
+| 128 | 12288 | 293.570 | 116.399 | 230.889 | 118.972 |
+
+At 128 cast, reference ~60% less elapsed CPU time, validation ~48%. Two-character reference benchmark was slower despite preserving scalar loop; not a uniform improvement and no full rendering, GPU hardware or memory measurement. Generator rejection materializes only limit+1 entries (129 characters/513 scenes/4097 initial facts) instead of consuming all input. Actual scene contract, asset, dispatch, cache, and native regression passed. No test video created.
+
+## Next
+Recheck the new branch head and file bytes after a non-forced fast-forward with expected parent. Next iteration: chapter-to-chapter state contract and isolated trusted caches; further resource bounds for imported frame plans, verify lockset and authorized CVE scan, real Android/Windows deployment and actual GPU/FPGA testing when available. Preserve existing hourly reservation and PR review; no main merge.

@@ -1,0 +1,8 @@
+# story resume 138 — 2026-12-31 KST
+
+- Base: `12401a778921be1ea062c284514e2c45959f1334eaa403722a6a325ba2f04f8d`; prior commit verified on story branch with byte-identical three files. No main/other branch edits.
+- Actual changes: `video_engine/story_gpu_dispatch.py`, `tests/test_story_gpu_dispatch.py`. Added complete compact dispatch preflight before first command: geometry and lane-count consistency, caller-provided device group/workgroup limits, duplicate IDs, contiguous scene/frame ranges and scene-relative offsets. CPU reference recomputes padded count, never trusts supplied count. Internal command iterator avoids duplicate preflight. Existing v1 descriptors remain compatible for valid plans.
+- Test: `PYTHONPATH=tests:. python -m unittest -q test_story_gpu_dispatch test_story_scene_contract` — 46 passed (10 GPU + 36 story), 0 failed/skipped, 0.057 s. Compileall on changed files exit 0. New four tests include forged count, device limits, later corrupted job and duplicate ID/scene offset.
+- Reference: independent implementation of public Vulkan dispatch limits; Khronos Vulkan-Docs chapters/dispatch.adoc, CC-BY-4.0 specification, no external source copied or dependency added. Device limits are supplied by consumer, not automatically detected.
+- Simplification: validate compact job rows in one pass; no unpacking or per-tile metadata. No comparable runtime/peak memory benchmark for previous unvalidated behavior; compact transport size unchanged (137 benchmark 8792 -> 6107 bytes).
+- Scope: no real GPU/RTL/FPGA, no render or unrelated suites, no new visual quality results, no paid API. Next: connect dispatcher to actual device/runtime capability adapter and continue asset-specific animation profiles. PC/mobile uncommitted state unknown.

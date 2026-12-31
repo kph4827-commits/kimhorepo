@@ -1,0 +1,8 @@
+# story resume 142 — 2026-12-31 KST
+
+- Base: `0ac9b3211e313524948e6bde5d81b5ee9635d8123101c850f19ea0fc415e5844` (141 remote HEAD and exact files verified). Actual edits only `video_engine/story_character_assets.py`, `tests/test_story_character_assets.py`, new checkpoint.
+- Feature: compile validated compact GPU scene-index-to-asset references, preserve per-scene cast ordering, verify asset ID against normalized request once per catalog entry, reject invalid references, wrong cast, unreferenced assets, duplicate scenes and bound overflow. Reuse existing GPU dispatch validator; no per-job catalog expansion. Hashes establish consistency only, no authorization or visual verification.
+- Tests: `PYTHONPATH=tests:. python -m unittest -q test_story_character_assets test_story_gpu_runtime test_story_gpu_dispatch test_story_scene_contract` exit 0; 65 passed (9 asset incl 3 new binding tests; 6 runtime; 14 dispatch; 36 story), 0 failed/skipped, 0.043 s. Changed files compileall exit 0.
+- Lightweight measurement: 100 scenes, 600 GPU jobs, 1 asset; equivalent per-job binding rows JSON 81,001 bytes vs per-scene index binding descriptor 15,661 bytes (-80.67%). Both rely on original dispatch plan; no claim of hardware performance.
+- Reference: existing packed scene GPU dispatch contracts and independent SHA-256 normalized request identity; no external code copied or new dependency. No hardware/RTL/FPGA or actual model/animation renders; no paid API. Scope: local GLB/reference-image variants and actual renderer consumer integration pending; check repository licensing separately.
+- Next: send this versioned interface to #4 runtime/asset generation owner before integrating real GPU and renderer. Continue asset-specific verified animation bindings.

@@ -1,0 +1,9 @@
+# Story engine checkpoint 145 — 2026-12-31 KST
+Parent: 0bd2383c0117807fcb7666da9d000b22df92c299274d4555a2c8d63c26409cdd
+Dedicated branch: auto/story-20261227-1628; no other branch modifications.
+- Independently implemented Kimho GPU motion-frame index kernel specification/CPU reference, with linear workgroups, frame-major uint32 little-endian output, explicit active/padded invocations, immutable command snapshots, bounded output, and exact optional external-backend verification.
+- Representative CPU fixture: 6 jobs x 12 frames x 1 character = 72 active indices, 288 output bytes; lanes=8 gives 96 dispatched invocation slots (24 padding); 2-character fixture validates interleaved output. These are contract counts, not hardware throughput.
+- Python standard library only; reuses existing internal packed dispatch and compact animation contracts. No external source copied, no new dependencies, no paid API. No external license obligations introduced by these new modules.
+- Actual command: PYTHONPATH=tests:. python -m unittest -q test_story_gpu_motion test_story_animation_transport test_story_asset_animation test_story_character_assets test_story_gpu_runtime test_story_gpu_dispatch test_story_scene_contract
+- Result: 81 passed, 0 failed, 0 skipped, 0.064 s, exit 0; python -m compileall -q video_engine/story_gpu_motion.py tests/test_story_gpu_motion.py passed. 143 and 144 also passed their dedicated regression runs; 2245 -> 1040 byte transport fixture, exact round-trip.
+- Only targeted story/GPU contract regressions executed, not full repository suite. No GPU/FPGA/RTL tool available; no actual GPU/RTL/GLB rendering or physical performance benchmark. Next: implement independent RTL or compute backend for motion-index command and verify against this reference when tools available; add presentation-specific rig/skin policy integration and real GLB validation.
