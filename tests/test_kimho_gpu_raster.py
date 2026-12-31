@@ -42,3 +42,29 @@ class RasterTests(unittest.TestCase):
         r=rasterize_tiles([tri([(0,0),(1,1),(2,2)],(255,255,255),0),tri([(-9,-9),(-8,-9),(-9,-8)],(255,0,0),0)],8,8)
         self.assertEqual(r.depth_writes,0)
         self.assertEqual(r.rgb,bytes(8*8*3))
+
+    def test_incremental_edges_match_direct_reference_random_subpixels(self):
+        import random
+        rng=random.Random(155)
+        def edge(a,b,x,y):return (b[0]-a[0])*(y-a[1])-(b[1]-a[1])*(x-a[0])
+        def top(a,b):return b[1]<a[1] or (a[1]==b[1] and b[0]>a[0])
+        for _ in range(12):
+            tris=[{'vertices':[tuple([rng.randrange(-47,210),rng.randrange(-47,205),rng.randrange(65536)]) for j in range(3)],
+                  'rgb':tuple(rng.randrange(256) for _ in range(3))} for i in range(7)]
+            w,h=13,11;depth=[CLEAR_DEPTH]*(w*h);rgb=bytearray(w*h*3);covered=writes=0
+            for t in tris:
+                a,b,c=t['vertices'];area=edge(a,b,c[0],c[1]);
+                if not area:continue
+                if area<0:b,c=c,b;area=-area
+                edges=[(b,c),(c,a),(a,b)]
+                for y in range(h):
+                    for x in range(w):
+                        vals=[edge(i,j,x*16+8,y*16+8) for i,j in edges]
+                        if not all(v>0 or (v==0 and top(i,j)) for v,(i,j) in zip(vals,edges)):continue
+                        covered+=1;z=sum(v*p[2] for v,p in zip(vals,(a,b,c)))//area;idx=y*w+x
+                        if z<depth[idx]:depth[idx]=z;rgb[3*idx:3*idx+3]=bytes(t['rgb']);writes+=1
+            for tile in (4,8,16,32):
+                got=rasterize_tiles(tris,w,h,tile_size=tile)
+                self.assertEqual((got.rgb,got.depth_u32le,got.covered_samples,got.depth_writes),
+                                 (bytes(rgb),struct.pack(f'<{w*h}I',*depth),covered,writes))
+        print('Incremental edges: 48 randomized raster comparisons with direct reference')

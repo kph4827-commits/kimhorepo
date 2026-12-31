@@ -78,16 +78,23 @@ def rasterize_tiles(triangles,width,height,*,tile_size=8,background=(0,0,0),
         if not items:continue
         ty,tx=divmod(i,cols);left=tx*tile_size;top=ty*tile_size
         for a,b,c,area,color,(x0,x1,y0,y1),(tl0,tl1,tl2) in items:
-            for y in range(max(top,y0),min(top+tile_size-1,y1)+1):
-                py=y*16+8
-                for x in range(max(left,x0),min(left+tile_size-1,x1)+1):
-                    tested+=1;px=x*16+8
-                    w0=_edge(b,c,px,py);w1=_edge(c,a,px,py);w2=_edge(a,b,px,py)
-                    if (w0<0 or w0==0 and not tl0 or w1<0 or w1==0 and not tl1 or w2<0 or w2==0 and not tl2):continue
-                    covered+=1
-                    z=(w0*a[2]+w1*b[2]+w2*c[2])//area
-                    idx=y*width+x
-                    if z>=depth[idx]:continue
-                    depth[idx]=z;rgb[3*idx:3*idx+3]=color;writes+=1
+            xs=max(left,x0);xe=min(left+tile_size-1,x1)
+            ys=max(top,y0);ye=min(top+tile_size-1,y1)
+            px=xs*16+8;py=ys*16+8
+            row0=_edge(b,c,px,py);row1=_edge(c,a,px,py);row2=_edge(a,b,px,py)
+            dx0=(b[1]-c[1])*16;dx1=(c[1]-a[1])*16;dx2=(a[1]-b[1])*16
+            dy0=(c[0]-b[0])*16;dy1=(a[0]-c[0])*16;dy2=(b[0]-a[0])*16
+            for y in range(ys,ye+1):
+                w0,w1,w2=row0,row1,row2
+                row0+=dy0;row1+=dy1;row2+=dy2
+                tested+=xe-xs+1
+                idx=y*width+xs
+                for x in range(xs,xe+1):
+                    if (w0>0 or w0==0 and tl0) and (w1>0 or w1==0 and tl1) and (w2>0 or w2==0 and tl2):
+                        covered+=1
+                        z=(w0*a[2]+w1*b[2]+w2*c[2])//area
+                        if z<depth[idx]:
+                            depth[idx]=z;rgb[3*idx:3*idx+3]=color;writes+=1
+                    w0+=dx0;w1+=dx1;w2+=dx2;idx+=1
     if sys.byteorder!="little":depth.byteswap()
     return RasterResult(width,height,bytes(rgb),depth.tobytes(),tested,covered,writes,refs,valid)
