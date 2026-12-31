@@ -100,6 +100,11 @@ def matmul_i8_requantized(a,b,*,m,k,n,shift,bias=None,tile_rows=8,tile_columns=8
     return _matmul(a,b,m=m,k=k,n=n,tile_rows=tile_rows,tile_columns=tile_columns,
                    max_macs=max_macs,submit_tile=submit_tile,quant=(shift,tuple(bias)),skip_zero_tiles=skip_zero_tiles)
 
+def _requantize(v,shift,half):
+    q=(abs(v)+half)>>shift
+    if v<0:q=-q
+    return max(-128,min(127,q))&255
+
 def _matmul(a,b,*,m,k,n,tile_rows,tile_columns,max_macs,submit_tile,quant,skip_zero_tiles):
     if (type(skip_zero_tiles) is not bool or any(type(v) is not int for v in (m,k,n,tile_rows,tile_columns,max_macs))
         or not 1<=m<=256 or not 1<=n<=256 or not 1<=k<=1024
@@ -109,6 +114,9 @@ def _matmul(a,b,*,m,k,n,tile_rows,tile_columns,max_macs,submit_tile,quant,skip_z
         raise ValueError("Invalid INT8 matrix shape or budget")
     out=bytearray(m*n*(1 if quant is not None else 4));calls=peak=skipped=0
     av=memoryview(a);bv=memoryview(b)
+    if quant is not None:
+        shift,bias=quant;half=1<<(shift-1) if shift else 0
+        quantized_bias=bytes(_requantize(v,shift,half) for v in bias) if skip_zero_tiles else None
     zero_rows={r for r in range(0,m,tile_rows) if not any(av[r*k:min(r+tile_rows,m)*k])} if skip_zero_tiles else set()
     for c in range(0,n,tile_columns):
         nc=min(tile_columns,n-c)
@@ -119,7 +127,10 @@ def _matmul(a,b,*,m,k,n,tile_rows,tile_columns,max_macs,submit_tile,quant,skip_z
             if zero_rhs or r in zero_rows:
                 skipped+=1
                 if quant is None:continue # pre-zeroed exact INT32 output
-                actual=bytes(nr*nc*4) # preserve per-column bias/rounding
+                row=quantized_bias[c:c+nc]
+                for j in range(nr):
+                    start=(r+j)*n+c;out[start:start+nc]=row
+                continue
             else:
                 cmd=TensorTile(r,c,nr,nc,k,a[r*k:(r+nr)*k],block)
                 expected=reference_tile(cmd);calls+=1
@@ -130,7 +141,6 @@ def _matmul(a,b,*,m,k,n,tile_rows,tile_columns,max_macs,submit_tile,quant,skip_z
                     start=((r+j)*n+c)*4;src=j*nc*4
                     out[start:start+nc*4]=actual[src:src+nc*4]
             else:
-                shift,bias=quant;half=1<<(shift-1) if shift else 0
                 for j in range(nr):
                     for t in range(nc):
                         v=unpack_from("<i",actual,(j*nc+t)*4)[0]+bias[c+t]

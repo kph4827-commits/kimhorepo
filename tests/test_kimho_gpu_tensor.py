@@ -123,3 +123,17 @@ class TensorTests(unittest.TestCase):
         a=bytes(128*32);b=bytes(32*32)
         kw=dict(m=128,k=32,n=32,tile_rows=32,tile_columns=8)
         self.assertEqual(matmul_i8(a,b,**kw).buffer,matmul_i8(a,b,**kw,skip_zero_tiles=True).buffer)
+
+class ZeroQuantizedTileTests(unittest.TestCase):
+    def test_sparse_bias_rounding_reused_for_every_zero_row(self):
+        from video_engine.kimho_gpu_tensor import matmul_i8_requantized
+        m,k,n=9,5,7
+        bias=(-257,-3,-1,0,1,3,256)
+        args=dict(m=m,k=k,n=n,shift=1,bias=bias,tile_rows=4,tile_columns=3)
+        dense=matmul_i8_requantized(bytes(m*k),bytes([127])*(k*n),**args)
+        sparse=matmul_i8_requantized(bytes(m*k),bytes([127])*(k*n),**args,skip_zero_tiles=True)
+        self.assertEqual(sparse.buffer,dense.buffer)
+        self.assertEqual(struct.unpack("7b",sparse.buffer[:n]),(-128,-2,-1,0,1,2,127))
+        self.assertEqual(sparse.buffer,sparse.buffer[:n]*m)
+        self.assertEqual((sparse.tile_calls,sparse.skipped_tiles),(0,9))
+
