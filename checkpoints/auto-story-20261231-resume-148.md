@@ -1,0 +1,8 @@
+# Story engine checkpoint 148 — 2026-12-31 KST
+Parent: 9a78f150545d1d6a9c12220835952ed692cee82a9ce1686ad57b0fd5abd55c75
+Dedicated branch: auto/story-20261227-1628.
+- Added optional exact-presentation rig policy for approved motions. If supplied, all actively animated design IDs must be covered; unknown/unused policies rejected. Reuses existing fingerprint-bound animation path, joint, per-skin and mesh-node validators for each scene. Original callers remain compatible; same clip may feature separate coat/armor rigs but cannot pass with wrong skin/mesh/rotation channel.
+- Tests with synthetic verified metadata: distinct 2-rig coat/armor fixtures, negative channel/mesh/skin coverage, missing metadata, missing/unused policies, legacy compatibility, exact compact transport roundtrip, input isolation.
+- Actual command: PYTHONPATH=tests:. python -m unittest -q test_story_asset_rig_policy test_story_gpu_motion_compact test_story_gpu_motion_native test_story_gpu_motion test_story_animation_transport test_story_asset_animation test_story_character_assets test_story_gpu_dispatch test_story_gpu_runtime test_story_scene_contract
+- 93 passed, 0 failed, 0 skipped, 0.222 s, exit 0; compileall passed. This is expanded targeted story + GPU contract regression, not entire repo. No new dependencies or external copied source, no paid API.
+- No physical GPU/FPGA/RTL simulator available; actual GLB bytes not inspected in this policy test. Next: integrate real locally built GLB timing inspector where available and add actual motion/skin attribute validation; RTL backend must wait for a simulator or hardware.

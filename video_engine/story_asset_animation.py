@@ -13,7 +13,8 @@ def _hex_digest(value):
 
 def compile_scene_asset_animation(contract, asset_plan, dispatch_plan, *,
                                   animation_bindings, animation_asset_timing,
-                                  design_motion_profiles, max_motion_links=4096,
+                                  design_motion_profiles, design_rig_policies=None,
+                                  max_motion_links=4096,
                                   max_job_bindings=65536):
     """Compile motion jobs only when the exact design asset permits the clip.
 
@@ -23,6 +24,11 @@ def compile_scene_asset_animation(contract, asset_plan, dispatch_plan, *,
     even when the same clip appears in both profiles; an explicit offset
     starts that changed asset. All resource budgets are checked before the
     existing timing compiler allocates per-job binding maps.
+    When design_rig_policies is supplied, every actively animated design
+    asset must have a policy (and unused policies are rejected). Per-design
+    paths, joint_channels, and skin_joint_channels bind to the exact variant
+    instead of a character-wide default. Existing timing validators enforce
+    channel coverage, skin membership and optional mesh-node membership.
     """
     for limit, name in ((max_motion_links, "motion link"), (max_job_bindings, "job binding")):
         if type(limit) is not int or not 1 <= limit <= 65536:
@@ -57,6 +63,16 @@ def compile_scene_asset_animation(contract, asset_plan, dispatch_plan, *,
     if (not isinstance(animation_bindings, dict) or not animation_bindings
             or set(animation_bindings)-by_scene.keys()):
         raise ValueError("Invalid asset animation scene mapping")
+    if design_rig_policies is not None:
+        if (not isinstance(design_rig_policies, dict) or not design_rig_policies
+                or set(design_rig_policies)-design_motion_profiles.keys()):
+            raise ValueError("Invalid design rig policies")
+        for policy in design_rig_policies.values():
+            if (not isinstance(policy, dict) or set(policy)-{"paths", "joint_channels", "skin_joint_channels"}
+                    or not ({"joint_channels", "skin_joint_channels"} & policy.keys())):
+                raise ValueError("Invalid design rig policy fields")
+    active_assets = set()
+    rig_paths, rig_joints, rig_skins = {}, {}, {}
     prior = {}
     for row in scene_assets["scenes"]:
         sid = row["scene_id"]
@@ -76,7 +92,18 @@ def compile_scene_asset_animation(contract, asset_plan, dispatch_plan, *,
             if binding.get("continue_previous") is True and prior.get(cid) != aid:
                 raise ValueError("Motion continuation requires adjacent matching presentation asset")
             active[cid] = aid
+            if design_rig_policies is not None:
+                active_assets.add(aid)
+                policy = design_rig_policies.get(aid)
+                if policy is None:
+                    raise ValueError("Missing active presentation rig policy")
+                for key, target in (("paths", rig_paths), ("joint_channels", rig_joints),
+                                    ("skin_joint_channels", rig_skins)):
+                    if key in policy:
+                        target.setdefault(sid, {})[cid] = policy[key]
         prior = active
+    if design_rig_policies is not None and active_assets != design_rig_policies.keys():
+        raise ValueError("Unused presentation rig policy")
 
     # Count only animated characters in each packed job, before expanding.
     count = 0
@@ -94,6 +121,9 @@ def compile_scene_asset_animation(contract, asset_plan, dispatch_plan, *,
         animation_bindings=animation_bindings,
         animation_asset_timing=animation_asset_timing,
         require_animation_fingerprint=True,
+        required_scene_animation_paths=rig_paths or None,
+        required_scene_joint_channels=rig_joints or None,
+        required_scene_skin_joint_channels=rig_skins or None,
     )
     return {"schema_version": 1, "type": "kimho_scene_asset_animation",
             "fps": result["fps"], "frames": result["frames"],
