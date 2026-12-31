@@ -68,3 +68,26 @@ class RasterTests(unittest.TestCase):
                 self.assertEqual((got.rgb,got.depth_u32le,got.covered_samples,got.depth_writes),
                                  (bytes(rgb),struct.pack(f'<{w*h}I',*depth),covered,writes))
         print('Incremental edges: 48 randomized raster comparisons with direct reference')
+
+    def test_vertex_color_interpolation_winding_and_depth_only(self):
+        triangle={"vertices":[(0,0,10),(64,0,410),(0,64,810)],"vertex_rgb":[(240,0,0),(0,240,0),(0,0,240)]}
+        full=rasterize_tiles([triangle],4,4,tile_size=4)
+        self.assertEqual(full.rgb[:3],bytes((180,30,30)))
+        self.assertEqual(struct.unpack_from("<I",full.depth_u32le)[0],160)
+        reverse={"vertices":list(reversed(triangle["vertices"])),"vertex_rgb":list(reversed(triangle["vertex_rgb"]))}
+        self.assertEqual(full,rasterize_tiles([reverse],4,4,tile_size=4))
+        depth=rasterize_tiles([triangle],4,4,depth_only=True)
+        self.assertEqual(depth.rgb,b"");self.assertEqual(depth.depth_u32le,full.depth_u32le)
+        self.assertEqual((depth.covered_samples,depth.depth_writes),(full.covered_samples,full.depth_writes))
+        for bad in ({**triangle,"rgb":(0,0,0)},{"vertices":triangle["vertices"],"vertex_rgb":[(0,0,0)]*2}):
+            with self.assertRaises(ValueError):rasterize_tiles([bad],4,4,depth_only=True)
+
+    def test_depth_pass_saves_rgb_buffer_and_keeps_occlusion(self):
+        a=tri([(0,0),(256,0),(0,256)],(255,0,0),500)
+        b=tri([(0,0),(256,0),(0,256)],(0,255,0),50)
+        full=rasterize_tiles([a,b],256,256)
+        depth=rasterize_tiles([a,b],256,256,depth_only=True)
+        self.assertEqual(depth.depth_u32le,full.depth_u32le)
+        self.assertEqual(depth.depth_writes,full.depth_writes)
+        self.assertEqual(len(full.rgb),196608);self.assertEqual(len(depth.rgb),0)
+        print("Depth-only RGB allocation:",len(full.rgb),"->",len(depth.rgb),"bytes; identical depth")
