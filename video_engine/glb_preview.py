@@ -357,9 +357,11 @@ def _snapshot_glb(path, snapshot, max_asset_bytes, expected_sha256):
     return data,fingerprint
 
 
-def _validate_preview_pngs(paths,resolution,*,reuse_static_frames=False,denoise=False,transparent_background=False):
+def _validate_preview_pngs(paths,resolution,*,reuse_static_frames=False,denoise=False,transparent_background=False,denoise_mode="median"):
     """Validate every emitted image; reuse validation only for immutable private hardlinks."""
-    from PIL import Image,ImageFilter
+    from PIL import Image,ImageFilter,ImageChops
+    if denoise_mode not in ("median","impulse") or (denoise_mode!="median" and not denoise):
+        raise ValueError("Invalid preview denoise mode")
     hashes=set();png_bytes=0;checked=0;validated={}
     for output in paths:
         meta=output.stat()
@@ -374,6 +376,12 @@ def _validate_preview_pngs(paths,resolution,*,reuse_static_frames=False,denoise=
                 image.load()
                 rgb=image if image.mode=="RGB" else image.convert("RGB")
                 filtered=rgb.filter(ImageFilter.MedianFilter(3)) if denoise else None
+                if filtered is not None and denoise_mode=="impulse":
+                    # Select only strong outliers; leave moderate gradients
+                    # and low-contrast details byte-identical to the input.
+                    r,g,b=ImageChops.difference(rgb,filtered).split()
+                    mask=ImageChops.lighter(ImageChops.lighter(r,g),b).point([0]*48+[255]*208)
+                    filtered=Image.composite(filtered,rgb,mask)
                 if transparent_background:
                     if image.mode!="RGBA":raise ValueError("Expected transparent RGBA preview")
                     alpha=image.getchannel("A")
@@ -403,7 +411,7 @@ def _validate_preview_pngs(paths,resolution,*,reuse_static_frames=False,denoise=
 
 def render_glb_character_preview(asset_path, *, expected_sha256=None, output_path=None,
                                  resolution=(96,96), samples=2, timeout=60,
-                                 max_asset_bytes=64*1024*1024,frames=1,fps=24,orbit_degrees=45,animate=False,animation_offset_frames=0,expression_plan=None,particle_window=None,max_job_raw_rgb_bytes=None,max_job_pixel_samples=None,camera_bounds=None,lighting_preset="studio",material_mode="original",camera_view="three_quarter",camera_target_offset=(0.,0.,0.),camera_target_track=None,camera_min_margin=None,verify_fixed_camera_bounds=False,include_particle_camera_bounds=False,camera_fit_margin=None,camera_ortho_scale=None,orbit_frame_offset=0,orbit_total_frames=None,orbit_easing="linear",max_orbit_step_degrees=None,max_preview_frames=24,reuse_static_frames=False,denoise=False,ground_plane_z=None,transparent_background=False):
+                                 max_asset_bytes=64*1024*1024,frames=1,fps=24,orbit_degrees=45,animate=False,animation_offset_frames=0,expression_plan=None,particle_window=None,max_job_raw_rgb_bytes=None,max_job_pixel_samples=None,camera_bounds=None,lighting_preset="studio",material_mode="original",camera_view="three_quarter",camera_target_offset=(0.,0.,0.),camera_target_track=None,camera_min_margin=None,verify_fixed_camera_bounds=False,include_particle_camera_bounds=False,camera_fit_margin=None,camera_ortho_scale=None,orbit_frame_offset=0,orbit_total_frames=None,orbit_easing="linear",max_orbit_step_degrees=None,max_preview_frames=24,reuse_static_frames=False,denoise=False,ground_plane_z=None,transparent_background=False,denoise_mode="median"):
     """Import and render one trusted local GLB, without overwriting outputs.
 
     A private snapshot is checked before Blender; external buffers and images
@@ -425,7 +433,8 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
     timeout caps remain in effect. Shared-scale planning needs the same opt-in.
     Optional portable CPU 3x3 median denoising filters private rendered PNGs
     during existing validation, without increasing ray samples or requiring
-    a Blender OIDN build. It can soften detail; default stays unchanged.
+    a Blender OIDN build. Opt-in denoise_mode='impulse' only replaces
+    strong RGB outliers (48 or more); legacy median mode stays unchanged.
     Opt-in reuse_static_frames only for static assets without animation,
     expressions or particle windows: identical camera states anywhere in the same bounded job
     reuse the rendered PNG, preserving the requested timeline and cadence.
@@ -437,6 +446,7 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
     per frame at most. This is a bounded preview, not a full untrusted-file sandbox.
     """
     if type(denoise) is not bool:raise ValueError("Invalid preview denoising setting")
+    if denoise_mode not in ("median","impulse") or (denoise_mode!="median" and not denoise):raise ValueError("Invalid preview denoise mode")
     if type(transparent_background) is not bool or (transparent_background and (frames!=1 or ground_plane_z is not None)):
         raise ValueError("Transparent preview requires one PNG and no ground plane")
     if ground_plane_z is not None and (type(ground_plane_z) not in (int,float) or not math.isfinite(ground_plane_z) or abs(ground_plane_z)>1e5):raise ValueError("Invalid ground plane Z")
@@ -565,10 +575,10 @@ def render_glb_character_preview(asset_path, *, expected_sha256=None, output_pat
         subprocess.run([exe,"-b","-t",str(worker_threads),"--factory-startup","--disable-autoexec","--python-exit-code","1",
                         "--python",str(script),"--",str(root)],capture_output=True,check=True,timeout=timeout)
         paths=[root/"preview.png"] if frames==1 else [root/f"frame_{i:03d}.png" for i in range(frames)]
-        hashes,png_bytes,checked=_validate_preview_pngs(paths,resolution,reuse_static_frames=reuse_static_frames,denoise=denoise,transparent_background=transparent_background)
+        hashes,png_bytes,checked=_validate_preview_pngs(paths,resolution,reuse_static_frames=reuse_static_frames,denoise=denoise,transparent_background=transparent_background,denoise_mode=denoise_mode)
         info=json.loads((root/"report.json").read_text())
         info["particle_bounds_rows_verified"]=verified_particles
-        report={"status":"pass","device":"CPU","worker_threads":worker_threads,"resolution":list(resolution),"samples":samples,"denoise":denoise,"denoise_method":"cpu_median_3x3" if denoise else None,"ground_plane_z":ground_plane_z,"transparent_background":transparent_background,
+        report={"status":"pass","device":"CPU","worker_threads":worker_threads,"resolution":list(resolution),"samples":samples,"denoise":denoise,"denoise_method":("cpu_median_3x3" if denoise_mode=="median" else "cpu_impulse_median_3x3") if denoise else None,"ground_plane_z":ground_plane_z,"transparent_background":transparent_background,
                 "asset_sha256":digest,"png_bytes":png_bytes,"validated_png_files":checked,"lighting_preset":lighting_preset,"material_mode":material_mode,"camera_view":camera_view,"camera_target_offset":list(camera_target_offset),"orbit_frame_offset":orbit_frame_offset,"orbit_total_frames":frames if orbit_total_frames is None else orbit_total_frames,"orbit_angles_degrees":orbit_angles,"orbit_easing":orbit_easing,"orbit_peak_step_degrees":_glb_orbit_peak_step(orbit_degrees,frames if orbit_total_frames is None else orbit_total_frames,orbit_easing),**info}
         output=paths[0]
         if frames>1:
