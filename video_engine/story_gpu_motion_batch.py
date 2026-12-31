@@ -30,15 +30,16 @@ def iter_motion_gpu_batch_buffers(compact,dispatch_plan,*,submit_batch=None,lane
             size+=n
             end+=1
         batch=commands[start:end]
-        expected=[_reference(cmd) for cmd in batch]
-        raw=expected if submit_batch is None else submit_batch([cmd.wire() for cmd in batch])
+        raw=tuple(_reference(cmd) for cmd in batch) if submit_batch is None else submit_batch([cmd.wire() for cmd in batch])
         if not isinstance(raw,(list,tuple)) or len(raw)!=len(batch):
             raise ValueError("Invalid motion batch response count")
         # Snapshot this list: a caller may retain and mutate its reference between yields.
         raw=tuple(raw)
         # Do not expose any result from a failed batch, including its valid prefix.
-        for cmd,actual,reference in zip(batch,raw,expected):
-            if type(actual) is not bytes or actual!=reference:
+        for cmd,actual in zip(batch,raw):
+            # External output is retained atomically, but generate just one
+            # reference at a time instead of holding a duplicate batch.
+            if type(actual) is not bytes or (submit_batch is not None and actual!=_reference(cmd)):
                 raise ValueError("Invalid motion batch backend buffer: "+cmd.job_id)
         for cmd,buffer in zip(batch,raw):
             yield {"job_id":cmd.job_id,"character_ids":list(cmd.character_ids),

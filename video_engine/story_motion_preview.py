@@ -112,9 +112,11 @@ def _prepare(compact, dispatch_plan, verified_bundles, selection, resolution,
     return fps,tuple(resolution),tuple(items)
 
 
-def _fixed_camera_policy(bounds, items, margin):
+def _fixed_camera_policy(bounds, items, margin, scope="asset"):
     if type(margin) not in (int,float) or not isfinite(margin) or not 0<=margin<=.25:
         raise ValueError("Invalid fixed story camera margin")
+    if scope not in ("asset","scene") or (scope=="scene" and bounds is None):
+        raise ValueError("Invalid fixed story camera scope")
     if bounds is None:
         return {}
     keys={item.asset_key for item in items}
@@ -131,7 +133,17 @@ def _fixed_camera_policy(bounds, items, margin):
         if any(a>b for a,b in zip(lo,hi)) or not 0<max(b-a for a,b in zip(lo,hi))<=1e5:
             raise ValueError("Invalid fixed story camera bounds")
         result[key]=(lo,hi)
-    return result
+    if scope=="asset":return result
+    grouped={}
+    for item in items:
+        lo,hi=result[item.asset_key]
+        if item.scene_id in grouped:
+            a,b=grouped[item.scene_id]
+            lo=tuple(min(x,y) for x,y in zip(a,lo));hi=tuple(max(x,y) for x,y in zip(b,hi))
+        grouped[item.scene_id]=(lo,hi)
+    if any(max(b-a for a,b in zip(lo,hi))>1e5 for lo,hi in grouped.values()):
+        raise ValueError("Invalid combined story camera bounds")
+    return grouped
 
 
 def _verify_camera_report(report, item, box, margin, prior):
@@ -171,7 +183,7 @@ def _verify_camera_report(report, item, box, margin, prior):
 def render_selected_story_motion_previews(compact,dispatch_plan,*,verified_bundles,
         selection,renderer=None,resolution=(96,96),samples=1,
         max_total_frames=96,max_total_pixel_samples=4000000,max_cached_bytes=64*1024*1024,
-        fixed_camera_bounds=None,camera_margin=.1):
+        fixed_camera_bounds=None,camera_margin=.1,fixed_camera_scope="asset"):
     """Render and validate small previews, without leaving temporary videos.
 
     Default renderer comes from the project's render role, which runs Blender
@@ -180,13 +192,15 @@ def render_selected_story_motion_previews(compact,dispatch_plan,*,verified_bundl
     Reports remain one per character/job, not a composed multi-character scene.
     Optional fixed_camera_bounds map each selected cache key to a shared
     world-space AABB; actual evaluated geometry coverage and camera scale
-    must be verified for every selected job.
+    must be verified for every selected job. Scope "scene" unions the
+    selected assets within each scene and verifies one scale across characters.
+    Separate preview clips still are not multi-character scene composition.
     """
     if renderer is not None and not callable(renderer):
         raise ValueError("Invalid story preview renderer")
     fps,resolution,items=_prepare(compact,dispatch_plan,verified_bundles,selection,
         resolution,samples,max_total_frames,max_total_pixel_samples,max_cached_bytes)
-    cameras=_fixed_camera_policy(fixed_camera_bounds,items,camera_margin)
+    cameras=_fixed_camera_policy(fixed_camera_bounds,items,camera_margin,fixed_camera_scope)
     if renderer is None:
         from .glb_preview import render_glb_character_preview as renderer
     reports=[]
@@ -194,8 +208,9 @@ def render_selected_story_motion_previews(compact,dispatch_plan,*,verified_bundl
     scales={}
     for item in items:
         settings={}
-        if item.asset_key in cameras:
-            settings=dict(camera_bounds=[list(row) for row in cameras[item.asset_key]],
+        camera_key=item.scene_id if fixed_camera_scope=="scene" else item.asset_key
+        if camera_key in cameras:
+            settings=dict(camera_bounds=[list(row) for row in cameras[camera_key]],
                           verify_fixed_camera_bounds=True,
                           camera_fit_margin=camera_margin,camera_min_margin=camera_margin)
         report=renderer(item.path,expected_sha256=item.asset_sha256,
@@ -224,10 +239,10 @@ def render_selected_story_motion_previews(compact,dispatch_plan,*,verified_bundl
             "unique_rgb_frames":report["unique_rgb_frames"],"encoded_bytes":report["encoded_bytes"],
             "animated_pose_frames":report.get("animated_pose_frames"),
             "device":report.get("device")}
-        if item.asset_key in cameras:
-            scale,margin=_verify_camera_report(report,item,cameras[item.asset_key],camera_margin,
-                                               scales.get(item.asset_key))
-            scales[item.asset_key]=scale
+        if camera_key in cameras:
+            scale,margin=_verify_camera_report(report,item,cameras[camera_key],camera_margin,
+                                               scales.get(camera_key))
+            scales[camera_key]=scale
             row.update(camera_ortho_scale=scale,camera_min_margin=margin,bounds_fit_verified=True)
         reports.append(row)
     return {"schema_version":1,"type":"kimho_story_motion_previews",
