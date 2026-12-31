@@ -116,7 +116,7 @@ def _quat(axis,angle):
     return tuple(q)
 
 
-def build_procedural_character_glb(path,prompt,seed,*,outfit_color=None):
+def build_procedural_character_glb(path,prompt,seed,*,outfit_color=None,mesh_lod="standard"):
     """Create a self-contained original GLB; refuse to overwrite any existing file.
 
     Seeded styles are scout, explorer and guardian. Explicit authored outfit
@@ -124,6 +124,7 @@ def build_procedural_character_glb(path,prompt,seed,*,outfit_color=None):
     loop; the two morph names are Blink and Smile (visor and mouth geometry).
     The generated armor is rigidly weighted, not deformable human anatomy.
     """
+    if mesh_lod not in ("standard","low"):raise ValueError("Invalid procedural mesh LOD")
     style,w,color,gesture,side=_design(prompt,seed,outfit_color)
     path=Path(path)
     if path.suffix.lower()!=".glb":raise ValueError("Output must be GLB")
@@ -158,6 +159,11 @@ def build_procedural_character_glb(path,prompt,seed,*,outfit_color=None):
     def part(joint,mat,center,radius,**opts):
         nonlocal parts
         parts+=1
+        if mesh_lod=="low":
+            # Fewer meridians/rings, preserving every authored mesh part,
+            # joint, material and morph. Keep even U for bilateral symmetry.
+            opts["u"]=12 if opts.get("u",20)==20 else 8
+            opts["v"]=8 if opts.get("v",12)==12 else 6
         _rounded_part(buckets[mat],(center[0]*w,center[1],center[2]),(radius[0]*w,radius[1],radius[2]),joint,**opts)
     # Layered torso/waist and distinctive chest core.
     part(hips,2,(0,1.06,0),(.24,.16,.17),exponent=.57)
@@ -290,16 +296,18 @@ class ProceduralCharacter3DGenerator:
     lighting_preset: str
     denoise: bool
     transparent: bool
+    mesh_lod: str
 
-    def __init__(self,*,resolution=(192,192),samples=4,lighting_preset="studio",denoise=True,transparent=False):
+    def __init__(self,*,resolution=(192,192),samples=4,lighting_preset="studio",denoise=True,transparent=False,mesh_lod="standard"):
         if (not isinstance(resolution,(tuple,list)) or len(resolution)!=2 or any(type(n) is not int or not 64<=n<=512 or n%2 for n in resolution)
-            or type(samples) is not int or not 1<=samples<=16 or lighting_preset not in ("studio","soft","dramatic") or type(denoise) is not bool or type(transparent) is not bool):
+            or type(samples) is not int or not 1<=samples<=16 or lighting_preset not in ("studio","soft","dramatic") or type(denoise) is not bool or type(transparent) is not bool or mesh_lod not in ("standard","low")):
             raise ValueError("Invalid procedural character preview profile")
         object.__setattr__(self,"resolution",tuple(resolution))
         object.__setattr__(self,"samples",samples)
         object.__setattr__(self,"lighting_preset",lighting_preset)
         object.__setattr__(self,"denoise",denoise)
         object.__setattr__(self,"transparent",transparent)
+        object.__setattr__(self,"mesh_lod",mesh_lod)
 
     @classmethod
     def from_model_version(cls,version):
@@ -307,17 +315,17 @@ class ProceduralCharacter3DGenerator:
         # Cache requests canonicalize to the detailed profile, so alias and
         # explicit quality settings never generate duplicate bundles.
         if version=="1":return cls(resolution=(192,192),samples=4,lighting_preset="studio",denoise=True)
-        match=re.fullmatch(r"1:cpu-preview-v2:([0-9]{2,3})x([0-9]{2,3}):s([0-9]{1,2}):(studio|soft|dramatic):d([01])(:a1)?",version) if isinstance(version,str) else None
+        match=re.fullmatch(r"1:cpu-preview-v2:([0-9]{2,3})x([0-9]{2,3}):s([0-9]{1,2}):(studio|soft|dramatic):d([01])(:a1)?(:l1)?",version) if isinstance(version,str) else None
         if not match:raise ValueError("Invalid procedural 3D model version")
-        w,h,samples,lighting,denoise,alpha=match.groups()
-        obj=cls(resolution=(int(w),int(h)),samples=int(samples),lighting_preset=lighting,denoise=denoise=="1",transparent=alpha is not None)
+        w,h,samples,lighting,denoise,alpha,lod=match.groups()
+        obj=cls(resolution=(int(w),int(h)),samples=int(samples),lighting_preset=lighting,denoise=denoise=="1",transparent=alpha is not None,mesh_lod="low" if lod else "standard")
         if obj.model_version!=version:raise ValueError("Noncanonical procedural 3D model version")
         return obj
 
     @property
     def model_version(self):
         w,h=self.resolution
-        return f"{GEOMETRY_VERSION}:cpu-preview-v2:{w}x{h}:s{self.samples}:{self.lighting_preset}:d{int(self.denoise)}"+(":a1" if self.transparent else "")
+        return f"{GEOMETRY_VERSION}:cpu-preview-v2:{w}x{h}:s{self.samples}:{self.lighting_preset}:d{int(self.denoise)}"+(":a1" if self.transparent else "")+(":l1" if self.mesh_lod=="low" else "")
 
     def __call__(self,request,out,reference_path):
         if (not isinstance(request,dict) or request.get("model_id")!=self.model_id or request.get("model_version")!=self.model_version
@@ -338,7 +346,7 @@ class ProceduralCharacter3DGenerator:
                 raise RuntimeError("Transparent character generation requires alpha PNG contract version 1")
         from .stage_artifact import fingerprint_stage_artifact
         asset=Path(out)/"character.glb"
-        build_procedural_character_glb(asset,request["prompt"],request["seed"],outfit_color=request.get("outfit_color"))
+        build_procedural_character_glb(asset,request["prompt"],request["seed"],outfit_color=request.get("outfit_color"),mesh_lod=self.mesh_lod)
         digest=fingerprint_stage_artifact(asset)["sha256"]
         for view in views:
             extra={"transparent_background":True} if self.transparent else {}
