@@ -91,3 +91,16 @@ class RasterTests(unittest.TestCase):
         self.assertEqual(depth.depth_writes,full.depth_writes)
         self.assertEqual(len(full.rgb),196608);self.assertEqual(len(depth.rgb),0)
         print("Depth-only RGB allocation:",len(full.rgb),"->",len(depth.rgb),"bytes; identical depth")
+
+class SparseTileTests(unittest.TestCase):
+    def test_sparse_high_resolution_depth_rgb_and_budget(self):
+        triangles=[tri([(3,3),(5,3),(3,5)],(255,0,0),300),
+                   tri([(509,509),(512,509),(509,512)],(0,255,0),20)]
+        fine=rasterize_tiles(triangles,512,512,tile_size=4)
+        coarse=rasterize_tiles(triangles,512,512,tile_size=32)
+        self.assertEqual((fine.rgb,fine.depth_u32le),(coarse.rgb,coarse.depth_u32le))
+        self.assertEqual((fine.covered_samples,fine.depth_writes),(coarse.covered_samples,coarse.depth_writes))
+        self.assertLess(fine.tile_references,10)
+        with self.assertRaisesRegex(ValueError,"budget"):
+            rasterize_tiles(triangles,512,512,tile_size=4,max_tile_references=1)
+

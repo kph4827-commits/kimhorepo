@@ -52,7 +52,7 @@ def rasterize_tiles(triangles,width,height,*,tile_size=8,background=(0,0,0),
         or not isinstance(triangles,(list,tuple)) or len(triangles)>256):
         raise ValueError("Invalid raster workload budget")
     clear=_color(background);cols=(width+tile_size-1)//tile_size;rows=(height+tile_size-1)//tile_size
-    bins=[[] for _ in range(cols*rows)]
+    bins={} # allocate only occupied tile lists
     budget=refs=valid=0
     for tri in triangles:
         if not isinstance(tri,dict) or len(tri)!=2 or set(tri) not in ({"vertices","rgb"},{"vertices","vertex_rgb"}):
@@ -82,13 +82,13 @@ def rasterize_tiles(triangles,width,height,*,tile_size=8,background=(0,0,0),
         if budget>max_candidate_pixels or refs>max_tile_references:raise ValueError("Raster workload budget exceeded")
         record=(a,b,c,area,color,gradient,(x0,x1,y0,y1),(_top_left(b,c),_top_left(c,a),_top_left(a,b)))
         for ty in range(ty0,ty1+1):
-            for tx in range(tx0,tx1+1):bins[ty*cols+tx].append(record)
+            for tx in range(tx0,tx1+1):bins.setdefault(ty*cols+tx,[]).append(record)
     rgb=bytearray() if depth_only else bytearray(clear*(width*height))
     depth=array("I",[CLEAR_DEPTH])*(width*height)
     if depth.itemsize!=4:raise RuntimeError("32-bit depth array is unavailable")
     tested=covered=writes=0
-    for i,items in enumerate(bins):
-        if not items:continue
+    for i in sorted(bins):
+        items=bins[i]
         ty,tx=divmod(i,cols);left=tx*tile_size;top=ty*tile_size
         for a,b,c,area,color,gradient,(x0,x1,y0,y1),(tl0,tl1,tl2) in items:
             xs=max(left,x0);xe=min(left+tile_size-1,x1)
