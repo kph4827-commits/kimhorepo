@@ -6,6 +6,24 @@
 #include <stdint.h>
 #include <stddef.h>
 
+static inline uint32_t lane_op(uint32_t op,uint32_t x,uint32_t y) {
+    switch(op) {
+    case 0: return (uint32_t)((uint64_t)x+y);
+    case 1: return (uint32_t)((uint64_t)x-y);
+    case 2: return (uint32_t)((uint64_t)x*y);
+    case 3: return x&y;
+    case 4: return x|y;
+    case 5: return x^y;
+    case 6: return (uint32_t)((uint64_t)x<<(y&31u));
+    case 7: return x>>(y&31u);
+    case 8: return (uint32_t)(x<y);
+    case 9: return (uint32_t)(x==y);
+    case 10: return x<y?x:y;
+    case 11: return x>y?x:y;
+    default: return 0; /* all public entry points prevalidate opcode */
+    }
+}
+
 int kimho_u32_execute_v1(uint32_t op, uint32_t n,
                         const uint32_t *a,const uint32_t *b,
                         const uint8_t *mask,uint32_t *dst) {
@@ -13,22 +31,7 @@ int kimho_u32_execute_v1(uint32_t op, uint32_t n,
     for(uint32_t i=0;i<n;i++) if(mask[i]>1u) return 1;
     for(uint32_t i=0;i<n;i++) {
         if(!mask[i]) continue;
-        uint32_t x=a[i],y=b[i],z=0;
-        switch(op) {
-        case 0: z=(uint32_t)((uint64_t)x+y); break;
-        case 1: z=(uint32_t)((uint64_t)x-y); break;
-        case 2: z=(uint32_t)((uint64_t)x*y); break;
-        case 3: z=x&y; break;
-        case 4: z=x|y; break;
-        case 5: z=x^y; break;
-        case 6: z=(uint32_t)((uint64_t)x<<(y&31u)); break;
-        case 7: z=x>>(y&31u); break;
-        case 8: z=(uint32_t)(x<y); break;
-        case 9: z=(uint32_t)(x==y); break;
-        case 10: z=x<y?x:y; break;
-        case 11: z=x>y?x:y; break;
-        }
-        dst[i]=z;
+        dst[i]=lane_op(op,a[i],b[i]);
     }
     return 0;
 }
@@ -41,11 +44,43 @@ int kimho_u32_execute_v1(uint32_t op, uint32_t n,
 int kimho_u32_program_v1(uint32_t n,uint32_t count,const uint16_t *words,
                         const uint8_t *mask,uint32_t *bank) {
     if (!n || n>256u || !count || count>64u || !words || !mask || !bank) return 1;
-    for(uint32_t i=0;i<n;i++) if(mask[i]>1u) return 1;
+    uint32_t active=0;
+    for(uint32_t i=0;i<n;i++) {
+        if(mask[i]>1u) return 1;
+        active+=mask[i];
+    }
     for(uint32_t i=0;i<count;i++) if(words[i]>=8192u || (words[i]&15u)>=12u) return 1;
+    if(!active) return 0;
+    /* Dense and short programs retain the tested vector-major path. The
+     * sparse path reduces mask scans/traffic for divergence-heavy workloads.
+     * This conservative break-even heuristic is CPU-specific, not hardware. */
+    if(n<16u || count<4u || active*4u>n) {
+        for(uint32_t i=0;i<count;i++) {
+            uint32_t w=words[i],op=w&15u,dst=(w>>4)&7u,a=(w>>7)&7u,b=(w>>10)&7u;
+            if(kimho_u32_execute_v1(op,n,bank+a*n,bank+b*n,mask,bank+dst*n)) return 1;
+        }
+        return 0;
+    }
+    /* No cross-lane operations exist in ISA v1. Decode once, then keep
+     * the eight registers local to each active lane for the whole program.
+     * Load only registers read before their first write; write back only
+     * registers assigned by the program. Inactive lanes are untouched. */
+    uint8_t ops[64],dest[64],srca[64],srcb[64];
+    uint32_t initialized=0u,needed=0u;
     for(uint32_t i=0;i<count;i++) {
-        uint32_t w=words[i],op=w&15u,dst=(w>>4)&7u,a=(w>>7)&7u,b=(w>>10)&7u;
-        if(kimho_u32_execute_v1(op,n,bank+a*n,bank+b*n,mask,bank+dst*n)) return 1;
+        uint32_t w=words[i];
+        ops[i]=(uint8_t)(w&15u);dest[i]=(uint8_t)((w>>4)&7u);
+        srca[i]=(uint8_t)((w>>7)&7u);srcb[i]=(uint8_t)((w>>10)&7u);
+        needed|=((1u<<srca[i])|(1u<<srcb[i]))&~initialized;
+        initialized|=1u<<dest[i];
+    }
+    for(uint32_t lane=0;lane<n;lane++) {
+        if(!mask[lane]) continue;
+        uint32_t local[8]={0};
+        for(uint32_t r=0;r<8u;r++) if(needed&(1u<<r)) local[r]=bank[r*n+lane];
+        for(uint32_t i=0;i<count;i++)
+            local[dest[i]]=lane_op(ops[i],local[srca[i]],local[srcb[i]]);
+        for(uint32_t r=0;r<8u;r++) if(initialized&(1u<<r)) bank[r*n+lane]=local[r];
     }
     return 0;
 }

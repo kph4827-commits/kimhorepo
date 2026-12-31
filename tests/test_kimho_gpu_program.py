@@ -49,3 +49,28 @@ class NativeProgramTests(unittest.TestCase):
             self.assertEqual(tuple(bank),original)
             self.assertRaises(ValueError,core.execute_program,[0x8000],[(1,)]*8)
             print('Native register program: 64 instructions per program, 5 lane widths, one native ABI call instead of 64')
+
+    def test_native_lane_local_live_registers_and_mask(self):
+        import random,subprocess,tempfile,shutil
+        from pathlib import Path
+        from video_engine.kimho_gpu_core import NativeU32Core,OPS
+        if not shutil.which("cc"):self.skipTest("C compiler required")
+        src=Path(__file__).resolve().parents[1]/"video_engine/native/kimho_u32_core.c"
+        with tempfile.TemporaryDirectory() as d:
+            library=Path(d)/"core.so"
+            subprocess.run(["cc","-std=c99","-O2","-Wall","-Wextra","-Werror","-shared","-fPIC",str(src),"-o",str(library)],check=True)
+            core=NativeU32Core(library);rng=random.Random(156);cases=0
+            for n in (1,4,31,128,256):
+                for count in (1,2,3,17,64):
+                    for pattern in (0,1,2):
+                        registers=[[rng.getrandbits(32) for _ in range(n)] for r in range(8)]
+                        mask=[0]*n if pattern==0 else [1]*n if pattern==1 else [i%9==0 for i in range(n)]
+                        mask=list(map(int,mask))
+                        if count==1:words=[encode_instruction("add",7,0,1)]
+                        elif count==2:words=[encode_instruction("mul",7,0,1),encode_instruction("xor",7,7,7)]
+                        else:words=[encode_instruction(rng.choice(OPS),rng.randrange(8),rng.randrange(8),rng.randrange(8)) for _ in range(count)]
+                        expected=execute_program_u32(words,registers,mask=mask)
+                        self.assertEqual(core.execute_program(words,registers,mask=mask,verify=False),expected);cases+=1
+                        for i,on in enumerate(mask):
+                            if not on:self.assertTrue(all(expected[r][i]==registers[r][i] for r in range(8)))
+            print("Lane-local register bank parity:",cases,"program/mask shapes; read-before-write and inactive lanes verified")
