@@ -6,7 +6,7 @@ This is not multi-character scene composition. The renderer remains
 responsible for snapshotting and verifying the actual GLB bytes again.
 """
 from dataclasses import dataclass
-from math import ceil, floor, isfinite
+from math import ceil, floor, isfinite, isclose
 from pathlib import Path
 
 from .story_animation_transport import _validate_compact_motion_transport
@@ -112,28 +112,95 @@ def _prepare(compact, dispatch_plan, verified_bundles, selection, resolution,
     return fps,tuple(resolution),tuple(items)
 
 
+def _fixed_camera_policy(bounds, items, margin):
+    if type(margin) not in (int,float) or not isfinite(margin) or not 0<=margin<=.25:
+        raise ValueError("Invalid fixed story camera margin")
+    if bounds is None:
+        return {}
+    keys={item.asset_key for item in items}
+    if not isinstance(bounds,dict) or set(bounds)!=keys:
+        raise ValueError("Fixed story camera requires bounds for every selected asset")
+    result={}
+    for key,box in bounds.items():
+        if (not isinstance(box,(list,tuple)) or len(box)!=2
+                or any(not isinstance(row,(list,tuple)) or len(row)!=3
+                       or any(type(v) not in (int,float) or not isfinite(v) or abs(v)>1e6
+                              for v in row) for row in box)):
+            raise ValueError("Invalid fixed story camera bounds")
+        lo,hi=map(tuple,box)
+        if any(a>b for a,b in zip(lo,hi)) or not 0<max(b-a for a,b in zip(lo,hi))<=1e5:
+            raise ValueError("Invalid fixed story camera bounds")
+        result[key]=(lo,hi)
+    return result
+
+
+def _verify_camera_report(report, item, box, margin, prior):
+    lo,hi=box
+    tolerance=max(1e-7,max(b-a for a,b in zip(lo,hi))*1e-6)
+    def point(row):
+        return (isinstance(row,(list,tuple)) and len(row)==3
+                and all(type(v) in (int,float) and isfinite(v) for v in row))
+    def close(a,b):
+        return point(a) and all(abs(x-y)<=tolerance for x,y in zip(a,b))
+    coverage=report.get("camera_coverage")
+    scale=report.get("camera_ortho_scale")
+    target=report.get("camera_target")
+    actual=report.get("evaluated_pose_bounds")
+    center=tuple((a+b)/2 for a,b in zip(lo,hi))
+    if (report.get("bounds_fit_verified") is not True
+            or type(report.get("bounds_scan_frames")) is not int
+            or report["bounds_scan_frames"]!=item.frames
+            or not close(report.get("bounds_min"),lo) or not close(report.get("bounds_max"),hi)
+            or not close(target,center)
+            or type(scale) not in (int,float) or not isfinite(scale) or not 0<scale<=1e7
+            or not isinstance(actual,(list,tuple)) or len(actual)!=2
+            or not all(point(row) for row in actual)
+            or any(a>b or a<l-tolerance or b>h+tolerance
+                   for a,b,l,h in zip(actual[0],actual[1],lo,hi))
+            or not isinstance(coverage,dict)
+            or type(coverage.get("frames_checked")) is not int or coverage["frames_checked"]!=item.frames
+            or type(coverage.get("min_margin")) not in (int,float)
+            or not isfinite(coverage["min_margin"]) or coverage["min_margin"]+1e-6<margin
+            or coverage["min_margin"]>.5):
+        raise ValueError("Unverified fixed story camera report")
+    if prior is not None and not isclose(scale,prior,rel_tol=1e-6,abs_tol=1e-7):
+        raise ValueError("Fixed story camera scale changed across jobs")
+    return scale,coverage["min_margin"]
+
+
 def render_selected_story_motion_previews(compact,dispatch_plan,*,verified_bundles,
         selection,renderer=None,resolution=(96,96),samples=1,
-        max_total_frames=96,max_total_pixel_samples=4000000,max_cached_bytes=64*1024*1024):
+        max_total_frames=96,max_total_pixel_samples=4000000,max_cached_bytes=64*1024*1024,
+        fixed_camera_bounds=None,camera_margin=.1):
     """Render and validate small previews, without leaving temporary videos.
 
     Default renderer comes from the project's render role, which runs Blender
     and FFmpeg. Tests or another compatible role may supply an explicit callable.
     All selections, budgets and source fingerprints are checked before rendering.
     Reports remain one per character/job, not a composed multi-character scene.
+    Optional fixed_camera_bounds map each selected cache key to a shared
+    world-space AABB; actual evaluated geometry coverage and camera scale
+    must be verified for every selected job.
     """
     if renderer is not None and not callable(renderer):
         raise ValueError("Invalid story preview renderer")
     fps,resolution,items=_prepare(compact,dispatch_plan,verified_bundles,selection,
         resolution,samples,max_total_frames,max_total_pixel_samples,max_cached_bytes)
+    cameras=_fixed_camera_policy(fixed_camera_bounds,items,camera_margin)
     if renderer is None:
         from .glb_preview import render_glb_character_preview as renderer
     reports=[]
     origins={}
+    scales={}
     for item in items:
+        settings={}
+        if item.asset_key in cameras:
+            settings=dict(camera_bounds=[list(row) for row in cameras[item.asset_key]],
+                          verify_fixed_camera_bounds=True,
+                          camera_fit_margin=camera_margin,camera_min_margin=camera_margin)
         report=renderer(item.path,expected_sha256=item.asset_sha256,
                         resolution=resolution,samples=samples,frames=item.frames,fps=fps,
-                        animate=True,animation_offset_frames=item.offset,orbit_degrees=0)
+                        animate=True,animation_offset_frames=item.offset,orbit_degrees=0,**settings)
         if (not isinstance(report,dict) or report.get("status")!="pass"
                 or report.get("asset_sha256")!=item.asset_sha256
                 or report.get("codec")!="h264" or report.get("animated") is not True
@@ -150,12 +217,18 @@ def render_selected_story_motion_previews(compact,dispatch_plan,*,verified_bundl
         if item.asset_key in origins and origins[item.asset_key]!=origin:
             raise ValueError("Inconsistent imported animation frame origin")
         origins[item.asset_key]=origin
-        reports.append({"job_id":item.job_id,"scene_id":item.scene_id,
+        row={"job_id":item.job_id,"scene_id":item.scene_id,
             "character_id":item.character_id,"asset_key":item.asset_key,
             "asset_sha256":item.asset_sha256,"frames":item.frames,"fps":fps,
             "clip_offset_frames":item.offset,"imported_animation_start_frame":report["animation_start_frame"],
             "unique_rgb_frames":report["unique_rgb_frames"],"encoded_bytes":report["encoded_bytes"],
             "animated_pose_frames":report.get("animated_pose_frames"),
-            "device":report.get("device")})
+            "device":report.get("device")}
+        if item.asset_key in cameras:
+            scale,margin=_verify_camera_report(report,item,cameras[item.asset_key],camera_margin,
+                                               scales.get(item.asset_key))
+            scales[item.asset_key]=scale
+            row.update(camera_ortho_scale=scale,camera_min_margin=margin,bounds_fit_verified=True)
+        reports.append(row)
     return {"schema_version":1,"type":"kimho_story_motion_previews",
             "resolution":list(resolution),"reports":reports}
