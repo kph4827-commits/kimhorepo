@@ -59,3 +59,34 @@ class TensorTests(unittest.TestCase):
             with self.assertRaises(ValueError):matmul_i8_requantized(b'\0',bytes(6),**(args|kw),submit_tile=submit)
         self.assertEqual(calls,[])
         with self.assertRaisesRegex(ValueError,'mismatch'):matmul_i8_requantized(b'\0',bytes(6),**args,submit_tile=submit)
+
+    def test_zero_tile_skip_exact_and_requantized_bias(self):
+        from video_engine.kimho_gpu_tensor import matmul_i8_requantized
+        a=np.zeros((32,16),dtype=np.int8);b=np.zeros((16,32),dtype=np.int8)
+        rng=np.random.default_rng(156)
+        a[:8]=rng.integers(-128,128,(8,16),dtype=np.int8);b[:,:8]=rng.integers(-128,128,(16,8),dtype=np.int8)
+        counts=[]
+        def submit(tile):counts.append((tile.row,tile.column));return reference_tile(tile)
+        kwargs=dict(m=32,k=16,n=32,tile_rows=8,tile_columns=8)
+        dense=matmul_i8(a.tobytes(),b.tobytes(),**kwargs)
+        sparse=matmul_i8(a.tobytes(),b.tobytes(),**kwargs,submit_tile=submit,skip_zero_tiles=True)
+        self.assertEqual(sparse.buffer,dense.buffer)
+        self.assertEqual(sparse.buffer,(a.astype(np.int32)@b.astype(np.int32)).astype("<i4").tobytes())
+        self.assertEqual(counts,[(0,0)])
+        self.assertEqual((dense.tile_calls,sparse.tile_calls,sparse.skipped_tiles),(16,1,15))
+        bias=[-9+i for i in range(32)]
+        base=matmul_i8_requantized(a.tobytes(),b.tobytes(),**kwargs,shift=2,bias=bias)
+        quant=matmul_i8_requantized(a.tobytes(),b.tobytes(),**kwargs,shift=2,bias=bias,skip_zero_tiles=True)
+        self.assertEqual(quant.buffer,base.buffer)
+        self.assertEqual(quant.skipped_tiles,15)
+        print("Proven-zero tiles: 16 -> 1 executed; 15 skipped, exact INT32 and bias-adjusted INT8")
+
+    def test_zero_skip_keeps_budget_and_backend_validation(self):
+        kwargs=dict(m=2,k=2,n=2,tile_rows=1,tile_columns=1)
+        def trap(tile):raise AssertionError("zero tile submitted")
+        r=matmul_i8(bytes(4),bytes(4),**kwargs,submit_tile=trap,skip_zero_tiles=True)
+        self.assertEqual((r.buffer,r.tile_calls,r.skipped_tiles),(bytes(16),0,4))
+        with self.assertRaises(ValueError):matmul_i8(bytes(4),bytes(4),**kwargs,skip_zero_tiles=True,max_macs=7)
+        with self.assertRaises(ValueError):matmul_i8(bytes(4),bytes(4),**kwargs,skip_zero_tiles=1)
+        with self.assertRaisesRegex(ValueError,"mismatch"):
+            matmul_i8(b"\x01\x00\x00\x00",b"\x01\x00\x00\x00",**kwargs,submit_tile=lambda t:bytes(4),skip_zero_tiles=True)
