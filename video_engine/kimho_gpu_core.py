@@ -4,7 +4,7 @@ An ISA-level prototype, not RTL, a GPU driver, or physical parallel hardware.
 Input/output words are uint32; shifts use the low five bits of the count.
 Inactive lanes preserve the previous destination value.
 """
-from ctypes import CDLL, POINTER, c_uint8, c_uint32, c_int
+from ctypes import CDLL, POINTER, c_uint8, c_uint16, c_uint32, c_int
 from pathlib import Path
 
 ISA_VERSION = 1
@@ -65,6 +65,28 @@ class NativeU32Core:
         if rc:raise RuntimeError("Native Kimho u32 core rejected validated instruction: "+str(rc))
         return tuple(out)
 
+    def execute_program(self,words,registers,*,mask=None,verify=True):
+        """Execute the entire register program in one native ABI call.
+
+        The library must export kimho_u32_program_v1; older ALU-only builds
+        remain usable via __call__. Verification compares the CPU reference.
+        """
+        if type(verify) is not bool:raise ValueError("Invalid verification option")
+        decoded,bank,active=_prepare_program(words,registers,mask)
+        n=len(active); count=len(decoded)
+        fn=self._library.kimho_u32_program_v1
+        fn.argtypes=[c_uint32,c_uint32,POINTER(c_uint16),POINTER(c_uint8),POINTER(c_uint32)]
+        fn.restype=c_int
+        canonical=tuple(encode_instruction(*ins) for ins in decoded)
+        encoded=(c_uint16*count)(*canonical)
+        buf=(c_uint32*(8*n))(*(v for row in bank for v in row))
+        rc=fn(n,count,encoded,(c_uint8*n)(*active),buf)
+        if rc:raise RuntimeError("Native Kimho register program rejected validated input: "+str(rc))
+        result=tuple(tuple(buf[i*n:(i+1)*n]) for i in range(8))
+        if verify and result!=execute_program_u32(canonical,bank,mask=active):
+            raise ValueError("Native u32 register program mismatch")
+        return result
+
 # Minimal independent 16-bit instruction encoding (ISA v1).
 # bits 0..3 opcode; 4..6 destination; 7..9 source A; 10..12 source B;
 # bits 13..15 reserved (zero). Eight vector registers, no implicit memory.
@@ -79,16 +101,9 @@ def decode_instruction(word):
         raise ValueError("Invalid u32 instruction word or reserved bits")
     return OPS[word&15],(word>>4)&7,(word>>7)&7,(word>>10)&7
 
-def execute_program_u32(words,registers,*,mask=None,executor=execute_u32,verify=True):
-    """Execute up to 64 encoded instructions on eight masked lane registers.
-
-    Register reads are snapshotted before writeback, supporting read-after-
-    write and destination aliasing across instructions. No external memory,
-    jump or branch instructions yet. This is a software ISA simulator.
-    """
+def _prepare_program(words,registers,mask):
     if (not isinstance(words,(tuple,list)) or not 1<=len(words)<=64 or
-        not isinstance(registers,(tuple,list)) or len(registers)!=8 or
-        not callable(executor) or type(verify) is not bool):
+        not isinstance(registers,(tuple,list)) or len(registers)!=8):
         raise ValueError("Invalid u32 register program")
     decoded=tuple(decode_instruction(w) for w in words)
     # Validate the entire register bank and mask before executing any opcode.
@@ -97,6 +112,18 @@ def execute_program_u32(words,registers,*,mask=None,executor=execute_u32,verify=
     for row in registers[1:]:
         _,_,source,_,_=_prepare("add",first,row,active,None)
         bank.append(source)
+    return decoded,bank,active
+
+def execute_program_u32(words,registers,*,mask=None,executor=execute_u32,verify=True):
+    """Execute up to 64 encoded instructions on eight masked lane registers.
+
+    Register reads are snapshotted before writeback, supporting read-after-
+    write and destination aliasing across instructions. No external memory,
+    jump or branch instructions yet. This is a software ISA simulator.
+    """
+    if not callable(executor) or type(verify) is not bool:
+        raise ValueError("Invalid u32 register program backend")
+    decoded,bank,active=_prepare_program(words,registers,mask)
     for op,dst,src_a,src_b in decoded:
         a,b,old=bank[src_a],bank[src_b],bank[dst]
         raw=executor(op,a,b,mask=active,prior=old)

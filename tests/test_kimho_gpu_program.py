@@ -20,3 +20,32 @@ class ProgramTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"backend mismatch"):
             execute_program_u32([encode_instruction("add",0,0,1)],[(1,)]*8,executor=lambda *a,**kw:(8,))
         with self.assertRaises(ValueError):execute_program_u32([0],[(1,)]*7+[(True,)])
+
+class NativeProgramTests(unittest.TestCase):
+    def test_whole_program_native_parity_and_atomic_validation(self):
+        import ctypes,random,shutil,subprocess,tempfile
+        from pathlib import Path
+        from video_engine.kimho_gpu_core import OPS,NativeU32Core
+        if not shutil.which('cc'):self.skipTest('C compiler required')
+        src=Path(__file__).resolve().parents[1]/'video_engine/native/kimho_u32_core.c'
+        with tempfile.TemporaryDirectory() as d:
+            lib=Path(d)/'core.so'
+            subprocess.run(['cc','-std=c99','-O2','-Wall','-Wextra','-Werror','-shared','-fPIC',str(src),'-o',str(lib)],check=True)
+            core=NativeU32Core(lib);rng=random.Random(155)
+            for n in (1,7,32,129,256):
+                regs=[[rng.getrandbits(32) for _ in range(n)] for _ in range(8)]
+                mask=[rng.randrange(2) for _ in range(n)]
+                words=[encode_instruction(OPS[i%12],*([rng.randrange(8) for _ in range(3)])) for i in range(64)]
+                expected=execute_program_u32(words,regs,mask=mask)
+                self.assertEqual(core.execute_program(words,regs,mask=mask),expected)
+                self.assertEqual(core.execute_program(words,regs,mask=mask,verify=False),expected)
+                self.assertEqual(execute_program_u32(words,regs,mask=mask,executor=core),expected)
+            bank=(ctypes.c_uint32*8)(*range(8)); original=tuple(bank)
+            fn=core._library.kimho_u32_program_v1
+            words=(ctypes.c_uint16*2)(encode_instruction('add',0,0,1),0x8000)
+            self.assertEqual(fn(1,2,words,(ctypes.c_uint8*1)(1),bank),1)
+            self.assertEqual(tuple(bank),original)
+            self.assertEqual(fn(1,1,words,(ctypes.c_uint8*1)(2),bank),1)
+            self.assertEqual(tuple(bank),original)
+            self.assertRaises(ValueError,core.execute_program,[0x8000],[(1,)]*8)
+            print('Native register program: 64 instructions per program, 5 lane widths, one native ABI call instead of 64')
