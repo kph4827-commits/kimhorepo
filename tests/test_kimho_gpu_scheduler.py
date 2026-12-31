@@ -123,3 +123,17 @@ class SchedulerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"padded"):dispatch_u32_program_grid(words,3,row,selected_executor=bad,lanes=4)
         with self.assertRaisesRegex(ValueError,"verification"):dispatch_u32_program_grid(words,4,row,selected_executor=bad,verifier=full,output_register=2,lanes=4)
         print("Selected grid backend result: 8448 ->",sum(selected_words),"padded words for 33x32 groups; exact selected output")
+
+    def test_unknown_opcode_and_unbounded_verifier_preflight(self):
+        visits=[]
+        def operands(i):visits.append(i);return i,1
+        for opcode in ("invalid","",None):
+            with self.assertRaises(ValueError):dispatch_u32_grid(opcode,4,operands,executor=fake_add)
+        self.assertEqual(visits,[])
+        def unsafe_iter():
+            raise AssertionError("Untrusted verifier iterable must not be consumed")
+            yield 0
+        with self.assertRaisesRegex(ValueError,"verification"):
+            dispatch_u32_grid("add",4,operands,executor=fake_add,verifier=lambda *a,**kw:unsafe_iter(),lanes=4)
+        with self.assertRaisesRegex(ValueError,"verification"):
+            dispatch_u32_grid("add",4,operands,executor=fake_add,verifier=lambda *a,**kw:(True,2,3,4),lanes=4)

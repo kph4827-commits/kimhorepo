@@ -12,6 +12,7 @@ from struct import Struct
 
 SCHEDULER_VERSION=1
 U32_MAX=0xffffffff
+_OPS=frozenset(('add','sub','mul','and','or','xor','shl','shr','ult','eq','min','max'))
 
 @dataclass(frozen=True,slots=True)
 class GridPlan:
@@ -86,7 +87,7 @@ def dispatch_u32_grid(op,invocations,operand_at,*,executor,verifier=None,lanes=3
     verifiable. Threads run on CPU; this is not a hardware GPU driver.
     """
     plan=plan_grid(invocations,lanes,max_output_bytes)
-    if (not isinstance(op,str) or not op or not callable(operand_at) or not callable(executor)
+    if (type(op) is not str or op not in _OPS or not callable(operand_at) or not callable(executor)
         or (verifier is not None and not callable(verifier)) or type(workers) is not int or not 1<=workers<=8):
         raise ValueError("Invalid compute grid backend")
     full_mask=(1,)*lanes; prior=(0,)*lanes
@@ -106,8 +107,12 @@ def dispatch_u32_grid(op,invocations,operand_at,*,executor,verifier=None,lanes=3
             or any(raw[n:])):
             raise ValueError("Invalid compute grid result or padded lane write")
         raw=tuple(raw)
-        if verifier is not None and raw!=tuple(verifier(op,a,b,mask=mask,prior=prior)):
-            raise ValueError("Compute grid verification mismatch")
+        if verifier is not None:
+            expected=verifier(op,a,b,mask=mask,prior=prior)
+            if (not isinstance(expected,(tuple,list)) or len(expected)!=lanes
+                or any(not _word(v) for v in expected) or any(expected[n:])
+                or raw!=tuple(expected)):
+                raise ValueError("Compute grid verification mismatch")
         return start,n,raw
     return _run_grid(plan,workers,prepare,run)
 
