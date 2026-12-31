@@ -5,7 +5,7 @@ a bounded A row block and B column-major block. Output is row-major signed
 int32 little endian. No quantization scale or training; no hardware GPU.
 """
 from dataclasses import dataclass
-from struct import pack_into
+from struct import pack_into, unpack_from
 
 TENSOR_VERSION=1
 
@@ -52,13 +52,34 @@ def matmul_i8(a,b,*,m,k,n,tile_rows=8,tile_columns=8,max_macs=16_000_000,submit_
     No full transposed RHS or full intermediate product tensor is allocated.
     External results cannot be partially returned on failure.
     """
+    return _matmul(a,b,m=m,k=k,n=n,tile_rows=tile_rows,tile_columns=tile_columns,
+                   max_macs=max_macs,submit_tile=submit_tile,quant=None)
+
+def matmul_i8_requantized(a,b,*,m,k,n,shift,bias=None,tile_rows=8,tile_columns=8,
+                          max_macs=16_000_000,submit_tile=None):
+    """INT8 inference output with per-column INT32 bias and power-of-two scale.
+
+    Round to nearest (ties away from zero), then saturate to signed INT8.
+    External tiles still must return verified exact INT32 values; no full
+    INT32 output matrix is created. TensorResult.buffer uses signed int8.
+    """
+    if type(n) is not int or not 1<=n<=256 or type(shift) is not int or not 0<=shift<=31:
+        raise ValueError("Invalid requantization shape or shift")
+    if bias is None:bias=(0,)*n
+    if (not isinstance(bias,(tuple,list)) or len(bias)!=n or
+        any(type(v) is not int or not -2**31<=v<2**31 for v in bias)):
+        raise ValueError("Invalid requantization bias")
+    return _matmul(a,b,m=m,k=k,n=n,tile_rows=tile_rows,tile_columns=tile_columns,
+                   max_macs=max_macs,submit_tile=submit_tile,quant=(shift,tuple(bias)))
+
+def _matmul(a,b,*,m,k,n,tile_rows,tile_columns,max_macs,submit_tile,quant):
     if (any(type(v) is not int for v in (m,k,n,tile_rows,tile_columns,max_macs))
         or not 1<=m<=256 or not 1<=n<=256 or not 1<=k<=1024
         or not 1<=tile_rows<=32 or not 1<=tile_columns<=32 or not 1<=max_macs<=16_000_000
         or m*k*n>max_macs or type(a) is not bytes or type(b) is not bytes
         or len(a)!=m*k or len(b)!=k*n or (submit_tile is not None and not callable(submit_tile))):
         raise ValueError("Invalid INT8 matrix shape or budget")
-    out=bytearray(m*n*4);calls=peak=0
+    out=bytearray(m*n*(1 if quant is not None else 4));calls=peak=0
     bv=memoryview(b)
     for c in range(0,n,tile_columns):
         nc=min(tile_columns,n-c)
@@ -70,7 +91,16 @@ def matmul_i8(a,b,*,m,k,n,tile_rows=8,tile_columns=8,max_macs=16_000_000,submit_
             expected=reference_tile(cmd);calls+=1
             actual=expected if submit_tile is None else submit_tile(cmd)
             if type(actual) is not bytes or actual!=expected:raise ValueError("INT8 tensor backend mismatch")
-            for j in range(nr):
-                start=((r+j)*n+c)*4;src=j*nc*4
-                out[start:start+nc*4]=actual[src:src+nc*4]
+            if quant is None:
+                for j in range(nr):
+                    start=((r+j)*n+c)*4;src=j*nc*4
+                    out[start:start+nc*4]=actual[src:src+nc*4]
+            else:
+                shift,bias=quant;half=1<<(shift-1) if shift else 0
+                for j in range(nr):
+                    for t in range(nc):
+                        v=unpack_from("<i",actual,(j*nc+t)*4)[0]+bias[c+t]
+                        q=(abs(v)+half)>>shift
+                        if v<0:q=-q
+                        out[(r+j)*n+c+t]=max(-128,min(127,q))&255
     return TensorResult(bytes(out),m,n,calls,peak)

@@ -33,3 +33,29 @@ class TensorTests(unittest.TestCase):
         for extra in ({"m":True},{"k":2},{"tile_rows":0},{"max_macs":59}):
             with self.assertRaises(ValueError):matmul_i8(bytes(15),bytes(20),**{**dict(m=3,k=5,n=4),**extra})
         with self.assertRaises(ValueError):reference_tile(TensorTile(0,0,1,1,2,b"x",b"zz"))
+
+    def test_fused_quantization_matches_independent_reference(self):
+        from video_engine.kimho_gpu_tensor import matmul_i8_requantized
+        rng=np.random.default_rng(155)
+        for m,k,n in ((1,1,1),(3,5,7),(33,17,19),(64,96,64)):
+            a=rng.integers(-128,128,(m,k),dtype=np.int8);b=rng.integers(-128,128,(k,n),dtype=np.int8)
+            bias=rng.integers(-30000,30000,n,dtype=np.int32).tolist()
+            acc=a.astype(np.int64)@b.astype(np.int64)+bias
+            for shift in (0,1,7,15,31):
+                expected=np.clip(np.sign(acc)*((np.abs(acc)+(1<<(shift-1) if shift else 0))>>shift),-128,127).astype(np.int8)
+                r=matmul_i8_requantized(a.tobytes(),b.tobytes(),m=m,k=k,n=n,shift=shift,bias=bias,tile_rows=7,tile_columns=8,submit_tile=reference_tile)
+                self.assertEqual(r.buffer,expected.tobytes())
+                self.assertEqual(len(r.buffer),m*n)
+        print('Fused int8 inference: 20 NumPy reference cases; 64x64 output 16384 -> 4096 bytes')
+
+    def test_quantization_rounding_saturation_and_reject_before_submit(self):
+        from video_engine.kimho_gpu_tensor import matmul_i8_requantized
+        args=dict(m=1,k=1,n=6,shift=1,bias=[1,-1,3,-3,1000,-1000])
+        r=matmul_i8_requantized(b'\0',bytes(6),**args)
+        self.assertEqual(struct.unpack('6b',r.buffer),(1,-1,2,-2,127,-128))
+        calls=[]
+        def submit(tile):calls.append(tile);return b'bad'
+        for kw in ({'shift':32},{'bias':[True]*6},{'bias':[2**31]*6}):
+            with self.assertRaises(ValueError):matmul_i8_requantized(b'\0',bytes(6),**(args|kw),submit_tile=submit)
+        self.assertEqual(calls,[])
+        with self.assertRaisesRegex(ValueError,'mismatch'):matmul_i8_requantized(b'\0',bytes(6),**args,submit_tile=submit)
