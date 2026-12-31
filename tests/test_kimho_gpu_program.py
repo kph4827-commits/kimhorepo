@@ -105,3 +105,30 @@ class NativeProgramTests(unittest.TestCase):
             self.assertEqual((tuple(bank),tuple(out)),(tuple(range(8)),(999,)))
             self.assertRaises(ValueError,core.execute_program_selected,[0x8000],regs,output_register=7)
             print("Selected register parity:",cases,"program/mask/register cases; output words 8N -> N")
+
+    def test_checked_native_buffer_lengths_no_write(self):
+        import ctypes,shutil,subprocess,tempfile
+        from pathlib import Path
+        from video_engine.kimho_gpu_core import NativeU32Core
+        if not shutil.which("cc"):self.skipTest("C compiler required")
+        with tempfile.TemporaryDirectory() as d:
+            lib=Path(d)/"core.so"
+            src=Path(__file__).resolve().parents[1]/"video_engine/native/kimho_u32_core.c"
+            subprocess.run(["cc","-std=c99","-O2","-Wall","-Wextra","-Werror","-shared","-fPIC",str(src),"-o",str(lib)],check=True)
+            core=NativeU32Core(lib)
+            words=(ctypes.c_uint16*1)(encode_instruction("add",2,0,1))
+            mask=(ctypes.c_uint8*2)(1,1)
+            bank=(ctypes.c_uint32*16)(*range(16));out=(ctypes.c_uint32*2)(99,99)
+            fn=core._library.kimho_u32_program_selected_checked_v2
+            fn.argtypes=[ctypes.c_uint32,ctypes.c_uint32,ctypes.POINTER(ctypes.c_uint16),ctypes.c_size_t,
+                ctypes.POINTER(ctypes.c_uint8),ctypes.c_size_t,ctypes.POINTER(ctypes.c_uint32),ctypes.c_size_t,
+                ctypes.c_uint32,ctypes.POINTER(ctypes.c_uint32),ctypes.c_size_t]
+            fn.restype=ctypes.c_int
+            for wc,mc,bc,oc in ((0,2,16,2),(1,1,16,2),(1,2,15,2),(1,2,16,1),(2,2,16,2)):
+                with self.subTest(counts=(wc,mc,bc,oc)):
+                    self.assertEqual(fn(2,1,words,wc,mask,mc,bank,bc,2,out,oc),1)
+                    self.assertEqual(tuple(out),(99,99))
+            self.assertEqual(fn(2,1,words,1,mask,2,bank,16,2,out,2),0)
+            self.assertEqual(tuple(out),(2,4))
+            self.assertEqual(tuple(bank),tuple(range(16)))
+            self.assertEqual(core.execute_program_selected([words[0]],[(2*i,2*i+1) for i in range(8)],output_register=2),(2,4))

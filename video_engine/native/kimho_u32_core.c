@@ -116,3 +116,16 @@ int kimho_u32_program_selected_v1(uint32_t n,uint32_t count,const uint16_t *word
     }
     return 0;
 }
+
+/* Checked ABI: all counts are element counts, not bytes. This validates
+ * declared buffer lengths before touching memory. Caller must still supply
+ * real allocations of those lengths and keep buffers non-overlapping. */
+int kimho_u32_program_selected_checked_v2(
+        uint32_t n,uint32_t count,const uint16_t *words,size_t word_count,
+        const uint8_t *mask,size_t mask_count,const uint32_t *bank,size_t bank_count,
+        uint32_t selected,uint32_t *out,size_t out_count) {
+    if(!n || n>256u || !count || count>64u ||
+       word_count!=count || mask_count!=n || bank_count!=(size_t)8u*n || out_count!=n)
+        return 1;
+    return kimho_u32_program_selected_v1(n,count,words,mask,bank,selected,out);
+}

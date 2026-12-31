@@ -4,7 +4,7 @@ An ISA-level prototype, not RTL, a GPU driver, or physical parallel hardware.
 Input/output words are uint32; shifts use the low five bits of the count.
 Inactive lanes preserve the previous destination value.
 """
-from ctypes import CDLL, POINTER, c_uint8, c_uint16, c_uint32, c_int
+from ctypes import CDLL, POINTER, c_uint8, c_uint16, c_uint32, c_int, c_size_t
 from pathlib import Path
 
 ISA_VERSION = 1
@@ -98,12 +98,21 @@ class NativeU32Core:
         decoded,bank,active=_prepare_program(words,registers,mask)
         n=len(active);count=len(decoded)
         canonical=tuple(encode_instruction(*ins) for ins in decoded)
-        fn=self._library.kimho_u32_program_selected_v1
-        fn.argtypes=[c_uint32,c_uint32,POINTER(c_uint16),POINTER(c_uint8),POINTER(c_uint32),c_uint32,POINTER(c_uint32)]
-        fn.restype=c_int
         source=(c_uint32*(8*n))(*(v for row in bank for v in row))
         out=(c_uint32*n)()
-        rc=fn(n,count,(c_uint16*count)(*canonical),(c_uint8*n)(*active),source,output_register,out)
+        encoded=(c_uint16*count)(*canonical); flags=(c_uint8*n)(*active)
+        checked=getattr(self._library,"kimho_u32_program_selected_checked_v2",None)
+        if checked is not None:
+            checked.argtypes=[c_uint32,c_uint32,POINTER(c_uint16),c_size_t,POINTER(c_uint8),c_size_t,
+                              POINTER(c_uint32),c_size_t,c_uint32,POINTER(c_uint32),c_size_t]
+            checked.restype=c_int
+            rc=checked(n,count,encoded,len(encoded),flags,len(flags),source,len(source),output_register,out,len(out))
+        else:
+            # Legacy trusted local library: the Python-owned buffers have exact lengths.
+            fn=self._library.kimho_u32_program_selected_v1
+            fn.argtypes=[c_uint32,c_uint32,POINTER(c_uint16),POINTER(c_uint8),POINTER(c_uint32),c_uint32,POINTER(c_uint32)]
+            fn.restype=c_int
+            rc=fn(n,count,encoded,flags,source,output_register,out)
         if rc:raise RuntimeError("Native selected register program rejected input: "+str(rc))
         result=tuple(out)
         if verify and result!=execute_program_u32(canonical,bank,mask=active)[output_register]:
