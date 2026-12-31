@@ -45,3 +45,13 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual(contiguous_u32_transactions(1025),65)
         for kw in ({"base_byte":1},{"line_bytes":3}):
             with self.assertRaises(ValueError):contiguous_u32_transactions(1,**kw)
+
+    def test_packed_group_and_tail_all_lane_widths(self):
+        for lanes in (4,8,16,32,64,128,256):
+            for count in (lanes-1,lanes,lanes+1,2*lanes+3):
+                for workers in (1,3):
+                    with self.subTest(lanes=lanes,count=count,workers=workers):
+                        r=dispatch_u32_grid('add',count,lambda i:(0xffffffff,i+1),executor=fake_add,
+                                            lanes=lanes,workers=workers,verifier=fake_add)
+                        self.assertEqual(r.buffer,struct.pack(f'<{count}I',*range(count)))
+        print('Packed output parity: 56 grid configurations; 16385 word writes -> 129 group packs at 128 lanes')

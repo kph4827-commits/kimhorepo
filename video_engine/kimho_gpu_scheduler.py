@@ -8,7 +8,7 @@ Hardware execution, if available later, must use the same versioned contract.
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from struct import pack_into
+from struct import Struct
 
 SCHEDULER_VERSION=1
 U32_MAX=0xffffffff
@@ -64,6 +64,10 @@ def dispatch_u32_grid(op,invocations,operand_at,*,executor,verifier=None,lanes=3
         raise ValueError("Invalid compute grid backend")
     def word(v):return type(v) is int and 0<=v<=U32_MAX
     out=bytearray(plan.output_bytes)
+    full_mask=(1,)*lanes; prior=(0,)*lanes
+    full_pack=Struct(f"<{lanes}I")
+    tail=invocations%lanes
+    tail_pack=Struct(f"<{tail}I") if tail else full_pack
     def prepare(group_id):
         start=group_id*lanes;n=min(lanes,invocations-start)
         a=[0]*lanes;b=[0]*lanes
@@ -72,10 +76,9 @@ def dispatch_u32_grid(op,invocations,operand_at,*,executor,verifier=None,lanes=3
             if not isinstance(row,(tuple,list)) or len(row)!=2 or not all(word(v) for v in row):
                 raise ValueError("Invalid generated u32 operands")
             a[j],b[j]=row
-        return start,n,tuple(a),tuple(b),(1,)*n+(0,)*(lanes-n)
+        return start,n,tuple(a),tuple(b),full_mask if n==lanes else (1,)*n+(0,)*(lanes-n)
     def run(group):
         start,n,a,b,mask=group
-        prior=(0,)*lanes
         raw=executor(op,a,b,mask=mask,prior=prior)
         if (not isinstance(raw,(tuple,list)) or len(raw)!=lanes or any(not word(v) for v in raw)
             or any(raw[n:])):
@@ -86,7 +89,8 @@ def dispatch_u32_grid(op,invocations,operand_at,*,executor,verifier=None,lanes=3
         return start,n,raw
     def emit(result):
         start,n,raw=result
-        for j in range(n):pack_into("<I",out,(start+j)*4,raw[j])
+        if n==lanes:full_pack.pack_into(out,start*4,*raw)
+        else:tail_pack.pack_into(out,start*4,*raw[:n])
     if workers==1:
         for group in range(plan.groups):emit(run(prepare(group)))
     else:
