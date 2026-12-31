@@ -115,3 +115,11 @@ class TensorTests(unittest.TestCase):
             kw=dict(m=3,k=5,n=4,tile_rows=2,tile_columns=3,shift=4)
             self.assertEqual(matmul_i8_requantized(a,b,**kw,submit_tile=native).buffer,matmul_i8_requantized(a,b,**kw).buffer)
             print("Native signed INT8 C99 tile parity:",cases,"random shapes plus extreme signed and verified pipeline")
+
+    def test_tile_coordinate_bounds_and_zero_scan_parity(self):
+        for row,col in ((256,0),(0,256),(255,255),(-1,0),(10**100,0)):
+            with self.assertRaises(ValueError):reference_tile(TensorTile(row,col,2,2,1,b"ab",b"cd"))
+        self.assertEqual(len(reference_tile(TensorTile(254,254,2,2,1,b"ab",b"cd"))),16)
+        a=bytes(128*32);b=bytes(32*32)
+        kw=dict(m=128,k=32,n=32,tile_rows=32,tile_columns=8)
+        self.assertEqual(matmul_i8(a,b,**kw).buffer,matmul_i8(a,b,**kw,skip_zero_tiles=True).buffer)

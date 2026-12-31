@@ -34,6 +34,7 @@ def _validate_tile(tile):
     if (not isinstance(tile,TensorTile) or any(type(v) is not int for v in
         (tile.row,tile.column,tile.rows,tile.columns,tile.k)) or min(tile.row,tile.column)<0
         or not 1<=tile.rows<=32 or not 1<=tile.columns<=32 or not 1<=tile.k<=1024
+        or tile.row>256-tile.rows or tile.column>256-tile.columns
         or type(tile.a) is not bytes or type(tile.b_columns) is not bytes
         or len(tile.a)!=tile.rows*tile.k or len(tile.b_columns)!=tile.columns*tile.k):
         raise ValueError("Invalid INT8 tensor tile")
@@ -107,8 +108,8 @@ def _matmul(a,b,*,m,k,n,tile_rows,tile_columns,max_macs,submit_tile,quant,skip_z
         or len(a)!=m*k or len(b)!=k*n or (submit_tile is not None and not callable(submit_tile))):
         raise ValueError("Invalid INT8 matrix shape or budget")
     out=bytearray(m*n*(1 if quant is not None else 4));calls=peak=skipped=0
-    zero_rows={r for r in range(0,m,tile_rows) if not any(a[r*k:min(r+tile_rows,m)*k])} if skip_zero_tiles else set()
-    bv=memoryview(b)
+    av=memoryview(a);bv=memoryview(b)
+    zero_rows={r for r in range(0,m,tile_rows) if not any(av[r*k:min(r+tile_rows,m)*k])} if skip_zero_tiles else set()
     for c in range(0,n,tile_columns):
         nc=min(tile_columns,n-c)
         block=b"".join(bytes(bv[j::n]) for j in range(c,c+nc))
