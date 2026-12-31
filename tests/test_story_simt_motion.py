@@ -169,3 +169,16 @@ class StorySimtTests(unittest.TestCase):
                         with self.assertRaisesRegex(ValueError,"backend buffer"):
                             backend(cmd.wire())
                         self.assertIsNone(backend.last_stats)
+
+class PrefixAllocationTests(unittest.TestCase):
+    def test_short_prefix_is_same_immutable_object(self):
+        from video_engine.story_gpu_motion import _MotionCommand
+        def cmd(frames):
+            return _MotionCommand("job",frames,("a","b"),(2,7),("asset","asset"),("a"*64,"b"*64),8).wire()
+        backend=SimtMotionBackend(add,dispatcher=dispatch,reuse_prefix=True)
+        rows=backend.submit_batch([cmd(3),cmd(12),cmd(3),cmd(6),cmd(3),cmd(6)])
+        self.assertEqual(rows[0],rows[1][:24])
+        self.assertEqual(rows[3],rows[1][:48])
+        self.assertIs(rows[0],rows[2]);self.assertIs(rows[0],rows[4]);self.assertIs(rows[3],rows[5])
+        self.assertEqual(backend.last_stats.reused_commands,5)
+

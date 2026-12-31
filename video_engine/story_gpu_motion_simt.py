@@ -78,7 +78,7 @@ class SimtMotionBackend:
             total+=size
             if total>self.max_batch_bytes:raise ValueError("SIMT motion batch byte budget exceeded")
             validated.append((tuple(offsets),frames,lanes,groups,size))
-        result=[];wg=active=padded=inflight=reused=0;cache={};longest={}
+        result=[];wg=active=padded=inflight=reused=0;cache={};longest={};prefixes={}
         if self.reuse_prefix:
             for row in validated:
                 key=(row[0],row[2])
@@ -87,7 +87,9 @@ class SimtMotionBackend:
             requested=size
             key=(offsets,lanes) if self.reuse_prefix else (offsets,frames,lanes)
             if (self.reuse_identical or self.reuse_prefix) and key in cache:
-                result.append(cache[key][:requested]);reused+=1;continue
+                prefix_key=(key,requested)
+                if prefix_key not in prefixes:prefixes[prefix_key]=cache[key][:requested]
+                result.append(prefixes[prefix_key]);reused+=1;continue
             if self.reuse_prefix:offsets,frames,lanes,groups,size=longest[key]
             count=len(offsets)
             def operands(i):
@@ -105,7 +107,9 @@ class SimtMotionBackend:
                     selected_executor=self.selected_executor,output_register=2,verifier=self.program_verifier,
                     lanes=lanes,max_output_bytes=size,workers=self.workers)
             plan=getattr(raw,"plan",None);buf=getattr(raw,"buffer",None);pending=getattr(raw,"max_inflight",None)
-            if (type(buf) is not bytes or len(buf)!=size or getattr(plan,"invocations",None)!=size//4
+            fields=("invocations","lanes","groups","padded_lanes","output_bytes")
+            if (type(buf) is not bytes or len(buf)!=size or any(type(getattr(plan,f,None)) is not int for f in fields)
+                or getattr(plan,"invocations",None)!=size//4
                 or getattr(plan,"lanes",None)!=lanes or getattr(plan,"groups",None)!=groups
                 or getattr(plan,"padded_lanes",None)!=groups*lanes-size//4
                 or getattr(plan,"output_bytes",None)!=size or type(pending) is not int
@@ -116,7 +120,9 @@ class SimtMotionBackend:
             if not _matches_motion_buffer(buf, offsets):
                 raise ValueError("Invalid SIMT motion backend buffer")
             if self.reuse_identical or self.reuse_prefix:cache[key]=buf
-            result.append(buf[:requested]);wg+=groups;active+=size//4;padded+=groups*lanes-size//4
+            result.append(buf[:requested])
+            if self.reuse_prefix or self.reuse_identical:prefixes[(key,requested)]=result[-1]
+            wg+=groups;active+=size//4;padded+=groups*lanes-size//4
             inflight=max(inflight,pending)
         self.last_stats=MotionSimtStats(len(result),wg,active,padded,total,inflight,reused)
         return result
