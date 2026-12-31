@@ -103,3 +103,23 @@ class SchedulerTests(unittest.TestCase):
             dispatch_u32_program_grid([0],4,row,executor=wrong,verifier=good,lanes=4)
         with self.assertRaisesRegex(ValueError,"registers"):
             dispatch_u32_program_grid([0],4,lambda i:(0,)*7,executor=good,lanes=4)
+
+    def test_selected_executor_padded_tail_verifier_and_legacy_equivalence(self):
+        from video_engine.kimho_gpu_scheduler import dispatch_u32_program_grid
+        words=(32|1024,) # add r2 = r0+r1
+        def row(i):return (i,5,0,0,0,0,0,0)
+        def full(w,bank,*,mask):
+            a=list(bank);a[2]=tuple(x+y if m else old for x,y,m,old in zip(a[0],a[1],mask,a[2]));return a
+        selected_words=[]
+        def selected(w,bank,*,output_register,mask):
+            result=full(w,bank,mask=mask)[output_register];selected_words.append(len(result));return result
+        old=dispatch_u32_program_grid(words,1025,row,executor=full,output_register=2,lanes=32)
+        new=dispatch_u32_program_grid(words,1025,row,selected_executor=selected,verifier=full,output_register=2,lanes=32,workers=3)
+        self.assertEqual(new.buffer,old.buffer)
+        self.assertEqual(sum(selected_words),33*32)
+        self.assertEqual(struct.unpack("<1025I",new.buffer),tuple(i+5 for i in range(1025)))
+        with self.assertRaises(ValueError):dispatch_u32_program_grid(words,4,row,executor=full,selected_executor=selected)
+        def bad(w,bank,*,output_register,mask):return (5,)*len(mask)
+        with self.assertRaisesRegex(ValueError,"padded"):dispatch_u32_program_grid(words,3,row,selected_executor=bad,lanes=4)
+        with self.assertRaisesRegex(ValueError,"verification"):dispatch_u32_program_grid(words,4,row,selected_executor=bad,verifier=full,output_register=2,lanes=4)
+        print("Selected grid backend result: 8448 ->",sum(selected_words),"padded words for 33x32 groups; exact selected output")

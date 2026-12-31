@@ -111,13 +111,16 @@ def dispatch_u32_grid(op,invocations,operand_at,*,executor,verifier=None,lanes=3
         return start,n,raw
     return _run_grid(plan,workers,prepare,run)
 
-def dispatch_u32_program_grid(words,invocations,register_at,*,executor,
-                              output_register=0,verifier=None,lanes=32,
+def dispatch_u32_program_grid(words,invocations,register_at,*,executor=None,
+                              selected_executor=None,output_register=0,verifier=None,lanes=32,
                               max_output_bytes=32*1024*1024,workers=1):
     """Dispatch an ISA-v1 program and publish only one selected register.
 
     register_at(index) returns eight u32 initial words. The executor and
     optional verifier implement (words, bank, mask=...) -> eight lane vectors.
+    Alternatively selected_executor(words, bank, output_register=..., mask=...)
+    returns just the selected lane vector; only its padding is observable.
+    A full-bank verifier may still check the selected value against reference.
     Whole-program instruction validation precedes callbacks; padded lanes
     must remain zero in *every* register. No full intermediate grid exists.
     A failing group aborts the return; callbacks must be pure/thread-safe.
@@ -126,7 +129,10 @@ def dispatch_u32_program_grid(words,invocations,register_at,*,executor,
     if (not isinstance(words,(list,tuple)) or not 1<=len(words)<=64 or
         any(type(w) is not int or not 0<=w<8192 or (w&15)>=12 for w in words)
         or type(output_register) is not int or not 0<=output_register<8
-        or not callable(register_at) or not callable(executor)
+        or not callable(register_at)
+        or (executor is None)==(selected_executor is None)
+        or (executor is not None and not callable(executor))
+        or (selected_executor is not None and not callable(selected_executor))
         or (verifier is not None and not callable(verifier))
         or type(workers) is not int or not 1<=workers<=8):
         raise ValueError("Invalid compute program grid")
@@ -148,6 +154,15 @@ def dispatch_u32_program_grid(words,invocations,register_at,*,executor,
         return tuple(tuple(row) for row in raw)
     def run(group):
         start,n,bank,mask=group
+        if selected_executor is not None:
+            raw=selected_executor(words,bank,output_register=output_register,mask=mask)
+            if (not isinstance(raw,(tuple,list)) or len(raw)!=lanes or
+                any(not _word(v) for v in raw) or any(raw[n:])):
+                raise ValueError("Invalid selected program grid result or padded write")
+            result=tuple(raw)
+            if verifier is not None and result!=normalize(verifier(words,bank,mask=mask),n)[output_register]:
+                raise ValueError("Selected program grid verification mismatch")
+            return start,n,result
         result=normalize(executor(words,bank,mask=mask),n)
         if verifier is not None and result!=normalize(verifier(words,bank,mask=mask),n):
             raise ValueError("Program grid verification mismatch")
