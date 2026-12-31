@@ -5,7 +5,7 @@ from cryptography.hazmat.primitives import hashes,serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from kimho_pc.runtime import allowed, valid, extract_engine, public_tls_context, missing_issuer, open_download
 from unittest.mock import patch, Mock
-from kimho_pc.shared import SharedChat, issue_certificate, private_ipv4
+from kimho_pc.shared import SharedChat, PairingBridge, issue_certificate, private_ipv4
 from kimho_android.bridge.server import DeviceAuth, Gateway, RenderQueue, canonical
 
 class CompanionTest(unittest.TestCase):
@@ -30,14 +30,23 @@ class CompanionTest(unittest.TestCase):
             self.assertEqual(issue_certificate(d,"127.0.0.1")[2],pin)
             self.assertNotEqual(issue_certificate(d,"192.168.1.10")[2],pin)
         with self.assertRaises(ValueError):private_ipv4("8.8.8.8")
+    def test_pairing_requires_explicit_phone_peer_before_stopping_existing_pair(self):
+        bridge=PairingBridge()
+        with patch.object(bridge,"stop") as stop:
+            with self.assertRaisesRegex(ValueError,"exact registered phone IPv4"):
+                bridge.start("unused","192.168.1.10","unused",None,8080,None)
+            with self.assertRaises(ValueError):
+                bridge.start("unused","192.168.1.10","unused",None,8080,None,allowed_peer="8.8.8.8")
+            stop.assert_not_called()
+
     def test_gateway(self):
         key=ec.generate_private_key(ec.SECP256R1())
         pub=base64.b64encode(key.public_key().public_bytes(serialization.Encoding.DER,serialization.PublicFormat.SubjectPublicKeyInfo)).decode()
         with tempfile.TemporaryDirectory() as d:
             cert,pk,pin=issue_certificate(d,"127.0.0.1")
             render=RenderQueue(Path(d)/"out");shared=SharedChat(lambda body,port:{"choices":[{"message":{"content":"ok"}}]})
-            gateway=Gateway(("127.0.0.1",0),DeviceAuth(pub),render,0,shared.request,shared.snapshot)
-            tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);tls.load_cert_chain(cert,pk);gateway.socket=tls.wrap_socket(gateway.socket,server_side=True)
+            tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);tls.minimum_version=ssl.TLSVersion.TLSv1_2;tls.load_cert_chain(cert,pk)
+            gateway=Gateway(("127.0.0.1",0),DeviceAuth(pub),render,0,shared.request,shared.snapshot,tls_context=tls)
             thread=threading.Thread(target=gateway.serve_forever,daemon=True);thread.start()
             try:
                 opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile=str(cert))))

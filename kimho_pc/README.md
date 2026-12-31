@@ -10,11 +10,12 @@ The private test executable is unsigned; verify its source and checksum before r
 1. Start PC AI and wait for Ready. Both devices must be on the same private Wi-Fi.
 2. S24 Kimho AI Local > 설정 > 기기 공개키 복사 (PC 등록용).
    Transfer only the public key securely to the PC (not a private key).
-3. PC > S24 연결 > select the PC LAN IP and paste the S24 public key; 연결 시작.
+3. PC > S24 연결 > select the PC LAN IP, enter the exact S24 Wi-Fi IPv4, and paste the S24 public key; 연결 시작.
 4. Copy the displayed HTTPS address and 64-character certificate fingerprint into
    phone settings; save and confirm PC connection. Choose PC AI.
-   Windows private-network firewall access must be enabled for the app on TCP 8443;
-   never configure public access or router port forwarding.
+   Windows Firewall should allow TCP 8443 for this executable only on the Private
+   profile, scoped to that exact S24 address. Never enable public access or router
+   port forwarding. See [firewall deployment and recovery](../docs/firewall.md).
 5. S24 PC-mode questions appear in the PC transcript. PC conversation context is
    shared with S24 PC-mode replies. Existing Android 0.2 does not display
    PC-originated messages from the history endpoint as a full transcript.
@@ -27,7 +28,10 @@ The private test executable is unsigned; verify its source and checksum before r
 PC transcript is memory-only, latest 20 messages, with the most recent exchange as
 model context, and up to 1,000 characters per prompt. Closing PC stops pairing and
 inference. No GitHub credentials, chat, or key data are sent to GitHub by the app.
-The original Android app still supports independent phone inference.
+The original Android app still supports independent phone inference. The bridge
+checks the TCP peer before TLS, bounds simultaneous connections, limits new
+connection rate, then requires the original P-256 device signature. No external
+connection is enabled until a peer is explicitly registered.
 The runtime and model live under %LOCALAPPDATA%/KimhoAI/models, certificate/key
 in pairing/, and MP4s in renders/. Windows user access controls protect these files;
 the desktop app does not add an independent account login. Only use a trusted PC.

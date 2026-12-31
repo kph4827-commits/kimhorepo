@@ -43,7 +43,7 @@ class Desktop:
         self.shared=SharedChat();self.bridge=PairingBridge();self.events=queue.Queue();self.render=RenderQueue(ROOT/"renders")
         self.starting=False;self.sending=False;self.pairing=False;self.last_history=None;self.last_jobs=None
         self.status=tk.StringVar(value="AI 준비 필요 · 최초 1회 무료 모델 다운로드")
-        self.link=tk.StringVar(value="연결 전");self.url=tk.StringVar();self.pin=tk.StringVar();self.pair_key=tk.StringVar()
+        self.link=tk.StringVar(value="연결 전");self.url=tk.StringVar();self.pin=tk.StringVar();self.pair_key=tk.StringVar();self.peer=tk.StringVar();self.firewall_status=tk.StringVar(value="방화벽: 외부 연결 닫힘")
         ips=local_ips();self.host=tk.StringVar(value=ips[0] if ips else "")
         ui.title("Kimho AI PC "+VERSION);ui.geometry("880x680");ui.minsize(700,560);ui.configure(bg=BG)
         style=ttk.Style(ui);style.theme_use("clam");style.configure(".",font=("맑은 고딕",10),background=BG,foreground=INK)
@@ -68,17 +68,20 @@ class Desktop:
         ttk.Label(pair,text="1. 휴대폰 Kimho AI Local → 설정 → 기기 공개키 복사.\n2. 신뢰하는 방법으로 공개키를 PC에 옮겨 붙여넣으세요.\n3. 연결 시작 후 주소와 인증서 지문을 휴대폰 설정에 입력하고 PC AI를 선택하세요.",wraplength=750,justify="left").pack(anchor="w",pady=8)
         ttk.Label(pair,text="PC LAN IPv4").pack(anchor="w")
         ttk.Combobox(pair,textvariable=self.host,values=ips).pack(fill="x",pady=(2,12))
+        ttk.Label(pair,text="허용할 S24 Wi-Fi IPv4 (정확한 주소 1개)").pack(anchor="w")
+        ttk.Entry(pair,textvariable=self.peer).pack(fill="x",pady=(2,8))
         ttk.Label(pair,text="S24 기기 공개키").pack(anchor="w")
         ttk.Entry(pair,textvariable=self.pair_key).pack(fill="x",pady=(2,8))
         row=ttk.Frame(pair);row.pack(fill="x")
         self.pair_button=ttk.Button(row,text="연결 시작",style="Primary.TButton",command=self.start_pair);self.pair_button.pack(side="left")
         ttk.Button(row,text="연결 종료",command=self.stop_pair).pack(side="left",padx=6)
-        ttk.Label(pair,textvariable=self.link,wraplength=760).pack(anchor="w",pady=12)
+        ttk.Label(pair,textvariable=self.link,wraplength=760).pack(anchor="w",pady=(8,2))
+        ttk.Label(pair,textvariable=self.firewall_status,wraplength=760).pack(anchor="w",pady=(0,6))
         for title,var in [("PC HTTPS 주소",self.url),("인증서 SHA-256 지문",self.pin)]:
             ttk.Label(pair,text=title).pack(anchor="w");r=ttk.Frame(pair);r.pack(fill="x",pady=(2,8))
             ttk.Entry(r,textvariable=var,state="readonly").pack(side="left",fill="x",expand=True)
             ttk.Button(r,text="복사",command=lambda v=var:self.copy(v.get())).pack(side="right",padx=(6,0))
-        ttk.Label(pair,text="PC 모드는 등록된 공개키로 서명한 요청만 승인합니다. Windows 방화벽에서 개인 네트워크만 허용하세요. 기존 휴대폰 로컬 대화 기록은 자동 병합하지 않습니다.",wraplength=730).pack(anchor="w",pady=6)
+        ttk.Label(pair,text="PC 모드는 허용 IP·TLS·등록된 공개키 서명을 모두 검증합니다. Windows 방화벽의 TCP 8443 허용 대상도 해당 S24 IP로 제한하세요. IP가 변경되면 연결을 종료한 뒤 다시 등록하세요.",wraplength=730).pack(anchor="w",pady=6)
         ttk.Label(video,text="kimhorepo 격투 영상 엔진",font=("맑은 고딕",15,"bold")).pack(anchor="w")
         ttk.Label(video,text="PC와 휴대폰에서 요청한 미리보기 영상 작업을 관리합니다.").pack(anchor="w",pady=8)
         r=ttk.Frame(video);r.pack(fill="x")
@@ -133,14 +136,14 @@ class Desktop:
     def start_pair(self):
         if not self.runtime.port:messagebox.showinfo("안내","먼저 PC AI를 시작하세요.");return
         if self.pairing:return
-        host=self.host.get().strip();key=self.pair_key.get().strip()
-        if not host or not key:messagebox.showinfo("안내","PC IPv4와 휴대폰 공개키를 입력하세요.");return
+        host=self.host.get().strip();key=self.pair_key.get().strip();peer=self.peer.get().strip()
+        if not host or not key or not peer:messagebox.showinfo("안내","PC IPv4, S24 Wi-Fi IPv4, 휴대폰 공개키를 입력하세요.");return
         self.pairing=True;self.pair_button.configure(state="disabled")
         def done(result,err):
             self.pairing=False;self.pair_button.configure(state="normal")
             if err:self.link.set("연결 실패: "+err);self.url.set("");self.pin.set("")
             else:self.url.set(result[0]);self.pin.set(result[1]);self.link.set("연결 대기 중 · 휴대폰에서 PC 연결 확인");self.pair_key.set("")
-        self.run(lambda:self.bridge.start(ROOT/"pairing",host,key,self.render,self.runtime.port,self.shared),done)
+        self.run(lambda:self.bridge.start(ROOT/"pairing",host,key,self.render,self.runtime.port,self.shared,allowed_peer=peer),done)
     def stop_pair(self):
         if self.pairing:return
         self.pairing=True
@@ -191,6 +194,11 @@ class Desktop:
             for j in reversed(jobs):self.tree.insert("","end",iid=j["id"],values=(j["id"],j["seconds"],j["state"]))
             if select and self.tree.exists(select[0]):self.tree.selection_set(select[0])
             self.last_jobs=jobs
+        firewall=self.bridge.firewall_snapshot()
+        if firewall is None:self.firewall_status.set("방화벽: 외부 연결 닫힘")
+        else:
+            blocked=sum(firewall[k] for k in ("peer_blocked","rate_blocked","capacity_blocked","tls_failed","auth_failed","invalid_request"))
+            self.firewall_status.set(f"방화벽 활성 · 등록 IP만 허용 · 기록된 차단/거부 {blocked}건")
         self.ui.after(300,self.poll)
     def close(self):
         if self.starting or self.pairing or self.sending or any(j["state"] in ("queued","running") for j in self.render.snapshot()):

@@ -18,10 +18,17 @@ from urllib.error import HTTPError
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
+if __package__:
+    from .firewall import IngressPolicy,ConnectionLimiter
+else:
+    from firewall import IngressPolicy,ConnectionLimiter
 
 MAX_BODY = 128 * 1024
 MAX_VIDEO = 16 * 1024 * 1024
 MAX_JOBS = 8
+MAX_CONNECTIONS = 8
+TLS_TIMEOUT = 5
+REQUEST_TIMEOUT = 10
 JOB = re.compile(r"[0-9a-f]{32}")
 NONCE = re.compile(r"[0-9a-f-]{36}")
 
@@ -146,37 +153,99 @@ def relay_chat(body, port):
 
 class Gateway(ThreadingHTTPServer):
     daemon_threads=True
-    def __init__(self,address,auth,queue,model_port,chat=relay_chat,history=None):
-        super().__init__(address,Handler)
+    request_queue_size=8
+    def __init__(self,address,auth,queue,model_port,chat=relay_chat,history=None,*,
+                 allowed_peer=None,tls_context=None,max_connections=MAX_CONNECTIONS,limiter=None):
+        policy=IngressPolicy.create(address[0],allowed_peer)
+        if tls_context is not None and (not isinstance(tls_context,ssl.SSLContext)
+            or tls_context.protocol!=ssl.PROTOCOL_TLS_SERVER
+            or tls_context.minimum_version<ssl.TLSVersion.TLSv1_2):
+            raise ValueError("Gateway requires a TLS server context with TLS 1.2 minimum")
+        if not policy.bind.is_loopback and tls_context is None:
+            raise ValueError("LAN gateway requires TLS; cleartext is local-test-only")
+        if type(max_connections) is not int or not 1<=max_connections<=32:
+            raise ValueError("Invalid gateway connection budget")
+        self.policy=policy;self.tls_context=tls_context
+        self.firewall=limiter if limiter is not None else ConnectionLimiter()
+        self.slots=threading.BoundedSemaphore(max_connections)
         self.auth,self.queue,self.model_port,self.chat=auth,queue,model_port,chat
         self.chat_gate=threading.BoundedSemaphore(1)
         self.history=history
+        super().__init__((str(policy.bind),address[1]),Handler)
+
+    def verify_request(self,request,client_address):
+        # Called by TCPServer on the raw accepted socket, before TLS or parsing.
+        if not self.policy.allows(client_address):
+            self.firewall.record("peer_blocked");return False
+        return self.firewall.admit()
+
+    def process_request(self,request,client_address):
+        if not self.slots.acquire(blocking=False):
+            self.firewall.record("capacity_blocked");self.shutdown_request(request);return
+        try:
+            self.firewall.record("accepted")
+            super().process_request(request,client_address)
+        except BaseException:
+            self.slots.release();raise
+
+    def process_request_thread(self,request,client_address):
+        # Handshake inside a bounded worker, never on the accept thread.
+        conn=request
+        try:
+            request.settimeout(TLS_TIMEOUT)
+            if self.tls_context is not None:
+                try:conn=self.tls_context.wrap_socket(request,server_side=True)
+                except (OSError,ssl.SSLError):self.firewall.record("tls_failed");return
+            self.finish_request(conn,client_address)
+        except OSError:
+            pass # dropped/slow peers are not application failures
+        except Exception:
+            self.handle_error(conn,client_address)
+        finally:
+            try:self.shutdown_request(conn)
+            finally:self.slots.release()
+
+    def firewall_snapshot(self):
+        return self.firewall.snapshot()
+
+    def handle_error(self,request,client_address):
+        # Avoid raw exception output that could include prompts or peer data.
+        self.firewall.record("invalid_request")
 
 
 class Handler(BaseHTTPRequestHandler):
     server_version="KimhoBridge/0.1"
     def setup(self):
         super().setup()
-        self.connection.settimeout(15)
+        self.connection.settimeout(REQUEST_TIMEOUT)
     def log_message(self, *_):
         pass  # Do not log prompts, signatures, addresses or query data.
     def send_bytes(self,code,data,kind):
         self.send_response(code); self.send_header("Content-Type",kind); self.send_header("Content-Length",str(len(data)))
-        self.send_header("Cache-Control","no-store"); self.send_header("X-Content-Type-Options","nosniff"); self.end_headers(); self.wfile.write(data)
+        self.send_header("Cache-Control","no-store"); self.send_header("X-Content-Type-Options","nosniff");self.send_header("Connection","close");self.close_connection=True; self.end_headers(); self.wfile.write(data)
     def reply(self,code,obj):
         self.send_bytes(code,json.dumps(obj,ensure_ascii=False).encode(),"application/json; charset=utf-8")
     def do_GET(self): self.handle_request("GET")
     def do_POST(self): self.handle_request("POST")
     def handle_request(self,method):
         try:
-            if self.headers.get("Transfer-Encoding"): return self.reply(400,{"error":"transfer encoding not supported"})
+            self.close_connection=True
+            # Reject ambiguous framing/authentication fields before body reads.
+            sensitive=("Content-Length","Host","X-Kimho-Time","X-Kimho-Nonce","X-Kimho-Signature")
+            if (any(self.headers.get_all(h) is not None and len(self.headers.get_all(h))!=1 for h in sensitive)
+                or self.headers.get_all("Transfer-Encoding") is not None or self.headers.get_all("Expect") is not None):
+                self.server.firewall.record("invalid_request");return self.reply(400,{"error":"ambiguous headers or unsupported framing"})
+            if not (self.path in (("/v1/status","/v1/history") if method=="GET" else ("/v1/chat","/v1/render"))
+                or (method=="GET" and re.fullmatch(r"/v1/(?:render|video)/[0-9a-f]{32}",self.path))):
+                self.server.firewall.record("invalid_request");return self.reply(404,{"error":"unknown route"})
             raw_length=self.headers.get("Content-Length","0")
             if not raw_length.isdigit() or len(raw_length)>8: return self.reply(400,{"error":"invalid length"})
             length=int(raw_length)
             if length>MAX_BODY or (method=="GET" and length): return self.reply(413,{"error":"invalid body size"})
             body=self.rfile.read(length) if length else b""
             if len(body)!=length:return self.reply(400,{"error":"incomplete body"})
-            if not self.server.auth.verify(method,self.path,self.headers,body): return self.reply(401,{"error":"device authentication failed"})
+            if not self.server.auth.verify(method,self.path,self.headers,body):
+                self.server.firewall.record("auth_failed");return self.reply(401,{"error":"device authentication failed"})
             if method=="GET" and self.path=="/v1/status":
                 return self.reply(200,{"service":"Kimho Bridge","version":"0.1.0","device":"paired","renderer":"kimhorepo.duel_movie"})
             if method=="GET" and self.path=="/v1/history":
@@ -208,15 +277,19 @@ def main():
     p.add_argument("--device-key-file",type=Path,required=True)
     p.add_argument("--cert",type=Path,required=True);p.add_argument("--key",type=Path,required=True)
     p.add_argument("--bind",default="127.0.0.1");p.add_argument("--port",type=int,default=8443)
+    p.add_argument("--allow-peer",help="exact registered phone private IPv4; required for LAN binding")
     p.add_argument("--model-port",type=int,default=8080)
     p.add_argument("--output",type=Path,default=Path(__file__).parent/"private"/"renders")
     a=p.parse_args()
     if not 1<=a.port<=65535 or not 1<=a.model_port<=65535:p.error("invalid port")
+    try:IngressPolicy.create(a.bind,a.allow_peer)
+    except ValueError as exc:p.error(str(exc))
     auth=DeviceAuth(a.device_key_file.read_text(encoding="utf-8-sig").strip())
-    queue=RenderQueue(a.output)
-    server=Gateway((a.bind,a.port),auth,queue,a.model_port)
     context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);context.minimum_version=ssl.TLSVersion.TLSv1_2
-    context.load_cert_chain(a.cert,a.key);server.socket=context.wrap_socket(server.socket,server_side=True)
+    context.load_cert_chain(a.cert,a.key)
+    queue=RenderQueue(a.output)
+    try:server=Gateway((a.bind,a.port),auth,queue,a.model_port,allowed_peer=a.allow_peer,tls_context=context)
+    except Exception:queue.close();raise
     print(f"Kimho Bridge listening on https://{a.bind}:{a.port}; one paired device.",flush=True)
     try:server.serve_forever()
     except KeyboardInterrupt:pass

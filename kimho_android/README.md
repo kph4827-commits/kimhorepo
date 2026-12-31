@@ -78,13 +78,15 @@ Start the PC's llama-server separately on 127.0.0.1:8080 if PC chat is desired.
 For video alone, an AI model is not required. Start the bridge from repo root:
 
 ```powershell
-python -m kimho_android.bridge.server --bind 192.168.0.10 --port 8443 --device-key-file kimho_android/bridge/private/device-public.txt --cert kimho_android/bridge/private/pc.crt --key kimho_android/bridge/private/pc.key
+python -m kimho_android.bridge.server --bind 192.168.0.10 --allow-peer 192.168.0.42 --port 8443 --device-key-file kimho_android/bridge/private/device-public.txt --cert kimho_android/bridge/private/pc.crt --key kimho_android/bridge/private/pc.key
 ```
 
-Use the actual PC LAN IP. Allow port 8443 only on the trusted private LAN firewall.
-Do not expose it to the public Internet. For remote use create a trusted private VPN,
-then use a certificate containing the reachable VPN address. Keep the PC on and awake.
-The bridge defaults to loopback if --bind is omitted.
+Use the actual PC LAN IP and exact S24 Wi-Fi IPv4 (not these examples). LAN binding
+without --allow-peer fails closed; public, wildcard and non-IPv4 addresses are
+rejected. Scope the Windows private-network firewall to that S24 IPv4 only. Do not
+expose the bridge to the public Internet or configure port forwarding. The bridge
+defaults to its exact loopback peer if --bind is omitted. See [firewall deployment
+and recovery](../docs/firewall.md).
 
 In app Settings enter the PC HTTPS address and the SHA-256 certificate fingerprint
 from the PC (colons accepted). Save and tap PC connection check. The certificate
@@ -98,6 +100,10 @@ then restart. Reinstallation may generate a new key and requires re-pairing.
   signing for paired PC calls, and encrypts saved conversation history with
   AES-256-GCM. App backups disabled; screen capture disabled. The bridge accepts
   only one configured public key and rejects stale/replayed/tampered requests.
+* In LAN mode, a single exact private IPv4 peer is checked before the TLS
+  handshake; other TCP peers are closed. The bounded gateway also rate-limits
+  new connections and rejects ambiguous headers and unlisted routes. These
+  are application-layer controls, not a replacement for the OS firewall.
 * Pinning prevents impersonation of the configured PC. The local model HTTP port
   is loopback only and is not authenticated; other code already on the phone or PC
   might access that local service, so install only trusted software.

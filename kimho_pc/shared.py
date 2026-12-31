@@ -7,6 +7,7 @@ from cryptography.hazmat.primitives import hashes,serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 from kimho_android.bridge.server import DeviceAuth,Gateway,relay_chat
+from kimho_android.bridge.firewall import IngressPolicy,private_ipv4
 
 class SharedChat:
     def __init__(self,relay=relay_chat):
@@ -34,12 +35,6 @@ class SharedChat:
             with self._lock:self._history.extend([{"role":"user","content":prompt},{"role":"assistant","content":answer[:16000]}]);self._history=self._history[-20:]
             return {"choices":[{"message":{"role":"assistant","content":answer}}]}
 
-def private_ipv4(value):
-    ip=ipaddress.IPv4Address(value)
-    allowed=any(ip in ipaddress.IPv4Network(net) for net in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16","127.0.0.0/8"))
-    if not allowed:raise ValueError("개인 LAN IPv4 주소만 허용됩니다.")
-    return ip
-
 def issue_certificate(directory,host):
     """Create a dedicated self-signed certificate with exact IP SAN and display pin."""
     ip=private_ipv4(host);directory=Path(directory);directory.mkdir(parents=True,exist_ok=True)
@@ -63,15 +58,20 @@ def issue_certificate(directory,host):
 
 class PairingBridge:
     def __init__(self):self.server=None;self.thread=None
-    def start(self,root,host,public_key,queue,port,shared):
-        self.stop();auth=DeviceAuth(public_key);cp,kp,pin=issue_certificate(root,host)
-        server=Gateway((str(private_ipv4(host)),8443),auth,queue,port,chat=shared.request,history=shared.snapshot)
-        try:
-            ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.minimum_version=ssl.TLSVersion.TLSv1_2
-            ctx.load_cert_chain(cp,kp);server.socket=ctx.wrap_socket(server.socket,server_side=True)
-        except Exception:server.server_close();raise
+    def start(self,root,host,public_key,queue,port,shared,allowed_peer=None):
+        # Validate before stopping an existing working pairing.
+        policy=IngressPolicy.create(host,allowed_peer);auth=DeviceAuth(public_key)
+        self.stop();cp,kp,pin=issue_certificate(root,str(policy.bind))
+        ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.minimum_version=ssl.TLSVersion.TLSv1_2
+        ctx.load_cert_chain(cp,kp)
+        server=Gateway((str(policy.bind),8443),auth,queue,port,chat=shared.request,history=shared.snapshot,
+                       allowed_peer=str(policy.peer),tls_context=ctx)
         self.server=server;self.thread=threading.Thread(target=server.serve_forever,daemon=True);self.thread.start()
-        return "https://"+host+":8443",pin
+        return "https://"+str(policy.bind)+":8443",pin
+
+    def firewall_snapshot(self):
+        server=self.server
+        return server.firewall_snapshot() if server is not None else None
     def stop(self):
         if self.server:
             self.server.shutdown();self.server.server_close()
