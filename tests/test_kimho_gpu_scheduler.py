@@ -55,3 +55,51 @@ class SchedulerTests(unittest.TestCase):
                                             lanes=lanes,workers=workers,verifier=fake_add)
                         self.assertEqual(r.buffer,struct.pack(f'<{count}I',*range(count)))
         print('Packed output parity: 56 grid configurations; 16385 word writes -> 129 group packs at 128 lanes')
+
+    def test_program_grid_fused_three_ops_and_tail(self):
+        from video_engine.kimho_gpu_scheduler import dispatch_u32_program_grid
+        def ins(op,d,a,b):return op|(d<<4)|(a<<7)|(b<<10)
+        words=[ins(0,3,0,1),ins(2,4,3,2),ins(1,5,4,1)]
+        calls=[];seen=[]
+        def row(i):seen.append(i);return (i,7,3,0,0,0,99,123)
+        def program(code,bank,*,mask):
+            calls.append(1);bank=[list(v) for v in bank]
+            for w in code:
+                op=w&15;d=(w>>4)&7;a=(w>>7)&7;b=(w>>10)&7
+                for i,m in enumerate(mask):
+                    if m:
+                        x,y=bank[a][i],bank[b][i]
+                        bank[d][i]=((x+y) if op==0 else (x-y) if op==1 else (x*y))&0xffffffff
+            return bank
+        r=dispatch_u32_program_grid(words,1025,row,executor=program,lanes=32,workers=3,output_register=5)
+        self.assertEqual(seen,list(range(1025)));self.assertEqual(len(calls),33)
+        self.assertEqual(struct.unpack("<1025I",r.buffer),tuple((i+7)*3-7 for i in range(1025)))
+        self.assertEqual((r.plan.groups,r.plan.padded_lanes,r.max_inflight),(33,31,3))
+        separate=[]
+        def alu(op,a,b,*,mask,prior):
+            separate.append(op)
+            return tuple(((x+y) if op=="add" else (x-y) if op=="sub" else (x*y))&0xffffffff if m else p
+                         for x,y,m,p in zip(a,b,mask,prior))
+        add=dispatch_u32_grid("add",1025,lambda i:(i,7),executor=alu,lanes=32)
+        mult=dispatch_u32_grid("mul",1025,lambda i:(struct.unpack_from("<I",add.buffer,i*4)[0],3),executor=alu,lanes=32)
+        sub=dispatch_u32_grid("sub",1025,lambda i:(struct.unpack_from("<I",mult.buffer,i*4)[0],7),executor=alu,lanes=32)
+        self.assertEqual(sub.buffer,r.buffer);self.assertEqual(len(separate),99)
+        print("Fused three-operation grid:",len(separate),"separate group dispatches ->",len(calls),"program dispatches, exact output")
+
+    def test_program_preflight_verification_and_padding_every_register(self):
+        from video_engine.kimho_gpu_scheduler import dispatch_u32_program_grid
+        seen=[]
+        def row(i):seen.append(i);return (1,)*8
+        def good(words,bank,*,mask):return bank
+        with self.assertRaisesRegex(ValueError,"program grid"):dispatch_u32_program_grid([0,8192],3,row,executor=good)
+        self.assertEqual(seen,[])
+        def corrupt(words,bank,*,mask):
+            q=[list(r) for r in bank];q[7][-1]=3;return q
+        with self.assertRaisesRegex(ValueError,"padded"):
+            dispatch_u32_program_grid([0],3,row,executor=corrupt,lanes=4)
+        def wrong(words,bank,*,mask):
+            q=[list(r) for r in bank];q[7][0]=3;return q
+        with self.assertRaisesRegex(ValueError,"verification"):
+            dispatch_u32_program_grid([0],4,row,executor=wrong,verifier=good,lanes=4)
+        with self.assertRaisesRegex(ValueError,"registers"):
+            dispatch_u32_program_grid([0],4,lambda i:(0,)*7,executor=good,lanes=4)
