@@ -5,19 +5,23 @@ implementations or use the shared modules after integration. Outputs keep
 the original frame-major u32le ABI and exact outer batch verification.
 """
 from dataclasses import dataclass
+from struct import iter_unpack
 from .story_gpu_motion_native import NativeMotionBackend
 
 @dataclass(frozen=True,slots=True)
 class MotionSimtStats:
+    """Logical commands/bytes; workgroups and lanes count actual dispatches."""
     commands:int
     workgroups:int
     active_lanes:int
     padded_lanes:int
     output_bytes:int
     max_inflight:int
+    reused_commands:int=0
 
 class SimtMotionBackend:
-    def __init__(self,executor=None,*,dispatcher=None,verifier=None,workers=1,max_batch_bytes=1024*1024):
+    def __init__(self,executor=None,*,dispatcher=None,verifier=None,workers=1,max_batch_bytes=1024*1024,reuse_identical=False):
+        if type(reuse_identical) is not bool:raise ValueError("Invalid SIMT reuse option")
         if type(workers) is not int or not 1<=workers<=8 or type(max_batch_bytes) is not int or not 4<=max_batch_bytes<=256*128*24*4:
             raise ValueError("Invalid SIMT motion backend budget")
         if executor is None:
@@ -30,11 +34,19 @@ class SimtMotionBackend:
             raise ValueError("Invalid SIMT motion backend")
         self.executor=executor;self.dispatcher=dispatcher;self.verifier=verifier
         self.workers=workers;self.max_batch_bytes=max_batch_bytes;self.last_stats=None
+        # Opt-in cache is scoped to one batch only; reused buffers are immutable.
+        self.reuse_identical=reuse_identical
 
     def __call__(self,command):
         return self.submit_batch([command])[0]
 
     def submit_batch(self,commands):
+        """Reuse identical validated numeric commands only within this call.
+
+        With reuse enabled, dispatches must be pure; cast IDs are metadata and
+        never enter the numeric ABI. All byte budgets remain logical bounds.
+        """
+        self.last_stats=None
         if not isinstance(commands,(tuple,list)) or not 1<=len(commands)<=256:
             raise ValueError("Invalid SIMT motion batch size")
         validated=[];total=0
@@ -46,8 +58,11 @@ class SimtMotionBackend:
             total+=size
             if total>self.max_batch_bytes:raise ValueError("SIMT motion batch byte budget exceeded")
             validated.append((tuple(offsets),frames,lanes,groups,size))
-        result=[];wg=active=padded=inflight=0
+        result=[];wg=active=padded=inflight=reused=0;cache={}
         for offsets,frames,lanes,groups,size in validated:
+            key=(offsets,frames,lanes)
+            if self.reuse_identical and key in cache:
+                result.append(cache[key]);reused+=1;continue
             count=len(offsets)
             def operands(i):
                 frame,character=divmod(i,count)
@@ -61,7 +76,12 @@ class SimtMotionBackend:
                 or getattr(plan,"output_bytes",None)!=size or type(pending) is not int
                 or not 1<=pending<=min(self.workers,groups)):
                 raise ValueError("Invalid SIMT motion dispatch report")
+            if self.reuse_identical:
+                # Never cache a wrong value, even if the grid report is valid.
+                if any(v!=offsets[i%count]+i//count for i,(v,) in enumerate(iter_unpack("<I",buf))):
+                    raise ValueError("Invalid SIMT motion backend buffer")
+                cache[key]=buf
             result.append(buf);wg+=groups;active+=size//4;padded+=groups*lanes-size//4
             inflight=max(inflight,pending)
-        self.last_stats=MotionSimtStats(len(result),wg,active,padded,total,inflight)
+        self.last_stats=MotionSimtStats(len(result),wg,active,padded,total,inflight,reused)
         return result

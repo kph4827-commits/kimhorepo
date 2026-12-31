@@ -60,3 +60,28 @@ class StorySimtTests(unittest.TestCase):
         backend=SimtMotionBackend(add,dispatcher=dispatch)
         self.assertEqual(backend(tail),struct.pack("<"+"I"*len(tail["offsets"]),*tail["offsets"]))
         self.assertEqual(backend.last_stats.padded_lanes,8-len(tail["offsets"]))
+
+    def test_batch_local_reuse_exact_and_measured(self):
+        calls=[]
+        def record(*a,**kw):calls.append(1);return dispatch(*a,**kw)
+        cmd=next(iter_motion_gpu_commands(self.compact,self.plan,lanes=8))
+        backend=SimtMotionBackend(add,dispatcher=record,reuse_identical=True)
+        expected=SimtMotionBackend(add,dispatcher=dispatch).submit_batch([cmd]*16)
+        got=backend.submit_batch([cmd]*16)
+        self.assertEqual(got,expected);self.assertEqual(len(calls),1)
+        self.assertIs(got[0],got[-1]);self.assertEqual(backend.last_stats.reused_commands,15)
+        self.assertEqual(backend.last_stats.output_bytes,len(got[0])*16)
+        backend(cmd);self.assertEqual(len(calls),2)
+        print('Batch-local exact reuse: 16 equivalent dispatches -> 1; output bytes unchanged')
+
+    def test_reuse_never_caches_wrong_buffer_or_retains_failed_stats(self):
+        cmd=next(iter_motion_gpu_commands(self.compact,self.plan,lanes=8));calls=[]
+        def bad(*a,**kw):
+            calls.append(1);r=dispatch(*a,**kw);r.buffer=b'\xff'*len(r.buffer);return r
+        backend=SimtMotionBackend(add,dispatcher=bad,reuse_identical=True)
+        with self.assertRaisesRegex(ValueError,'backend buffer'):backend.submit_batch([cmd,cmd])
+        self.assertEqual(len(calls),1);self.assertIsNone(backend.last_stats)
+        good=SimtMotionBackend(add,dispatcher=dispatch,reuse_identical=True)
+        good(cmd);self.assertIsNotNone(good.last_stats)
+        with self.assertRaises(ValueError):good.submit_batch([cmd,dict(cmd,output_bytes=1)])
+        self.assertIsNone(good.last_stats)
