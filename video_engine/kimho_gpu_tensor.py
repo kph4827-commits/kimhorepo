@@ -5,6 +5,8 @@ a bounded A row block and B column-major block. Output is row-major signed
 int32 little endian, or explicitly requantized int8. No training or hardware GPU.
 """
 from dataclasses import dataclass
+from ctypes import CDLL, POINTER, c_char_p, c_uint8, c_uint32, c_size_t, c_int
+from pathlib import Path
 from struct import pack_into, unpack_from
 
 TENSOR_VERSION=1
@@ -28,13 +30,17 @@ class TensorResult:
     max_rhs_tile_bytes:int
     skipped_tiles:int=0
 
-def reference_tile(tile):
+def _validate_tile(tile):
     if (not isinstance(tile,TensorTile) or any(type(v) is not int for v in
         (tile.row,tile.column,tile.rows,tile.columns,tile.k)) or min(tile.row,tile.column)<0
         or not 1<=tile.rows<=32 or not 1<=tile.columns<=32 or not 1<=tile.k<=1024
         or type(tile.a) is not bytes or type(tile.b_columns) is not bytes
         or len(tile.a)!=tile.rows*tile.k or len(tile.b_columns)!=tile.columns*tile.k):
         raise ValueError("Invalid INT8 tensor tile")
+
+
+def reference_tile(tile):
+    _validate_tile(tile)
     a=memoryview(tile.a).cast("b");b=memoryview(tile.b_columns).cast("b");k=tile.k
     result=bytearray(tile.rows*tile.columns*4)
     for r in range(tile.rows):
@@ -45,6 +51,24 @@ def reference_tile(tile):
             total=sum(x*y for x,y in zip(ar,bc))
             pack_into("<i",result,(r*tile.columns+c)*4,total)
     return bytes(result)
+
+class NativeI8TileBackend:
+    """Trusted synchronous local C99 tile backend, verified by matmul_i8.
+
+    No automatic downloads/compilation. It consumes exact packed bytes and
+    returns signed INT32 little endian bytes. Not a physical GPU backend.
+    """
+    def __init__(self,library):
+        self._library=CDLL(str(Path(library).resolve(strict=True)))
+        fn=self._library.kimho_i8_tile_v1
+        fn.argtypes=[c_uint32,c_uint32,c_uint32,c_char_p,c_size_t,c_char_p,c_size_t,POINTER(c_uint8),c_size_t]
+        fn.restype=c_int;self._fn=fn
+    def __call__(self,tile):
+        _validate_tile(tile)
+        out=(c_uint8*(tile.rows*tile.columns*4))()
+        status=self._fn(tile.rows,tile.columns,tile.k,tile.a,len(tile.a),tile.b_columns,len(tile.b_columns),out,len(out))
+        if status:raise RuntimeError("Native INT8 tile rejected validated command: "+str(status))
+        return bytes(out)
 
 def matmul_i8(a,b,*,m,k,n,tile_rows=8,tile_columns=8,max_macs=16_000_000,submit_tile=None,skip_zero_tiles=False):
     """Compute bounded tiles, optionally verifying an external backend exactly.
