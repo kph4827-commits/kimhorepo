@@ -20,7 +20,7 @@ class MotionSimtStats:
     reused_commands:int=0
 
 class SimtMotionBackend:
-    def __init__(self,executor=None,*,dispatcher=None,verifier=None,workers=1,max_batch_bytes=1024*1024,reuse_identical=False,reuse_prefix=False):
+    def __init__(self,executor=None,*,dispatcher=None,verifier=None,workers=1,max_batch_bytes=1024*1024,reuse_identical=False,reuse_prefix=False,selected_executor=None,program_dispatcher=None,program_verifier=None):
         if type(reuse_identical) is not bool or type(reuse_prefix) is not bool:raise ValueError("Invalid SIMT reuse option")
         if type(workers) is not int or not 1<=workers<=8 or type(max_batch_bytes) is not int or not 4<=max_batch_bytes<=256*128*24*4:
             raise ValueError("Invalid SIMT motion backend budget")
@@ -32,6 +32,12 @@ class SimtMotionBackend:
             dispatcher=dispatch_u32_grid
         if not callable(executor) or not callable(dispatcher) or (verifier is not None and not callable(verifier)):
             raise ValueError("Invalid SIMT motion backend")
+        if ((selected_executor is None)!=(program_dispatcher is None)
+            or (selected_executor is not None and not callable(selected_executor))
+            or (program_dispatcher is not None and not callable(program_dispatcher))
+            or (program_verifier is not None and (selected_executor is None or not callable(program_verifier)))):
+            raise ValueError("Invalid selected program motion backend")
+        self.selected_executor=selected_executor;self.program_dispatcher=program_dispatcher;self.program_verifier=program_verifier
         self.executor=executor;self.dispatcher=dispatcher;self.verifier=verifier
         self.workers=workers;self.max_batch_bytes=max_batch_bytes;self.last_stats=None
         # Opt-in cache is scoped to one batch only; reused buffers are immutable.
@@ -74,8 +80,17 @@ class SimtMotionBackend:
             def operands(i):
                 frame,character=divmod(i,count)
                 return offsets[character],frame
-            raw=self.dispatcher("add",size//4,operands,executor=self.executor,verifier=self.verifier,
-                lanes=lanes,max_output_bytes=size,workers=self.workers)
+            if self.selected_executor is None:
+                raw=self.dispatcher("add",size//4,operands,executor=self.executor,verifier=self.verifier,
+                    lanes=lanes,max_output_bytes=size,workers=self.workers)
+            else:
+                # ISA v1: add r2 = r0 + r1; remaining registers initialized to zero.
+                def registers(i):
+                    a,b=operands(i)
+                    return (a,b,0,0,0,0,0,0)
+                raw=self.program_dispatcher((2<<4|1<<10,),size//4,registers,
+                    selected_executor=self.selected_executor,output_register=2,verifier=self.program_verifier,
+                    lanes=lanes,max_output_bytes=size,workers=self.workers)
             plan=getattr(raw,"plan",None);buf=getattr(raw,"buffer",None);pending=getattr(raw,"max_inflight",None)
             if (type(buf) is not bytes or len(buf)!=size or getattr(plan,"invocations",None)!=size//4
                 or getattr(plan,"lanes",None)!=lanes or getattr(plan,"groups",None)!=groups
@@ -83,11 +98,11 @@ class SimtMotionBackend:
                 or getattr(plan,"output_bytes",None)!=size or type(pending) is not int
                 or not 1<=pending<=min(self.workers,groups)):
                 raise ValueError("Invalid SIMT motion dispatch report")
-            if self.reuse_identical or self.reuse_prefix:
-                # Never cache a wrong value, even if the grid report is valid.
+            if self.reuse_identical or self.reuse_prefix or self.selected_executor is not None:
+                # Never cache a wrong value; selected-only path verifies every output.
                 if any(v!=offsets[i%count]+i//count for i,(v,) in enumerate(iter_unpack("<I",buf))):
                     raise ValueError("Invalid SIMT motion backend buffer")
-                cache[key]=buf
+                if self.reuse_identical or self.reuse_prefix:cache[key]=buf
             result.append(buf[:requested]);wg+=groups;active+=size//4;padded+=groups*lanes-size//4
             inflight=max(inflight,pending)
         self.last_stats=MotionSimtStats(len(result),wg,active,padded,total,inflight,reused)

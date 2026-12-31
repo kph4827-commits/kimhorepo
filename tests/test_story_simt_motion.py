@@ -115,3 +115,27 @@ class StorySimtTests(unittest.TestCase):
         self.assertEqual(calls,[])
         with self.assertRaisesRegex(ValueError,"backend buffer"):backend.submit_batch([cmd,long])
         self.assertEqual(calls,[n]);self.assertIsNone(backend.last_stats)
+
+    def test_selected_program_motion_backend_prefix_and_exact_value(self):
+        calls=[]
+        def select(words,bank,*,output_register,mask):
+            self.assertEqual(words,(32|1024,));self.assertEqual(output_register,2)
+            return tuple(x+y if m else 0 for x,y,m in zip(bank[0],bank[1],mask))
+        def grid(words,n,register_at,*,selected_executor,output_register,verifier,lanes,max_output_bytes,workers):
+            calls.append(n)
+            def executor(op,a,b,*,mask,prior):
+                self.assertEqual(op,"add")
+                bank=(a,b,prior,prior,prior,prior,prior,prior)
+                return selected_executor(words,bank,output_register=output_register,mask=mask)
+            return dispatch("add",n,lambda i:register_at(i)[:2],executor=executor,verifier=None,lanes=lanes,max_output_bytes=max_output_bytes,workers=workers)
+        cmd=next(iter_motion_gpu_commands(self.compact,self.plan,lanes=8))
+        backend=SimtMotionBackend(add,dispatcher=dispatch,selected_executor=select,program_dispatcher=grid,reuse_prefix=True)
+        expected=SimtMotionBackend(add,dispatcher=dispatch).submit_batch([cmd,cmd])
+        self.assertEqual(backend.submit_batch([cmd,cmd]),expected);self.assertEqual(len(calls),1)
+        self.assertEqual(backend.last_stats.reused_commands,1)
+        def corrupt(*a,**kw):
+            r=grid(*a,**kw);r.buffer=bytes([255])*len(r.buffer);return r
+        bad=SimtMotionBackend(add,dispatcher=dispatch,selected_executor=select,program_dispatcher=corrupt)
+        with self.assertRaisesRegex(ValueError,"backend buffer"):bad(cmd)
+        self.assertIsNone(bad.last_stats)
+        with self.assertRaises(ValueError):SimtMotionBackend(add,dispatcher=dispatch,selected_executor=select)
