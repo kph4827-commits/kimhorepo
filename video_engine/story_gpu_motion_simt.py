@@ -98,11 +98,11 @@ class SimtMotionBackend:
                 or getattr(plan,"output_bytes",None)!=size or type(pending) is not int
                 or not 1<=pending<=min(self.workers,groups)):
                 raise ValueError("Invalid SIMT motion dispatch report")
-            if self.reuse_identical or self.reuse_prefix or self.selected_executor is not None:
-                # Never cache a wrong value; selected-only path verifies every output.
-                if any(v!=offsets[i%count]+i//count for i,(v,) in enumerate(iter_unpack("<I",buf))):
-                    raise ValueError("Invalid SIMT motion backend buffer")
-                if self.reuse_identical or self.reuse_prefix:cache[key]=buf
+            # A direct caller must receive verified values even with caching and
+            # selected execution disabled; metadata alone cannot authenticate data.
+            if any(v!=offsets[i%count]+i//count for i,(v,) in enumerate(iter_unpack("<I",buf))):
+                raise ValueError("Invalid SIMT motion backend buffer")
+            if self.reuse_identical or self.reuse_prefix:cache[key]=buf
             result.append(buf[:requested]);wg+=groups;active+=size//4;padded+=groups*lanes-size//4
             inflight=max(inflight,pending)
         self.last_stats=MotionSimtStats(len(result),wg,active,padded,total,inflight,reused)

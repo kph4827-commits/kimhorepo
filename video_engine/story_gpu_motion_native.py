@@ -40,7 +40,7 @@ class NativeMotionBackend:
                 or not isinstance(offsets, list) or not 1 <= len(offsets) <= 128
                 or any(type(v) is not int or not 0 <= v <= 100001-frames for v in offsets)
                 or not isinstance(cast, list) or len(cast) != len(offsets)
-                or any(not isinstance(v, str) or not v for v in cast)
+                or any(type(v) is not str or not 1<=len(v)<=256 for v in cast)
                 or len(set(cast)) != len(cast)
                 or not isinstance(workgroup, list) or len(workgroup) != 3
                 or any(type(v) is not int for v in workgroup)

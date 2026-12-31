@@ -139,3 +139,15 @@ class StorySimtTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"backend buffer"):bad(cmd)
         self.assertIsNone(bad.last_stats)
         with self.assertRaises(ValueError):SimtMotionBackend(add,dispatcher=dispatch,selected_executor=select)
+
+    def test_direct_noncache_dispatch_integrity_and_metadata_budget(self):
+        cmd=next(iter_motion_gpu_commands(self.compact,self.plan,lanes=8))
+        calls=[]
+        def bad(*a,**kw):
+            calls.append(1);r=dispatch(*a,**kw);r.buffer=b"\xff"*len(r.buffer);return r
+        backend=SimtMotionBackend(add,dispatcher=bad)
+        with self.assertRaisesRegex(ValueError,"backend buffer"):backend(cmd)
+        self.assertIsNone(backend.last_stats)
+        oversized=dict(cmd,character_ids=["x"*257]*len(cmd["offsets"]))
+        with self.assertRaises(ValueError):backend.submit_batch([cmd,oversized])
+        self.assertEqual(calls,[1])
