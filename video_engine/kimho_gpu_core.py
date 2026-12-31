@@ -115,7 +115,7 @@ class NativeU32Core:
             rc=fn(n,count,encoded,flags,source,output_register,out)
         if rc:raise RuntimeError("Native selected register program rejected input: "+str(rc))
         result=tuple(out)
-        if verify and result!=execute_program_u32(canonical,bank,mask=active)[output_register]:
+        if verify and result!=execute_program_selected_u32(canonical,bank,mask=active,output_register=output_register):
             raise ValueError("Native selected register program mismatch")
         return result
 
@@ -168,3 +168,25 @@ def execute_program_u32(words,registers,*,mask=None,executor=execute_u32,verify=
             raise ValueError("U32 program backend mismatch")
         bank[dst]=raw
     return tuple(bank)
+
+
+def execute_program_selected_u32(words,registers,*,output_register=0,mask=None):
+    """Return one register with dead instruction elimination on the CPU.
+
+    Validate every encoded instruction and register (including dead operands).
+    With one fixed active mask, the prior destination for inactive lanes
+    always equals its initial value; a selected write does not depend on an
+    earlier dead destination write. CPU software reference, not GPU hardware.
+    """
+    if type(output_register) is not int or not 0<=output_register<8:
+        raise ValueError("Invalid selected register")
+    decoded,bank,active=_prepare_program(words,registers,mask)
+    live=1<<output_register
+    needed=[]
+    for op,dst,src_a,src_b in reversed(decoded):
+        if live & (1<<dst):
+            needed.append((op,dst,src_a,src_b))
+            live=(live & ~(1<<dst)) | (1<<src_a) | (1<<src_b)
+    for op,dst,src_a,src_b in reversed(needed):
+        bank[dst]=execute_u32(op,bank[src_a],bank[src_b],mask=active,prior=bank[dst])
+    return bank[output_register]

@@ -132,3 +132,31 @@ class NativeProgramTests(unittest.TestCase):
             self.assertEqual(tuple(out),(2,4))
             self.assertEqual(tuple(bank),tuple(range(16)))
             self.assertEqual(core.execute_program_selected([words[0]],[(2*i,2*i+1) for i in range(8)],output_register=2),(2,4))
+
+class SelectedCPUReferenceTests(unittest.TestCase):
+    def test_selected_matches_all_registers_random_programs(self):
+        import random
+        from video_engine.kimho_gpu_core import OPS,execute_program_selected_u32
+        rng=random.Random(159)
+        for _ in range(24):
+            reg=[tuple(rng.getrandbits(32) for _ in range(9)) for _ in range(8)]
+            mask=[rng.randrange(2) for _ in range(9)]
+            words=[encode_instruction(rng.choice(OPS),*(rng.randrange(8) for _ in range(3))) for _ in range(24)]
+            expected=execute_program_u32(words,reg,mask=mask)
+            for i in range(8):
+                self.assertEqual(execute_program_selected_u32(words,reg,mask=mask,output_register=i),expected[i])
+
+    def test_dead_code_is_never_executed_but_is_validated(self):
+        from unittest.mock import patch
+        from video_engine import kimho_gpu_core as c
+        words=[c.encode_instruction("mul",7,3,4)]*63+[c.encode_instruction("add",2,0,1)]
+        reg=[(i,i+1) for i in range(8)]
+        with patch.object(c,"execute_u32",wraps=c.execute_u32) as op:
+            self.assertEqual(c.execute_program_selected_u32(words,reg,output_register=2,mask=[1,0]),(1,3))
+            self.assertEqual(op.call_count,1)
+            with self.assertRaises(ValueError):
+                c.execute_program_selected_u32(words+[8192],reg,output_register=2)
+            with self.assertRaises(ValueError):
+                c.execute_program_selected_u32([8192,words[-1]],reg,output_register=2)
+            self.assertEqual(op.call_count,1)
+
