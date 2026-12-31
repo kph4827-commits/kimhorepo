@@ -10,9 +10,12 @@
 - At most eight simultaneous accepted connections by default; connection
   burst 24, refill four connections per second. One fixed bucket; rejected
   source addresses do not create unbounded per-address records. TLS timeout
-  five seconds; request socket inactivity timeout ten seconds.
+  five seconds; request socket inactivity and total header/body deadline ten seconds.
 - Exact route/method allowlist, bounded request body, duplicate sensitive
-  header and ambiguous framing rejection. Existing signed P-256 device
+  header and ambiguous framing rejection, duplicate JSON keys/non-finite JSON rejection, maximum 32 JSON nesting levels, bounded local video/model response reads.
+- TLS private key files are atomically replaced with restrictive POSIX permissions;
+  existing key permissions are restricted on POSIX when read. Windows ACLs
+  still require a private per-user directory; symlink certificates/keys are rejected. Existing signed P-256 device
   authentication, timestamp, replay nonce and body integrity remain mandatory.
   The existing Android client checks the pinned PC certificate and hostname.
 - PC UI shows aggregate recorded rejection counts only; it does not log
@@ -22,8 +25,8 @@
 This is defense in depth, not an assertion that intrusion is impossible.
 A private IP is not an authentication credential. The filter closes
 unauthorized connections after the kernel accepts TCP but before TLS processing.
-Network floods can still consume host/network resources; inactivity timeouts
-are not absolute per-request deadlines. The one peer may be temporarily rate
+Network floods can still consume host/network resources. The total request
+read deadline does not bound the separate model/render processing stage. The one peer may be temporarily rate
 limited or disconnected. A compromised paired device, local malware, OS,
 dependency, or stolen signing key is outside the firewall's guarantees.
 

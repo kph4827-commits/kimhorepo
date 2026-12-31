@@ -30,6 +30,20 @@ class CompanionTest(unittest.TestCase):
             self.assertEqual(issue_certificate(d,"127.0.0.1")[2],pin)
             self.assertNotEqual(issue_certificate(d,"192.168.1.10")[2],pin)
         with self.assertRaises(ValueError):private_ipv4("8.8.8.8")
+    def test_certificate_private_key_permissions_and_symlink_rejection(self):
+        import os,stat
+        with tempfile.TemporaryDirectory() as d:
+            cert,key,pin=issue_certificate(d,"127.0.0.1")
+            if os.name=="posix":
+                self.assertEqual(stat.S_IMODE(key.stat().st_mode),0o600)
+                key.chmod(0o644)
+                self.assertEqual(issue_certificate(d,"127.0.0.1")[2],pin)
+                self.assertEqual(stat.S_IMODE(key.stat().st_mode),0o600)
+                target=Path(d)/"other.key";target.write_bytes(b"keep unchanged")
+                key.unlink();key.symlink_to(target)
+                with self.assertRaisesRegex(ValueError,"symlinks"):issue_certificate(d,"127.0.0.1")
+                self.assertEqual(target.read_bytes(),b"keep unchanged")
+
     def test_pairing_requires_explicit_phone_peer_before_stopping_existing_pair(self):
         bridge=PairingBridge()
         with patch.object(bridge,"stop") as stop:

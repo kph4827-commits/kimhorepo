@@ -155,4 +155,37 @@ class LiveFirewallTests(unittest.TestCase):
                 self.assertEqual(json.load(r),{"ok":True})
             self.assertEqual(calls,[1])
 
+
+    def test_absolute_read_deadline_releases_tls_slot(self):
+        from unittest.mock import patch
+        # Real local TLS socket; small synthetic deadline avoids long waits.
+        with patch("kimho_android.bridge.server.REQUEST_TIMEOUT",0.35):
+            with local_gateway(max_connections=1) as (s,key,client,_):
+                with socket.create_connection(("127.0.0.1",s.server_port),timeout=2) as raw:
+                    with client.wrap_socket(raw,server_hostname="127.0.0.1") as peer:
+                        peer.sendall(b"GET /v1/status HTTP/1.0\r\n")
+                        # Each inter-byte wait is shorter than the inactivity timeout.
+                        for _ in range(8):
+                            time.sleep(.09)
+                            try:peer.sendall(b"x")
+                            except OSError:break
+                        wait_for(lambda:s.firewall_snapshot()["request_deadline"]==1)
+                wait_for(lambda:s.slots._value==1)
+                path="/v1/status";url=f"https://127.0.0.1:{s.server_port}"+path
+                with urllib.request.urlopen(urllib.request.Request(url,headers=signed(key,"GET",path)),context=client,timeout=2) as r:
+                    self.assertEqual(r.status,200)
+
+    def test_signed_ambiguous_json_never_reaches_chat(self):
+        with local_gateway(tls=False) as (s,key,_,calls):
+            url=f"http://127.0.0.1:{s.server_port}/v1/chat"
+            for body in (b'{"messages":[],"messages":[]}',b'{"messages":NaN}',b'{"messages":1e400}',b'[]',b'{"x":'+b'['*1500+b'0'+b']'*1500+b'}'):
+                with self.assertRaises(urllib.error.HTTPError) as err:
+                    urllib.request.urlopen(urllib.request.Request(url,data=body,headers=signed(key,"POST","/v1/chat",body)),timeout=3)
+                self.assertEqual(err.exception.code,400)
+            self.assertEqual(calls,[])
+            body=json.dumps({"messages":[{"role":"user","content":'ok [{\\"]}'}]}).encode()
+            with urllib.request.urlopen(urllib.request.Request(url,data=body,headers=signed(key,"POST","/v1/chat",body)),timeout=3) as r:
+                self.assertEqual(r.status,200)
+            self.assertEqual(calls,[1])
+
 if __name__=="__main__":unittest.main()

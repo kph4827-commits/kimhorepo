@@ -1,6 +1,6 @@
 """Thread-safe, session-only shared PC/mobile conversation and device pairing."""
 from __future__ import annotations
-import datetime, ipaddress, json, ssl, threading
+import datetime, ipaddress, json, os, ssl, stat, tempfile, threading
 from pathlib import Path
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes,serialization
@@ -35,14 +35,38 @@ class SharedChat:
             with self._lock:self._history.extend([{"role":"user","content":prompt},{"role":"assistant","content":answer[:16000]}]);self._history=self._history[-20:]
             return {"choices":[{"message":{"role":"assistant","content":answer}}]}
 
+def _write_private_key(path,data):
+    # mkstemp creates mode 0600 on POSIX; replace avoids following a pre-existing
+    # key symlink. On Windows, the containing per-user directory ACL is required.
+    fd,tmp=tempfile.mkstemp(prefix=".bridge-key-",dir=path.parent)
+    try:
+        with os.fdopen(fd,"wb") as f:
+            f.write(data)
+        os.replace(tmp,path)
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+
+
+def _read_private_key(path):
+    flags=os.O_RDONLY|getattr(os,"O_NOFOLLOW",0)|getattr(os,"O_BINARY",0)
+    with os.fdopen(os.open(path,flags),"rb") as f:
+        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+            raise ValueError("Invalid private key file")
+        if os.name=="posix":os.fchmod(f.fileno(),0o600)
+        raw=f.read(64*1024+1)
+        if len(raw)>64*1024:raise ValueError("Invalid private key size")
+        return raw
+
+
 def issue_certificate(directory,host):
     """Create a dedicated self-signed certificate with exact IP SAN and display pin."""
-    ip=private_ipv4(host);directory=Path(directory);directory.mkdir(parents=True,exist_ok=True)
+    ip=private_ipv4(host);directory=Path(directory);directory.mkdir(parents=True,exist_ok=True,mode=0o700)
     cp=directory/"bridge.crt";kp=directory/"bridge.key"
+    if cp.is_symlink() or kp.is_symlink():raise ValueError("Certificate/key symlinks are not allowed")
     if cp.exists() and kp.exists():
         try:
             cert=x509.load_pem_x509_certificate(cp.read_bytes())
-            key=serialization.load_pem_private_key(kp.read_bytes(),password=None)
+            key=serialization.load_pem_private_key(_read_private_key(kp),password=None)
             if (cert.not_valid_after_utc>datetime.datetime.now(datetime.timezone.utc)+datetime.timedelta(days=1)
                 and ip in cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value.get_values_for_type(x509.IPAddress)
                 and cert.public_key().public_numbers()==key.public_key().public_numbers()):
@@ -52,7 +76,7 @@ def issue_certificate(directory,host):
     cert=(x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key()).serial_number(x509.random_serial_number())
           .not_valid_before(now-datetime.timedelta(minutes=5)).not_valid_after(now+datetime.timedelta(days=365))
           .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ip)]),critical=False).sign(key,hashes.SHA256()))
-    kp.write_bytes(key.private_bytes(serialization.Encoding.PEM,serialization.PrivateFormat.PKCS8,serialization.NoEncryption()))
+    _write_private_key(kp,key.private_bytes(serialization.Encoding.PEM,serialization.PrivateFormat.PKCS8,serialization.NoEncryption()))
     cp.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
     return cp,kp,cert.fingerprint(hashes.SHA256()).hex()
 

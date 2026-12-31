@@ -53,7 +53,7 @@ class ConnectionLimiter:
             raise ValueError("Invalid firewall connection budget")
         self._burst=burst;self._rate=float(rate);self._clock=clock
         self._tokens=float(burst);self._last=clock();self._lock=threading.Lock()
-        self._counts={"accepted":0,"peer_blocked":0,"rate_blocked":0,"capacity_blocked":0,"tls_failed":0,"auth_failed":0,"invalid_request":0}
+        self._counts={"accepted":0,"peer_blocked":0,"rate_blocked":0,"capacity_blocked":0,"tls_failed":0,"auth_failed":0,"invalid_request":0,"request_deadline":0}
 
     def record(self,event):
         with self._lock:self._counts[event]+=1

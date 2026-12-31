@@ -197,7 +197,7 @@ class Desktop:
         firewall=self.bridge.firewall_snapshot()
         if firewall is None:self.firewall_status.set("방화벽: 외부 연결 닫힘")
         else:
-            blocked=sum(firewall[k] for k in ("peer_blocked","rate_blocked","capacity_blocked","tls_failed","auth_failed","invalid_request"))
+            blocked=sum(firewall[k] for k in ("peer_blocked","rate_blocked","capacity_blocked","tls_failed","auth_failed","invalid_request","request_deadline"))
             self.firewall_status.set(f"방화벽 활성 · 등록 IP만 허용 · 기록된 차단/거부 {blocked}건")
         self.ui.after(300,self.poll)
     def close(self):

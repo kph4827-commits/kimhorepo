@@ -5,8 +5,10 @@ import base64
 import hashlib
 import hmac
 import json
+import math
 import re
 import ssl
+import socket
 import threading
 import time
 import urllib.request
@@ -125,8 +127,9 @@ class RenderQueue:
 
     def video(self, ident):
         if self.status(ident)["state"] != "done": raise RuntimeError("render not ready")
-        data=(self.directory / (ident+".mp4")).read_bytes()
-        if len(data)>MAX_VIDEO: raise ValueError("output too large")
+        with (self.directory / (ident+".mp4")).open("rb") as source:
+            data=source.read(MAX_VIDEO+1)
+        if not 0<len(data)<=MAX_VIDEO: raise ValueError("invalid output size")
         return data
 
     def close(self):
@@ -145,10 +148,48 @@ def relay_chat(body, port):
         def redirect_request(self,*args,**kwargs): return None
     opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
     with opener.open(req,timeout=120) as response:
-        result=json.loads(response.read(1024*1024+1))
+        raw=response.read(1024*1024+1)
+        if len(raw)>1024*1024:raise ValueError("model response exceeds byte budget")
+        result=json.loads(raw)
     answer=result["choices"][0]["message"]["content"]
     if not isinstance(answer,str) or len(answer)>16000 or not answer.strip(): raise ValueError("invalid model reply")
     return {"choices":[{"message":{"role":"assistant","content":answer}}]}
+
+
+def strict_json_object(body):
+    # UTF-8 only; scan structural nesting before invoking the JSON parser.
+    text=body.decode("utf-8")
+    depth=0;quoted=False;escaped=False
+    for ch in text:
+        if quoted:
+            if escaped:escaped=False
+            elif ch==chr(92):escaped=True
+            elif ch=='"':quoted=False
+        elif ch=='"':quoted=True
+        elif ch in "[{":
+            depth+=1
+            if depth>32:raise ValueError("JSON nesting budget exceeded")
+        elif ch in "]}":
+            depth-=1
+            if depth<0:raise ValueError("Invalid JSON nesting")
+    def unique(pairs):
+        result={}
+        for k,v in pairs:
+            if k in result:raise ValueError("Duplicate JSON field")
+            result[k]=v
+        return result
+    def reject_constant(_):
+        raise ValueError("Non-finite JSON value")
+    def finite_float(raw):
+        value=float(raw)
+        if not math.isfinite(value):raise ValueError("Non-finite JSON value")
+        return value
+    try:
+        value=json.loads(text,object_pairs_hook=unique,parse_constant=reject_constant,parse_float=finite_float)
+    except RecursionError as exc:
+        raise ValueError("JSON nesting budget exceeded") from exc
+    if not isinstance(value,dict):raise ValueError("Expected JSON object")
+    return value
 
 
 class Gateway(ThreadingHTTPServer):
@@ -218,6 +259,18 @@ class Handler(BaseHTTPRequestHandler):
     def setup(self):
         super().setup()
         self.connection.settimeout(REQUEST_TIMEOUT)
+    def handle(self):
+        # A per-read timeout alone permits indefinitely slow byte-at-a-time
+        # requests. Enforce a total header/body deadline, including TLS reads.
+        def expire():
+            self.server.firewall.record("request_deadline")
+            try:self.connection.shutdown(socket.SHUT_RDWR)
+            except OSError:pass
+        self._read_timer=threading.Timer(REQUEST_TIMEOUT,expire)
+        self._read_timer.daemon=True
+        self._read_timer.start()
+        try:super().handle()
+        finally:self._read_timer.cancel()
     def log_message(self, *_):
         pass  # Do not log prompts, signatures, addresses or query data.
     def send_bytes(self,code,data,kind):
@@ -239,11 +292,12 @@ class Handler(BaseHTTPRequestHandler):
                 or (method=="GET" and re.fullmatch(r"/v1/(?:render|video)/[0-9a-f]{32}",self.path))):
                 self.server.firewall.record("invalid_request");return self.reply(404,{"error":"unknown route"})
             raw_length=self.headers.get("Content-Length","0")
-            if not raw_length.isdigit() or len(raw_length)>8: return self.reply(400,{"error":"invalid length"})
+            if not raw_length.isascii() or not raw_length.isdecimal() or len(raw_length)>8: return self.reply(400,{"error":"invalid length"})
             length=int(raw_length)
             if length>MAX_BODY or (method=="GET" and length): return self.reply(413,{"error":"invalid body size"})
             body=self.rfile.read(length) if length else b""
             if len(body)!=length:return self.reply(400,{"error":"incomplete body"})
+            self._read_timer.cancel() # processing is independently bounded
             if not self.server.auth.verify(method,self.path,self.headers,body):
                 self.server.firewall.record("auth_failed");return self.reply(401,{"error":"device authentication failed"})
             if method=="GET" and self.path=="/v1/status":
@@ -253,10 +307,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200,{"messages":self.server.history()})
             if method=="POST" and self.path=="/v1/chat":
                 if not self.server.chat_gate.acquire(False): return self.reply(409,{"error":"model busy"})
-                try: return self.reply(200,self.server.chat(json.loads(body),self.server.model_port))
+                try: return self.reply(200,self.server.chat(strict_json_object(body),self.server.model_port))
                 finally: self.server.chat_gate.release()
             if method=="POST" and self.path=="/v1/render":
-                return self.reply(202,self.server.queue.submit(json.loads(body)["seconds"]))
+                return self.reply(202,self.server.queue.submit(strict_json_object(body)["seconds"]))
             if method=="GET":
                 for prefix,video in (("/v1/render/",False),("/v1/video/",True)):
                     if self.path.startswith(prefix):
