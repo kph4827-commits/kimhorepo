@@ -74,3 +74,34 @@ class NativeProgramTests(unittest.TestCase):
                         for i,on in enumerate(mask):
                             if not on:self.assertTrue(all(expected[r][i]==registers[r][i] for r in range(8)))
             print("Lane-local register bank parity:",cases,"program/mask shapes; read-before-write and inactive lanes verified")
+
+    def test_selected_native_dead_code_and_inactive_lane_parity(self):
+        import ctypes,random,shutil,subprocess,tempfile
+        from pathlib import Path
+        from video_engine.kimho_gpu_core import NativeU32Core,OPS
+        if not shutil.which("cc"):self.skipTest("C compiler required")
+        src=Path(__file__).resolve().parents[1]/"video_engine/native/kimho_u32_core.c"
+        with tempfile.TemporaryDirectory() as d:
+            lib=Path(d)/"core.so"
+            subprocess.run(["cc","-std=c99","-O2","-Wall","-Wextra","-Werror","-shared","-fPIC",str(src),"-o",str(lib)],check=True)
+            core=NativeU32Core(lib);rng=random.Random(157);cases=0
+            for n in (1,7,32,256):
+                regs=[[rng.getrandbits(32) for _ in range(n)] for r in range(8)]
+                for count in (1,9,64):
+                    words=[encode_instruction(rng.choice(OPS),rng.randrange(8),rng.randrange(8),rng.randrange(8)) for _ in range(count)]
+                    for mask in ([0]*n,[1]*n,[int(i%5==0) for i in range(n)]):
+                        ref=execute_program_u32(words,regs,mask=mask)
+                        for selected in range(8):
+                            self.assertEqual(core.execute_program_selected(words,regs,mask=mask,output_register=selected,verify=False),ref[selected]);cases+=1
+            # Overwrite kills the first assignment; no instruction writes r7.
+            words=[encode_instruction("mul",2,0,1),encode_instruction("add",2,4,5),encode_instruction("xor",2,2,6)]
+            regs=[(x,) for x in range(8)]
+            self.assertEqual(core.execute_program_selected(words,regs,output_register=7),(7,))
+            self.assertEqual(core.execute_program_selected(words,regs,output_register=2),((4+5)^6,))
+            fn=core._library.kimho_u32_program_selected_v1
+            bank=(ctypes.c_uint32*8)(*range(8));out=(ctypes.c_uint32*1)(999)
+            bad=(ctypes.c_uint16*2)(words[0],0x8000);mask=(ctypes.c_uint8*1)(1)
+            self.assertEqual(fn(1,2,bad,mask,bank,7,out),1)
+            self.assertEqual((tuple(bank),tuple(out)),(tuple(range(8)),(999,)))
+            self.assertRaises(ValueError,core.execute_program_selected,[0x8000],regs,output_register=7)
+            print("Selected register parity:",cases,"program/mask/register cases; output words 8N -> N")

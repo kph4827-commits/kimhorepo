@@ -87,6 +87,29 @@ class NativeU32Core:
             raise ValueError("Native u32 register program mismatch")
         return result
 
+    def execute_program_selected(self,words,registers,*,output_register=0,mask=None,verify=True):
+        """Return only one register using native backward-live instruction slicing.
+
+        This optional ABI validates every instruction, including dead code.
+        It requires a library exporting kimho_u32_program_selected_v1.
+        """
+        if type(output_register) is not int or not 0<=output_register<8 or type(verify) is not bool:
+            raise ValueError("Invalid selected register program")
+        decoded,bank,active=_prepare_program(words,registers,mask)
+        n=len(active);count=len(decoded)
+        canonical=tuple(encode_instruction(*ins) for ins in decoded)
+        fn=self._library.kimho_u32_program_selected_v1
+        fn.argtypes=[c_uint32,c_uint32,POINTER(c_uint16),POINTER(c_uint8),POINTER(c_uint32),c_uint32,POINTER(c_uint32)]
+        fn.restype=c_int
+        source=(c_uint32*(8*n))(*(v for row in bank for v in row))
+        out=(c_uint32*n)()
+        rc=fn(n,count,(c_uint16*count)(*canonical),(c_uint8*n)(*active),source,output_register,out)
+        if rc:raise RuntimeError("Native selected register program rejected input: "+str(rc))
+        result=tuple(out)
+        if verify and result!=execute_program_u32(canonical,bank,mask=active)[output_register]:
+            raise ValueError("Native selected register program mismatch")
+        return result
+
 # Minimal independent 16-bit instruction encoding (ISA v1).
 # bits 0..3 opcode; 4..6 destination; 7..9 source A; 10..12 source B;
 # bits 13..15 reserved (zero). Eight vector registers, no implicit memory.

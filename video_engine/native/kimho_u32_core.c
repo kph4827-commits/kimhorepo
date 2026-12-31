@@ -84,3 +84,35 @@ int kimho_u32_program_v1(uint32_t n,uint32_t count,const uint16_t *words,
     }
     return 0;
 }
+
+/* Selected-output ABI: read-only bank of eight n-lane vectors, one output
+ * vector of n words. No cross-lane effects in ISA v1. Backward liveness
+ * eliminates instructions that cannot affect the requested register.
+ * Buffers must not overlap. Validate the entire program before output. */
+int kimho_u32_program_selected_v1(uint32_t n,uint32_t count,const uint16_t *words,
+                                const uint8_t *mask,const uint32_t *bank,
+                                uint32_t selected,uint32_t *out) {
+    if(!n || n>256u || !count || count>64u || !words || !mask || !bank || !out || selected>=8u)
+        return 1;
+    for(uint32_t i=0;i<n;i++) if(mask[i]>1u) return 1;
+    for(uint32_t i=0;i<count;i++) if(words[i]>=8192u || (words[i]&15u)>=12u) return 1;
+    uint16_t kept[64];uint32_t first=count,live=1u<<selected;
+    for(uint32_t i=count;i>0;i--) {
+        uint32_t w=words[i-1],dst=(w>>4)&7u,a=(w>>7)&7u,b=(w>>10)&7u;
+        if(live&(1u<<dst)) {
+            kept[--first]=(uint16_t)w;
+            live=(live&~(1u<<dst))|(1u<<a)|(1u<<b);
+        }
+    }
+    for(uint32_t lane=0;lane<n;lane++) {
+        if(!mask[lane] || first==count) {out[lane]=bank[selected*n+lane];continue;}
+        uint32_t local[8]={0};
+        for(uint32_t r=0;r<8u;r++) if(live&(1u<<r)) local[r]=bank[r*n+lane];
+        for(uint32_t i=first;i<count;i++) {
+            uint32_t w=kept[i];
+            local[(w>>4)&7u]=lane_op(w&15u,local[(w>>7)&7u],local[(w>>10)&7u]);
+        }
+        out[lane]=local[selected];
+    }
+    return 0;
+}
