@@ -1,6 +1,6 @@
 """Verified first-run Windows CPU model/runtime provisioning. No API key or cloud chat."""
 from __future__ import annotations
-import hashlib, os, shutil, socket, ssl, subprocess, time, urllib.error, urllib.request, zipfile
+import ctypes, hashlib, os, shutil, socket, ssl, subprocess, time, urllib.error, urllib.request, zipfile
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 
@@ -10,6 +10,31 @@ MODEL_SIZE=396704416
 ENGINE_URL="https://github.com/ggml-org/llama.cpp/releases/download/b13638/llama-b13638-bin-win-cpu-x64.zip"
 ENGINE_SHA="a95433848762a7c73f20f34df741c4b537e4b4b64b7807c09fd927f0ff731079"
 ENGINE_SIZE=27764963
+VC_REDIST_URL="https://aka.ms/vc14/vc_redist.x64.exe"
+VC_DLLS=("MSVCP140.dll","VCRUNTIME140.dll","VCRUNTIME140_1.dll")
+
+def missing_vc_runtime(system_dir=None, loader=None):
+    """Check the DLLs in Windows System32, not PyInstaller's temporary DLLs."""
+    if system_dir is None:
+        if os.name != "nt":return []
+        system_dir=Path(os.environ.get("SystemRoot",r"C:\Windows"))/"System32"
+    if loader is None:
+        loader=ctypes.WinDLL
+    missing=[]
+    for name in VC_DLLS:
+        path=Path(system_dir)/name
+        try:
+            if not path.is_file():raise OSError("Not installed")
+            loader(str(path),winmode=0x00000800)
+        except OSError:missing.append(name)
+    return missing
+
+def require_vc_runtime():
+    missing=missing_vc_runtime()
+    if missing:
+        raise RuntimeError("Microsoft Visual C++ x64 런타임 필요: "+", ".join(missing)+
+                           ". 공식 설치 후 앱을 다시 실행하세요: "+VC_REDIST_URL)
+
 
 def sha(path):
     h=hashlib.sha256()
@@ -82,7 +107,7 @@ def download(url,target,size,digest,progress):
         if valid(part,size,digest):os.replace(part,target);progress(size,size);return
         part.unlink(missing_ok=True);offset=0
     if shutil.disk_usage(target.parent).free<size-offset+64*1024*1024:raise OSError("디스크 여유 공간 부족")
-    headers={"User-Agent":"KimhoAI-PC/0.1.1","Accept-Encoding":"identity"}
+    headers={"User-Agent":"KimhoAI-PC/0.1.2","Accept-Encoding":"identity"}
     if offset:headers["Range"]=f"bytes={offset}-"
     with open_download(urllib.request.Request(url,headers=headers),timeout=45) as response:
         if response.status==200:offset=0
@@ -123,6 +148,7 @@ class LocalRuntime:
         self.root=Path(root);self.process=None;self.port=None
     def prepare(self,progress):
         if os.name!="nt":raise RuntimeError("This portable runtime targets Windows 64-bit.")
+        require_vc_runtime()
         self.root.mkdir(parents=True,exist_ok=True)
         archive=self.root/"llama-b13638.zip";model=self.root/"qwen3-06b-q4km.gguf"
         download(ENGINE_URL,archive,ENGINE_SIZE,ENGINE_SHA,lambda n,t:progress("AI 실행 엔진",n,t))
@@ -140,7 +166,11 @@ class LocalRuntime:
         try:
             opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
             for _ in range(120):
-                if self.process.poll() is not None:raise RuntimeError("llama-server terminated; check PC CPU/runtime compatibility")
+                exit_code=self.process.poll()
+                if exit_code is not None:
+                    if exit_code & 0xffffffff == 0xC0000135:
+                        raise RuntimeError("Windows DLL 누락: Visual C++ x64 설치/복구 후 다시 시작하세요: "+VC_REDIST_URL)
+                    raise RuntimeError(f"llama-server terminated ({exit_code}); check PC CPU/runtime compatibility")
                 try:
                     with opener.open(f"http://127.0.0.1:{port}/health",timeout=1) as r:
                         if r.status==200:return port

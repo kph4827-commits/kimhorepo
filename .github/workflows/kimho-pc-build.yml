@@ -29,6 +29,10 @@ jobs:
         run: python -m unittest discover -s kimho_pc/tests -v
       - name: Run gateway firewall and TLS regression tests
         run: python -m unittest discover -s kimho_android/tests -v
+      - name: Check live public encyclopedia lookup (external availability)
+        continue-on-error: true
+        timeout-minutes: 1
+        run: python -c "from kimho_pc.knowledge import lookup_wikipedia; r=lookup_wikipedia('Seoul', 'en'); assert r and all(x.url.startswith('https://en.wikipedia.org/') for x in r); print('Live Wikipedia lookup passed')"
       - name: Windows executable build
         shell: pwsh
         run: |
@@ -50,6 +54,7 @@ jobs:
           }
           if (-not (Test-Path $env:KIMHO_SELF_TEST_LOG)) { throw "missing self-test log" }
           if (-not (Select-String -Path $env:KIMHO_SELF_TEST_LOG -SimpleMatch "Packaged MP4 self-test passed" -Quiet)) { throw "self-test completion not verified" }
+          if (-not (Select-String -Path $env:KIMHO_SELF_TEST_LOG -SimpleMatch "Packaged knowledge SQLite self-test passed" -Quiet)) { throw "SQLite knowledge self-test completion not verified" }
       - name: Verify packaged HTTPS model download and local AI
         timeout-minutes: 11
         shell: pwsh
@@ -75,3 +80,29 @@ jobs:
           path: dist/Kimho_AI_PC.exe
           if-no-files-found: error
           retention-days: 7
+
+  publish-v012:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/mobile/kimho-ai-s24-20261227' && github.event.head_commit.message == 'Kimho AI PC 0.1.2 runtime knowledge and diagnostics'
+    needs: windows-x64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: kimho-ai-pc-windows
+          path: release
+      - name: Publish this tested build
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          cd release
+          test -s Kimho_AI_PC.exe
+          sha256sum Kimho_AI_PC.exe > SHA256SUMS.txt
+          printf 'Kimho AI PC v0.1.2 Windows x64 prerelease.\n\n- C++ runtime preflight and official Microsoft download link.\n- Local chat, explicit persistent note/correction retrieval, opt-in Wikipedia lookup with sources, local AI summary, self-diagnostics and AI improvement suggestions. No paid API or automatic model training/code updates.\n- Uses the existing S24 pairing and video preview. No schedule changes.\n- Install/repair Microsoft Visual C++ x64 when requested: https://aka.ms/vc14/vc_redist.x64.exe .\n- Unsigned test executable. Verify SHA256SUMS.txt. Not tested on the end user physical PC.\n\nSource: %s\nWindows build: %s/%s/actions/runs/%s\n' "$GITHUB_SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" > release-notes.md
+          gh release create kimho-ai-pc-v0.1.2 Kimho_AI_PC.exe SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Kimho AI PC v0.1.2 (Windows x64)" --notes-file release-notes.md --prerelease
+          gh release view kimho-ai-pc-v0.1.2 --repo "$GITHUB_REPOSITORY" --json url,assets

@@ -1,15 +1,17 @@
 """Kimho AI Windows companion. Start offline inference and pair one S24."""
 from __future__ import annotations
-import os, sys, queue, threading, time, socket, shutil, tempfile, subprocess
+import os, sys, queue, threading, time, socket, shutil, tempfile, subprocess, webbrowser
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from kimho_pc.runtime import LocalRuntime
+from kimho_pc.runtime import LocalRuntime, missing_vc_runtime, VC_REDIST_URL
+from kimho_pc.knowledge import KnowledgeStore, lookup_wikipedia, references
+from kimho_pc.diagnostics import inspect_installation
 from kimho_pc.shared import SharedChat, PairingBridge, private_ipv4
 from kimho_android.bridge.server import RenderQueue
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 
-VERSION="0.1.1"
+VERSION="0.1.2"
 ROOT=Path(os.environ.get("LOCALAPPDATA",str(Path.home())))/"KimhoAI"
 BG="#f4f8f7";INK="#153b40";ACCENT="#006c65"
 def setup_ffmpeg(root):
@@ -41,6 +43,7 @@ class Desktop:
     def __init__(self,ui):
         self.ui=ui;ROOT.mkdir(parents=True,exist_ok=True);self.runtime=LocalRuntime(ROOT/"models")
         self.shared=SharedChat();self.bridge=PairingBridge();self.events=queue.Queue();self.render=RenderQueue(ROOT/"renders")
+        self.knowledge=KnowledgeStore(ROOT/"knowledge.sqlite3");self.wiki_results=[];self.wiki_busy=False;self.inspecting=False;self.last_diagnostics="";self.use_notes=tk.BooleanVar(value=True)
         self.starting=False;self.sending=False;self.pairing=False;self.last_history=None;self.last_jobs=None
         self.status=tk.StringVar(value="AI 준비 필요 · 최초 1회 무료 모델 다운로드")
         self.link=tk.StringVar(value="연결 전");self.url=tk.StringVar();self.pin=tk.StringVar();self.pair_key=tk.StringVar();self.peer=tk.StringVar();self.firewall_status=tk.StringVar(value="방화벽: 외부 연결 닫힘")
@@ -52,10 +55,12 @@ class Desktop:
         ttk.Label(head,text="Kimho AI PC",font=("맑은 고딕",22,"bold")).pack(anchor="w")
         ttk.Label(head,textvariable=self.status,wraplength=810).pack(anchor="w",pady=(4,4))
         self.start_button=ttk.Button(head,text="PC AI 시작 / 모델 준비",style="Primary.TButton",command=self.start_ai);self.start_button.pack(side="left")
+        ttk.Button(head,text="C++ 런타임 설치",command=self.install_runtime).pack(side="right")
         self.bar=ttk.Progressbar(head,maximum=100,length=400);self.bar.pack(side="left",fill="x",expand=True,padx=12)
         tabs=ttk.Notebook(ui);tabs.pack(fill="both",expand=True,padx=22,pady=(0,18))
         chat=ttk.Frame(tabs,padding=14);pair=ttk.Frame(tabs,padding=14);video=ttk.Frame(tabs,padding=14)
-        tabs.add(chat,text="AI 대화");tabs.add(pair,text="S24 연결");tabs.add(video,text="영상 제작")
+        self.tabs=tabs;self.chat_tab=chat;knowledge=ttk.Frame(tabs,padding=14);improve=ttk.Frame(tabs,padding=14);self.knowledge_tab=knowledge
+        tabs.add(chat,text="AI 대화");tabs.add(knowledge,text="지식 · 정보조회");tabs.add(improve,text="자체 개선");tabs.add(pair,text="S24 연결");tabs.add(video,text="영상 제작")
         ttk.Label(chat,text="PC 및 등록된 휴대폰의 PC 모드 대화 · 현재 세션",font=("맑은 고딕",11,"bold")).pack(anchor="w",pady=(0,7))
         self.transcript=tk.Text(chat,wrap="word",state="disabled",background="white",foreground=INK,relief="flat",padx=16,pady=12,font=("맑은 고딕",11));self.transcript.pack(fill="both",expand=True)
         self.transcript.tag_config("user",foreground=ACCENT,font=("맑은 고딕",11,"bold"))
@@ -63,7 +68,10 @@ class Desktop:
         buttons=ttk.Frame(chat);buttons.pack(fill="x")
         self.send_button=ttk.Button(buttons,text="전송",style="Primary.TButton",command=self.send);self.send_button.pack(side="right")
         ttk.Button(buttons,text="공유 대화 지우기",command=self.clear).pack(side="left")
+        ttk.Checkbutton(buttons,text="저장 지식 참고 (공유 대화)",variable=self.use_notes).pack(side="left",padx=5)
+        ttk.Button(buttons,text="답변 정정",command=self.correct_answer).pack(side="right",padx=5)
         self.draft.bind("<Control-Return>",lambda _:self.send())
+        self.build_knowledge(knowledge);self.build_improve(improve)
         ttk.Label(pair,text="갤럭시 S24와 같은 Wi-Fi에서 연결",font=("맑은 고딕",15,"bold")).pack(anchor="w",pady=(0,8))
         ttk.Label(pair,text="1. 휴대폰 Kimho AI Local → 설정 → 기기 공개키 복사.\n2. 신뢰하는 방법으로 공개키를 PC에 옮겨 붙여넣으세요.\n3. 연결 시작 후 주소와 인증서 지문을 휴대폰 설정에 입력하고 PC AI를 선택하세요.",wraplength=750,justify="left").pack(anchor="w",pady=8)
         ttk.Label(pair,text="PC LAN IPv4").pack(anchor="w")
@@ -102,8 +110,118 @@ class Desktop:
             try:self.events.put((callback,fn(),None))
             except Exception as e:self.events.put((callback,None,str(e)))
         threading.Thread(target=work,daemon=True).start()
+    def install_runtime(self):
+        if messagebox.askokcancel("공식 설치 파일","Microsoft Visual C++ x64 공식 설치 파일을 브라우저에서 다운로드합니다. 설치 또는 복구 후 Kimho AI를 다시 실행하세요."):
+            if not webbrowser.open(VC_REDIST_URL):messagebox.showinfo("공식 다운로드",VC_REDIST_URL)
+    def correct_answer(self):
+        history=self.shared.snapshot()
+        prompt=next((m["content"] for m in reversed(history) if m["role"]=="user"),"")
+        if not prompt:messagebox.showinfo("정정","먼저 대화를 시작하세요.");return
+        self.tabs.select(self.knowledge_tab)
+        self.note_title.delete(0,"end");self.note_title.insert(0,prompt[:100])
+        self.note_body.delete("1.0","end");self.note_body.focus_set()
+        self.status.set("올바른 내용을 입력하고 저장하세요. 이후 관련 PC 질문에 참고합니다.")
+    def build_improve(self,parent):
+        ttk.Label(parent,text="자체 진단 및 개선 제안",font=("맑은 고딕",15,"bold")).pack(anchor="w")
+        ttk.Label(parent,text="런타임·모델 무결성·지식 DB를 확인합니다. AI가 사용자 피드백과 진단을 바탕으로 개선안을 제안합니다. 코드를 자동 실행하거나 재학습하지 않습니다.",wraplength=720).pack(anchor="w",pady=5)
+        row=ttk.Frame(parent);row.pack(fill="x",pady=5)
+        self.inspect_button=ttk.Button(row,text="자체 진단 실행",style="Primary.TButton",command=self.diagnose);self.inspect_button.pack(side="left")
+        ttk.Button(row,text="새 버전 확인",command=lambda:webbrowser.open("https://github.com/kph4827-commits/kimhorepo/releases")).pack(side="left",padx=6)
+        self.health_text=tk.Text(parent,height=8,wrap="word",background="white",foreground=INK,state="disabled");self.health_text.pack(fill="both",expand=True)
+        ttk.Label(parent,text="개선이 필요한 사항 (선택)").pack(anchor="w",pady=(8,3))
+        self.improve_input=tk.Text(parent,height=3,wrap="word",background="white",foreground=INK);self.improve_input.pack(fill="x")
+        ttk.Button(parent,text="AI 개선안 생성",command=self.propose_improvement).pack(anchor="e",pady=5)
+    def diagnose(self):
+        if self.inspecting:return
+        self.inspecting=True;self.inspect_button.configure(state="disabled")
+        def done(result,err):
+            self.inspecting=False;self.inspect_button.configure(state="normal")
+            self.last_diagnostics=result or "";self.health_text.configure(state="normal");self.health_text.delete("1.0","end")
+            self.health_text.insert("1.0",result or ("진단 오류: "+str(err)));self.health_text.configure(state="disabled")
+        self.run(lambda:inspect_installation(ROOT,self.knowledge),done)
+    def propose_improvement(self):
+        if not self.runtime.port:messagebox.showinfo("안내","먼저 PC AI를 시작하세요.");return
+        if self.sending:return
+        feedback=self.improve_input.get("1.0","end").strip()[:400]
+        summary=self.last_diagnostics[:400]
+        self.send_prompt("Kimho AI의 개선 우선순위와 안전한 해결 방법을 제안해 주세요. 코드가 실제로 수정되었다고 주장하지 마세요.\n진단: "+summary+"\n피드백: "+feedback,local_notes=False)
+        self.tabs.select(self.chat_tab)
+    def build_knowledge(self,parent):
+        ttk.Label(parent,text="개인 지식 저장",font=("맑은 고딕",13,"bold")).pack(anchor="w")
+        ttk.Label(parent,text="직접 저장한 내용만 PC에 보관합니다. 모델 재학습이 아니며, 데이터는 별도 암호화되지 않습니다.",wraplength=730).pack(anchor="w")
+        row=ttk.Frame(parent);row.pack(fill="x",pady=(5,2))
+        ttk.Label(row,text="제목").pack(side="left")
+        self.note_title=ttk.Entry(row);self.note_title.pack(side="left",fill="x",expand=True,padx=6)
+        ttk.Button(row,text="저장",command=self.save_note).pack(side="right")
+        self.note_body=tk.Text(parent,height=3,wrap="word",background="white",foreground=INK);self.note_body.pack(fill="x")
+        row=ttk.Frame(parent);row.pack(fill="x",pady=4)
+        self.note_list=ttk.Treeview(row,columns=("title",),show="headings",height=3,selectmode="browse")
+        self.note_list.heading("title",text="저장된 지식")
+        self.note_list.pack(side="left",fill="both",expand=True)
+        self.note_list.bind("<<TreeviewSelect>>",self.show_note)
+        ttk.Button(row,text="선택 삭제",command=self.delete_note).pack(side="right",padx=5)
+        ttk.Separator(parent).pack(fill="x",pady=7)
+        ttk.Label(parent,text="위키백과 정보조회",font=("맑은 고딕",13,"bold")).pack(anchor="w")
+        ttk.Label(parent,text="검색어만 위키백과에 전송합니다. 검색 결과는 공개 백과 자료이며 실시간 뉴스·시세 조회는 아닙니다.",wraplength=730).pack(anchor="w")
+        row=ttk.Frame(parent);row.pack(fill="x",pady=5)
+        self.wiki_query=ttk.Entry(row);self.wiki_query.pack(side="left",fill="x",expand=True)
+        self.wiki_language=ttk.Combobox(row,values=("ko","en"),state="readonly",width=4);self.wiki_language.set("ko");self.wiki_language.pack(side="left",padx=5)
+        self.wiki_button=ttk.Button(row,text="조회",command=self.search_wiki);self.wiki_button.pack(side="left")
+        self.wiki_ask=ttk.Button(row,text="AI로 요약",command=self.ask_wiki,state="disabled");self.wiki_ask.pack(side="left",padx=(5,0))
+        self.wiki_text=tk.Text(parent,height=5,wrap="word",state="disabled",background="white",foreground=INK);self.wiki_text.pack(fill="both",expand=True)
+        self.wiki_query.bind("<Return>",lambda _:self.search_wiki())
+        self.refresh_notes()
+    def refresh_notes(self):
+        self.note_list.delete(*self.note_list.get_children())
+        for item in self.knowledge.list():
+            self.note_list.insert("","end",iid=str(item.id),values=(item.title,))
+    def show_note(self,_event=None):
+        selection=self.note_list.selection()
+        if selection:
+            for item in self.knowledge.list():
+                if str(item.id)==selection[0]:
+                    self.note_title.delete(0,"end");self.note_title.insert(0,item.title)
+                    self.note_body.delete("1.0","end");self.note_body.insert("1.0",item.body);break
+    def save_note(self):
+        try:
+            self.knowledge.add(self.note_title.get(),self.note_body.get("1.0","end"))
+            self.refresh_notes();self.note_title.delete(0,"end");self.note_body.delete("1.0","end")
+            self.status.set("개인 지식 저장 완료")
+        except Exception as e:messagebox.showerror("저장 오류",str(e))
+    def delete_note(self):
+        selected=self.note_list.selection()
+        if selected and messagebox.askyesno("삭제","선택한 개인 지식을 삭제할까요?"):
+            try:
+                self.knowledge.delete(int(selected[0]));self.refresh_notes();self.note_title.delete(0,"end");self.note_body.delete("1.0","end")
+            except Exception as e:messagebox.showerror("삭제 오류",str(e))
+    def set_wiki_text(self,value):
+        self.wiki_text.configure(state="normal");self.wiki_text.delete("1.0","end");self.wiki_text.insert("1.0",value);self.wiki_text.configure(state="disabled")
+    def search_wiki(self):
+        if self.wiki_busy:return
+        query=self.wiki_query.get().strip();lang=self.wiki_language.get()
+        if not 1<=len(query)<=200:messagebox.showinfo("검색","검색어를 1~200자로 입력하세요.");return
+        if not messagebox.askokcancel("인터넷 조회","입력한 검색어를 위키백과에 보냅니다. 개인정보는 입력하지 마세요. 계속할까요?"):return
+        self.wiki_busy=True;self.wiki_results=[];self.wiki_button.configure(state="disabled");self.wiki_ask.configure(state="disabled");self.set_wiki_text("검색 중…")
+        def done(result,err):
+            self.wiki_busy=False;self.wiki_button.configure(state="normal")
+            if err:self.set_wiki_text("조회를 완료하지 못했습니다: "+err);return
+            self.wiki_results=result;self.last_wiki_query=query
+            if not result:self.set_wiki_text("관련 자료를 찾지 못했습니다.");return
+            self.set_wiki_text("\n\n".join(f"{r.title}\n{r.excerpt}\n출처: {r.url} (CC BY-SA)" for r in result))
+            self.wiki_ask.configure(state="normal")
+        self.run(lambda:lookup_wikipedia(query,lang),done)
+    def ask_wiki(self):
+        if not self.wiki_results:return
+        if not self.runtime.port:messagebox.showinfo("안내","먼저 PC AI를 시작하세요.");return
+        if self.sending:return
+        self.send_prompt(f"{self.last_wiki_query}에 대해 조회한 자료를 바탕으로 한국어로 요약해 주세요.",tuple(self.wiki_results))
+        self.tabs.select(self.chat_tab)
     def start_ai(self):
         if self.starting or self.runtime.port:return
+        missing=missing_vc_runtime()
+        if missing:
+            self.status.set("C++ 런타임 누락: "+", ".join(missing))
+            self.install_runtime();return
         if not messagebox.askokcancel("PC AI 준비","처음 시작할 때 공식 무료 엔진 및 모델 약 425MB를 내려받습니다. 이후 로컬에서 작동합니다. 계속할까요?"):return
         self.starting=True;self.start_button.configure(state="disabled")
         last=[0.0]
@@ -122,14 +240,21 @@ class Desktop:
         prompt=self.draft.get("1.0","end").strip()
         if not prompt:return
         if len(prompt)>1000:messagebox.showinfo("안내","질문은 1000자까지 입력하세요.");return
+        self.send_prompt(prompt)
+    def send_prompt(self,prompt,wiki=(),local_notes=True):
+        use_notes=local_notes and self.use_notes.get()
         self.sending=True;self.send_button.configure(state="disabled");self.status.set("AI 응답 생성 중")
+        def work():
+            notes=self.knowledge.search(prompt) if use_notes and not wiki else []
+            reference,sources=references(notes,wiki)
+            return self.shared.request({"messages":[{"role":"user","content":prompt}]},self.runtime.port,reference=reference,sources=sources)
         def done(result,err):
             self.sending=False;self.send_button.configure(state="normal")
             if err:self.status.set("응답 오류: "+err)
             else:
                 if self.draft.get("1.0","end").strip()==prompt:self.draft.delete("1.0","end")
                 self.status.set("PC AI 준비 완료")
-        self.run(lambda:self.shared.request({"messages":[{"role":"user","content":prompt}]},self.runtime.port),done)
+        self.run(work,done)
     def clear(self):
         if messagebox.askyesno("대화 삭제","PC 공유 세션을 지울까요? 휴대폰에 저장된 기록은 삭제되지 않습니다."):
             self.run(self.shared.clear,lambda _,err:self.status.set(err or "PC 공유 세션 삭제 완료"))
@@ -201,7 +326,7 @@ class Desktop:
             self.firewall_status.set(f"방화벽 활성 · 등록 IP만 허용 · 기록된 차단/거부 {blocked}건")
         self.ui.after(300,self.poll)
     def close(self):
-        if self.starting or self.pairing or self.sending or any(j["state"] in ("queued","running") for j in self.render.snapshot()):
+        if self.starting or self.pairing or self.sending or self.wiki_busy or self.inspecting or any(j["state"] in ("queued","running") for j in self.render.snapshot()):
             messagebox.showinfo("종료","현재 실행 중인 작업을 마친 뒤 종료하세요.");return
         self.bridge.stop();self.runtime.stop();self.render.close();self.ui.destroy()
 
@@ -210,6 +335,10 @@ def self_test():
     from kimho_android.bridge.server import render_duel
     print("Starting packaged MP4 self-test",flush=True)
     with tempfile.TemporaryDirectory() as d:
+        store=KnowledgeStore(Path(d)/"notes.sqlite3")
+        store.add("Kimho AI","local knowledge")
+        assert store.search("Kimho AI")[0].body=="local knowledge"
+        print("Packaged knowledge SQLite self-test passed",flush=True)
         path=setup_ffmpeg(Path(d))
         print("Checking bundled FFmpeg",flush=True)
         subprocess.run([str(path),"-version"],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,check=True,timeout=15,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))

@@ -1,10 +1,37 @@
-# Kimho AI PC 0.1.0
+# Kimho AI PC 0.1.2
 Windows 10/11 x64 portable companion to Kimho AI Local 0.2.0 (Galaxy S24).
 No paid API; local Qwen3-0.6B Q4_K_M with llama.cpp CPU runtime. First start downloads
 ~425 MB from the pinned official repositories, validates SHA-256, and runs inference
 on 127.0.0.1; allow at least 1 GB disk space. A small model can be inaccurate.
-Download the executable from the Windows Actions artifact, extract, and run.
-The private test executable is unsigned; verify its source and checksum before running.
+Download the portable executable from GitHub Releases (prerelease); no app installation required.
+The test executable is unsigned; verify its source and checksum before running.
+
+## Runtime fix and personal knowledge
+- Install or repair the official Microsoft Visual C++ x64 Redistributable if the
+  engine reports MSVCP140.dll or VCRUNTIME140.dll missing:
+  https://aka.ms/vc14/vc_redist.x64.exe . Restart Kimho AI after installation.
+  The app checks System32 before starting the AI and offers the official link.
+- Open **지식 · 정보조회**, enter a title and note body, then save. Up to 500
+  explicit notes persist in %LOCALAPPDATA%/KimhoAI/knowledge.sqlite3. PC chat
+  can retrieve matching notes, with actual source labels appended; disable the
+  checkbox for questions without note context. A paired S24 may see resulting
+  shared chat replies, but the notes database is not transferred or synced.
+  Notes are not independently encrypted; use a trusted Windows account.
+- Enter a public search term and select **조회** to request Korean or English
+  Wikipedia extracts (Internet, HTTPS, only the entered search term is sent).
+  Up to three results include article links and CC BY-SA attribution. **AI로 요약**
+  uses the local model; the search itself works without starting the model.
+  This is encyclopedia lookup, not full web search, live market/news data,
+  autonomous model retraining, or automatic background learning. The small
+  model can misinterpret sources; verify them independently.
+
+- **답변 정정** pre-fills a note title from the latest question. Enter the
+  corrected answer, explicitly save it, then related future PC questions may
+  use the correction as reference.
+- **자체 개선** runs read-only DLL/SHA-256/storage/SQLite health checks, lets the
+  local AI propose improvements based on diagnosis and feedback, and opens the
+  GitHub release page for user-controlled upgrades. No self-modifying code,
+  unattended agents, model-weight training, or automatic schedule changes.
 
 ## Pairing
 1. Start PC AI and wait for Ready. Both devices must be on the same private Wi-Fi.
