@@ -18,6 +18,10 @@ def guidance(prompt,style):
         text+=" 개발 질문에는 실행 가능한 짧은 예제와 테스트 방법을 제시하세요."
     if re.search(r"winerror\s*183|llama-b13638",prompt,re.I):
         text+=" 엔진 폴더 충돌과 Git 문제를 구별하세요. 이전 Kimho AI 창을 종료하고 최신 버전에서 재시도하도록 안내하세요. 모델 삭제를 권하지 마세요."
+    if re.search(r"시작 제한시간|engine-start-|load_model:",prompt,re.I):
+        text+=" 엔진 경고와 실제 종료 원인을 구분하고 4B 로딩 경과 시간, 메모리, 다른 AI 창, 빠른 모델 전환을 순서대로 확인하세요."
+    if re.search(r"작성자 이름|author identity|user\.email",prompt,re.I):
+        text+=" Git 작성자 정보와 GitHub 로그인을 구분하세요. Kimho AI PC는 작성자 미설정 시 커밋에만 앱 이름을 사용합니다."
     if re.search("계속|이어서|그거|아까|요거|앞에서",prompt):
         text+=" 바로 앞 대화의 대상과 조건을 이어받아 이미 설명한 내용은 반복하지 말고 다음 단계로 진행하세요."
     if re.search("비교|차이|장단점",prompt):
