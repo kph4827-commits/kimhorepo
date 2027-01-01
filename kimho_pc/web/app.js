@@ -1,0 +1,217 @@
+"use strict";
+const $ = id => document.getElementById(id);
+const fragment = location.hash.slice(1);
+if (/^[A-Za-z0-9_-]{40,80}$/.test(fragment)) {
+  sessionStorage.setItem("kimho-session", fragment);
+  history.replaceState(null, "", location.pathname);
+}
+const token = sessionStorage.getItem("kimho-session") || "";
+let state = null, mode = "auto", activePage = "chat", inFlight = "", pollBusy = false, videoUrl = null;
+let localAction = false, stopped = false;
+const rendered = new Map();
+const titles = {chat:"AI 대화", develop:"기능개선 · GitHub",knowledge:"개인 지식",pair:"S24 연결",video:"영상 제작",settings:"상태 · 설정"};
+function node(tag, text, cls) {
+  const el = document.createElement(tag);
+  if (text !== undefined) el.textContent = text;
+  if (cls) el.className = cls;
+  return el;
+}
+function setText(id,text){$(id).textContent=String(text ?? "");}
+function hide(id, yes){$(id).classList.toggle("hidden",yes);}
+function error(text){setText("global-error",text);hide("global-error",!text);}
+async function fetchJSON(path,body) {
+  const headers = {Authorization:"Bearer "+token};
+  const options = {headers,cache:"no-store",credentials:"omit",redirect:"error"};
+  if (body) {options.method="POST";headers["Content-Type"]="application/json";options.body=JSON.stringify(body);}
+  const response=await fetch(path,options);
+  const data=await response.json();
+  return {response,data};
+}
+async function action(body) {
+  if (localAction) return false;
+  localAction=true;error("");updateControls();
+  try {
+    for(let i=0;i<3;i++){
+      const {response,data}=await fetchJSON("/api/action",body);
+      if(response.ok){await refresh();return true;}
+      if(data.consent==="public" || data.consent==="download"){
+        if(!window.confirm(data.error))return false;
+        if(data.consent==="public")body.consent=true;else body.download=true;
+      }else{error(data.error || "요청하지 못했습니다.");return false;}
+    }
+    error("승인 처리에 실패했습니다.");return false;
+  }catch(e){error("로컬 프로그램에 연결할 수 없습니다. Kimho AI 실행 창을 확인하세요.");return false;}
+  finally{localAction=false;updateControls();}
+}
+function goPage(page){
+  if(!titles[page])return;
+  activePage=page;setText("page-title",titles[page]);
+  document.querySelectorAll(".page").forEach(x=>x.classList.toggle("active",x.id==="page-"+page));
+  document.querySelectorAll(".nav").forEach(x=>x.classList.toggle("active",x.dataset.page===page));
+  $("sidebar").classList.remove("open");
+  if(page==="chat")$("prompt").focus();
+}
+function setMode(next){
+  mode=next;
+  document.querySelectorAll(".mode").forEach(b=>b.classList.toggle("selected",b.dataset.mode===mode));
+  const text={auto:"메시지를 입력하세요…",chat:"AI에게 질문하세요…",web:"공개 자료에서 찾을 검색어를 입력하세요…",develop:"개선할 기능을 구체적으로 입력하세요…"};
+  $("prompt").placeholder=text[mode];
+  setText("composer-help",mode==="web"?"공개 웹 API에 검색어만 전송합니다. 출처를 함께 표시합니다.":mode==="develop"?"공개 기술 자료 조사 → 소스 수정안 생성 → 사용자 승인 후 GitHub 동기화": "첫 메시지를 보내면 필요한 무료 AI 모델을 준비합니다. Enter 전송 · Shift+Enter 줄바꿈");
+}
+function updateControls(){
+  const busy=!state || state.busy || localAction;
+  $("send").disabled=busy || !$("prompt").value.trim();
+  $("send").textContent=state?.busy?"처리 중…":"보내기 ↑";
+  $("start-ai").disabled=busy || !!state?.engine;
+  $("start-ai").textContent=state?.engine?"AI 준비 완료":"AI 준비";
+  ["new-chat","save-chat","develop-send","github-connect","github-status","note-save","pair-connect","pair-stop","diagnose","update","quit","approve","discard"].forEach(id=>$(id).disabled=busy);
+  document.querySelectorAll(".video-create").forEach(b=>b.disabled=busy);
+}
+function message(role,text,cls=""){
+  const box=node("article",undefined,"message "+(role==="user"?"user":"assistant")+" "+cls);
+  box.append(node("div",role==="user"?"나":cls==="error"?"시스템 오류":cls==="pending"?"Kimho AI · 진행 중":"Kimho AI","message-name"),node("div",text,"message-body"));
+  return box;
+}
+function changed(key,value){
+  const serial=JSON.stringify(value);
+  if(rendered.get(key)===serial)return false;
+  rendered.set(key,serial);return true;
+}
+function allowedLink(value){
+  try {
+    const u=new URL(value);
+    const hosts=["github.com","en.wikipedia.org","ko.wikipedia.org","docs.python.org","numpy.org","docs.opencv.org","pillow.readthedocs.io"];
+    return u.protocol==="https:"&&!u.username&&!u.password&&hosts.includes(u.hostname)?u.href:null;
+  }catch{return null;}
+}
+function draw(s){
+  state=s;
+  setText("version","v"+s.version);setText("engine",s.engine?"로컬 AI 연결됨":"AI 준비 전");$("engine").classList.toggle("ready",s.engine);
+  setText("status-text",s.status);$("status-led").classList.toggle("live",s.busy||s.engine);
+  hide("progress",!s.busy);
+  if(s.progress===null)$("progress").removeAttribute("value");else $("progress").value=s.progress;
+  setText("work-state",s.busy?"실행 중":s.error?"확인 필요":"대기");$("work-state").classList.toggle("live",s.busy);
+  setText("activity-text",s.status);
+  if(changed("messages",[s.history,s.pending,s.error])){
+    const container=$("messages"),scroller=$("conversation");
+    const nearBottom=scroller.scrollHeight-scroller.scrollTop-scroller.clientHeight<90;
+    container.replaceChildren();
+    hide("welcome",s.history.length>0||!!s.pending||!!s.error);
+    s.history.forEach(m=>container.append(message(m.role,m.content)));
+    if(s.pending)container.append(message("user",s.pending),message("assistant","요청을 처리하고 있습니다. 상단 진행 상태를 확인하세요.","pending"));
+    if(s.error){if(s.error.prompt)container.append(message("user",s.error.prompt));container.append(message("assistant",s.error.message+"\n입력 내용을 유지했습니다. 다시 시도할 수 있습니다.","error"));}
+    if(nearBottom||s.pending||s.error)requestAnimationFrame(()=>scroller.scrollTop=scroller.scrollHeight);
+  }
+  if(changed("failure",s.error)&&s.error?.prompt&&!$("prompt").value&&!s.busy){$("prompt").value=s.error.prompt;setText("input-count",$("prompt").value.length+"/1000");}
+  if(!s.busy)inFlight="";
+  if(changed("sources",s.sources)){
+    $("source-list").replaceChildren();
+    if(!s.sources.length)$("source-list").append(node("p","웹 조사 후 실제 출처가 표시됩니다.","small"));
+    for(const item of s.sources){
+      const card=node("div",undefined,"source-card"),href=allowedLink(item.url);
+      const link=node(href?"a":"strong",item.title);
+      if(href){link.href=href;link.target="_blank";link.rel="noopener noreferrer";}
+      card.append(link,node("p",item.kind+" "+(item.license||"")),node("p",(item.excerpt||"").slice(0,160)));$("source-list").append(card);
+    }
+  }
+  if(changed("preview",s.preview)){
+    hide("preview",!s.preview);hide("preview-empty",!!s.preview);hide("review-link",!s.preview);
+    if(s.preview){setText("preview-file",s.preview.file+" · "+s.preview.branch);setText("diff",s.preview.diff);setText("approve",s.preview.committed?"푸시 재시도":"승인 · 커밋 및 푸시");setText("change-summary",s.preview.file+" · "+(s.preview.committed?"커밋됨, 푸시 필요":"수정안 승인 대기"));}
+    else setText("change-summary","검토 대기 중인 변경 없음");
+  }
+  setText("github-result",s.github+(s.last_sync?"\n최근 동기화 커밋: "+s.last_sync:""));
+  setText("pair-result",s.pair?"주소: "+s.pair.url+"\n인증서 지문: "+s.pair.pin+"\n허용 IP: "+s.pair.peer:"연결 전");
+  setText("diagnostic",s.diagnostic);
+  if(changed("saved",s.saved)){
+    $("saved-list").replaceChildren();
+    if(!s.saved.length)$("saved-list").append(node("p","저장한 대화 없음","small"));
+    for(const item of s.saved){
+      const row=node("div",undefined,"saved-row"),open=node("button",item.title,"saved-open"),del=node("button","×","saved-delete");
+      open.title=item.title;open.addEventListener("click",async()=>{if(!state.history.length||confirm("현재 대화를 저장 기록으로 교체할까요?")){if(await action({action:"load",id:item.id}))goPage("chat");}});
+      del.title="삭제";del.addEventListener("click",()=>{if(confirm("저장한 대화를 삭제할까요?"))action({action:"delete",id:item.id});});
+      row.append(open,del);$("saved-list").append(row);
+    }
+  }
+  if(changed("notes",s.notes)){
+    $("note-list").replaceChildren();
+    for(const item of s.notes){
+      const card=node("div",undefined,"note-card"),del=node("button","삭제","outline");
+      del.addEventListener("click",()=>{if(confirm("이 지식 기록을 삭제할까요?"))action({action:"note_delete",id:item.id});});
+      card.append(node("h3",item.title),node("p",item.body),del);$("note-list").append(card);
+    }
+  }
+  if(changed("videos",s.videos)){
+    $("video-list").replaceChildren();
+    for(const item of [...s.videos].reverse()){
+      const row=node("div",undefined,"video-row"),label=node("span",item.seconds+"초 · "+({done:"완료",queued:"대기",running:"생성 중",failed:"실패"}[item.state]||item.state));
+      row.append(label);
+      if(item.state==="done"){const play=node("button","미리보기","outline");play.addEventListener("click",()=>previewVideo(item.id));row.append(play);}
+      if(item.error)label.append(node("small"," · "+item.error));
+      $("video-list").append(row);
+    }
+  }
+  if(changed("release",s.release)){
+    const info=$("release-info");info.replaceChildren();
+    if(!s.release)info.textContent="확인 전";
+    else if(s.release.current)info.textContent="현재 최신 버전입니다.";
+    else{
+      info.append(node("p","새 버전 "+s.release.tag+" · SHA256: "+s.release.sha256));
+      const href=allowedLink(s.release.url);
+      if(href){const a=node("a","GitHub 새 EXE 다운로드");a.href=href;a.target="_blank";a.rel="noopener noreferrer";info.append(a);}
+    }
+  }
+  updateControls();
+}
+async function refresh(){
+  if(pollBusy||stopped)return;
+  pollBusy=true;
+  try{
+    const {response,data}=await fetchJSON("/api/state");
+    if(!response.ok){error("로컬 브라우저 인증이 필요합니다. Kimho AI 실행 창에서 브라우저를 다시 열어 주세요.");return;}
+    draw(data);
+  }catch{error("로컬 연결이 끊어졌습니다. Kimho AI 프로그램을 다시 열어 주세요.");}
+  finally{pollBusy=false;}
+}
+async function submitPrompt(){
+  const prompt=$("prompt").value.trim();if(!prompt||state?.busy||localAction)return;
+  inFlight=prompt;
+  if(await action({action:"chat",prompt,mode,use_notes:$("use-notes").checked})){
+    if($("prompt").value.trim()===prompt && !state?.error)$("prompt").value="";
+    setText("input-count",$("prompt").value.length+"/1000");
+  }else inFlight="";
+  updateControls();$("prompt").focus();
+}
+async function previewVideo(id){
+  try{
+    const response=await fetch("/api/video/"+encodeURIComponent(id),{headers:{Authorization:"Bearer "+token},credentials:"omit",redirect:"error"});
+    if(!response.ok)throw Error();
+    if(videoUrl)URL.revokeObjectURL(videoUrl);
+    videoUrl=URL.createObjectURL(await response.blob());$("video-player").src=videoUrl;$("video-save").href=videoUrl;hide("video-player",false);hide("video-save",false);
+  }catch{error("영상 재생 실패");}
+}
+document.querySelectorAll(".nav").forEach(b=>b.addEventListener("click",()=>goPage(b.dataset.page)));
+document.querySelectorAll(".mode").forEach(b=>b.addEventListener("click",()=>setMode(b.dataset.mode)));
+document.querySelectorAll("[data-suggestion]").forEach(b=>b.addEventListener("click",()=>{setMode(b.dataset.mode);$("prompt").value=b.dataset.suggestion;$("prompt").dispatchEvent(new Event("input"));$("prompt").focus();}));
+$("menu").addEventListener("click",()=>$("sidebar").classList.toggle("open"));
+$("prompt").addEventListener("input",()=>{setText("input-count",$("prompt").value.length+"/1000");updateControls();});
+$("prompt").addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.isComposing&&e.keyCode!==229){e.preventDefault();submitPrompt();}});
+$("send").addEventListener("click",submitPrompt);
+$("start-ai").addEventListener("click",()=>action({action:"start"}));
+$("new-chat").addEventListener("click",async()=>{if(!state.history.length||confirm("현재 대화를 비우고 새 대화를 시작할까요?")){if(await action({action:"new"})){goPage("chat");$("prompt").value="";updateControls();}}});
+$("save-chat").addEventListener("click",()=>action({action:"save"}));
+$("export-chat").addEventListener("click",()=>{if(!state?.history.length){error("저장할 대화가 없습니다.");return;}const blob=new Blob([state.history.map(m=>(m.role==="user"?"나":"Kimho AI")+"\n"+m.content).join("\n\n")],{type:"text/plain;charset=utf-8"});const url=URL.createObjectURL(blob),a=node("a");a.href=url;a.download="Kimho_AI_chat.txt";a.click();setTimeout(()=>URL.revokeObjectURL(url),3000);});
+$("develop-send").addEventListener("click",async()=>{const goal=$("goal").value.trim();if(!goal){error("개선 목표를 입력하세요.");return;}if(await action({action:"chat",prompt:goal,mode:"develop"}))goPage("chat");});
+$("review-link").addEventListener("click",()=>goPage("develop"));
+$("approve").addEventListener("click",()=>{if(state?.preview&&confirm("검토한 수정안을 전용 GitHub 개선 브랜치에 커밋·푸시할까요? 자동 병합하지 않습니다."))action({action:"publish",approval:state.preview.id,confirmed:true});});
+$("discard").addEventListener("click",()=>{if(confirm("아직 적용하지 않은 수정안을 폐기할까요?"))action({action:"discard"});});
+$("github-connect").addEventListener("click",()=>action({action:"chat",mode:"auto",prompt:"/github 연결"}));
+$("github-status").addEventListener("click",()=>action({action:"chat",mode:"auto",prompt:"/github 상태"}));
+$("note-save").addEventListener("click",async()=>{if(await action({action:"note",title:$("note-title").value,text:$("note-text").value})){$("note-title").value="";$("note-text").value="";}});
+$("pair-connect").addEventListener("click",()=>{if(confirm("입력한 PC와 등록 S24 IP 사이의 보안 연결을 시작할까요?"))action({action:"pair",host:$("pc-ip").value.trim(),peer:$("phone-ip").value.trim(),key:$("phone-key").value.trim(),confirmed:true});});
+$("pair-stop").addEventListener("click",()=>action({action:"unpair"}));
+document.querySelectorAll(".video-create").forEach(b=>b.addEventListener("click",()=>action({action:"video",seconds:Number(b.dataset.seconds)})));
+$("diagnose").addEventListener("click",()=>action({action:"diagnose"}));
+$("update").addEventListener("click",()=>action({action:"update"}));
+$("quit").addEventListener("click",async()=>{if(confirm("Kimho AI 로컬 프로그램을 종료할까요?")){if(await action({action:"quit",confirmed:true})){stopped=true;error("Kimho AI가 종료되었습니다.");}}});
+if(!token){error("Kimho AI 실행 창에서 브라우저를 다시 열어 주세요.");}
+else{refresh();setInterval(refresh,850);$("prompt").focus();}

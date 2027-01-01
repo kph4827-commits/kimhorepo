@@ -15,7 +15,7 @@ from kimho_android.bridge.server import RenderQueue
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 
-VERSION="0.1.7"
+VERSION="0.1.8"
 ROOT=Path(os.environ.get("LOCALAPPDATA",str(Path.home())))/"KimhoAI"
 BG="#f7fafc";INK="#203543";ACCENT="#286b77";SIDEBG="#eaf2f5";PAPER="#ffffff"
 def setup_ffmpeg(root):
@@ -728,4 +728,12 @@ def self_test_main():
 
 if __name__=="__main__":
     if "--self-test" in sys.argv or "--self-test-ai" in sys.argv or "--self-test-ui" in sys.argv:sys.exit(self_test_main())
-    else:Desktop(tk.Tk()).ui.mainloop()
+    elif "--legacy" in sys.argv:Desktop(tk.Tk()).ui.mainloop()
+    elif "--web-test" in sys.argv:
+        from kimho_pc.web_app import serve
+        test_root=os.environ.get("KIMHO_WEB_TEST_ROOT");url_file=os.environ.get("KIMHO_WEB_TEST_URL_FILE")
+        if not test_root or not url_file:sys.exit(2)
+        serve(Path(test_root),test_url_file=url_file,open_browser=False)
+    else:
+        from kimho_pc.web_app import serve
+        serve(ROOT)

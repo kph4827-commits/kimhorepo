@@ -1,4 +1,4 @@
-# Kimho AI PC 0.1.7
+# Kimho AI PC 0.1.8
 Windows 10/11 x64 portable companion to Kimho AI Local 0.2.0 (Galaxy S24).
 No paid API; local Qwen3-0.6B Q4_K_M with llama.cpp CPU runtime. First start downloads
 ~425 MB from the pinned official repositories, validates SHA-256, and runs inference
@@ -185,3 +185,24 @@ downloaded from their official locations.
   smaller sizes, enters a Tk keystroke and verifies actual first-send Korean
   completion in the transcript using the real local model. Web research and
   GitHub development still use the existing approval-based isolated workflow.
+
+
+## 0.1.8 integrated local browser workspace
+- The EXE opens a new local browser workspace (Edge/Chrome/default browser).
+  Its small launcher only reopens/copies the browser address or exits.
+  A private session token, exact loopback Host and same-origin POST protect
+  local APIs. No public web server, cookies, external UI scripts or cloud API.
+- Responsive fixed composer, keyboard input, first-send model preparation,
+  source cards, progress and actual errors. Auto mode recognizes the existing
+  explicit commands; manual Chat/Web Research/Development modes are available.
+  Public searches and initial downloads request consent where needed.
+- The same local knowledge/history SQLite databases, verified models, S24
+  pairing and MP4 preview are used. Use the Development page to review/approve
+  the exact draft, check GitHub credentials with dry-run, and read Actions
+  status. No automatic merge, arbitrary code execution or background schedule.
+- Browser-specific integration gate uses the packaged EXE and real Chromium,
+  real local Qwen, public research, isolated GitHub source, actual code draft,
+  CI status and MP4 preview. No test push to the repository. The previous
+  Tk desktop remains available with the explicit --legacy argument.
+- When closing the browser, use Program Exit or the small launcher to stop
+  the local engine. Close old versions before opening this EXE.

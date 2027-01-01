@@ -1,0 +1,394 @@
+"""Local browser dashboard. Loopback, authenticated API, no arbitrary execution."""
+from __future__ import annotations
+import hmac
+import json
+import os
+import re
+import secrets
+import threading
+import time
+import webbrowser
+from dataclasses import asdict
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from kimho_pc.runtime import LocalRuntime, ENGINE_SIZE, MODEL_SIZE, VC_REDIST_URL
+from kimho_pc.shared import SharedChat, PairingBridge
+from kimho_pc.conversations import ConversationStore
+from kimho_pc.knowledge import KnowledgeStore, references
+from kimho_pc.inference import local_chat
+from kimho_pc.research import classify, plan_for, research, source_text, prompt_reference, DOCS
+from kimho_pc.chat_development import make_draft, report
+from kimho_pc.devtools import prepare_workspace, automatic_candidate
+from kimho_pc.github_sync import ci_status, SHA
+from kimho_pc.diagnostics import inspect_installation
+from kimho_pc.updates import latest_release
+from kimho_android.bridge.server import RenderQueue
+
+VERSION="0.1.8"
+WEB_ROOT=Path(__file__).resolve().with_name("web")
+MAX_REQUEST=32*1024
+MODES={"auto","chat","web","develop"}
+
+class RequestError(ValueError):
+    def __init__(self,message,code=400,**extra):
+        super().__init__(message);self.code=code;self.extra=extra
+
+class BrowserApp:
+    def __init__(self,root,*,runtime=None,shared=None,renderer=None):
+        self.root=Path(root);self.root.mkdir(parents=True,exist_ok=True)
+        self.runtime=runtime or LocalRuntime(self.root/"models")
+        self.shared=shared or SharedChat();self.render=renderer or RenderQueue(self.root/"renders")
+        self.bridge=PairingBridge();self.conversations=ConversationStore(self.root/"conversations.sqlite3")
+        self.knowledge=KnowledgeStore(self.root/"knowledge.sqlite3")
+        self.lock=threading.RLock();self.busy=False;self.status="질문을 보내면 AI가 자동 준비됩니다."
+        self.progress=None;self.pending=None;self.error=None;self.sources=[];self.preview=None
+        self.workspace=None;self.edit=None;self.approval=None;self.last_sync=None;self.github="연결 전"
+        self.pair_info=None;self.diagnostic="아직 점검하지 않았습니다.";self.release=None
+        self.quit=threading.Event();self.worker=None
+        try:
+            cached=(self.root/"last-github-sync.txt").read_text(encoding="ascii").strip()
+            if SHA.fullmatch(cached):self.last_sync=cached
+        except OSError:pass
+
+    def set_status(self,text,progress=None):
+        with self.lock:self.status=text;self.progress=progress
+
+    def model_cached(self):
+        try:
+            return all(p.is_file() and p.stat().st_size==size for p,size in ((self.runtime.root/"llama-b13638.zip",ENGINE_SIZE),(self.runtime.root/"qwen3-06b-q4km.gguf",MODEL_SIZE)))
+        except OSError:return False
+
+    def download_progress(self,name,n,total):
+        self.set_status(f"{name}: {n/1e6:.1f}/{total/1e6:.1f} MB",min(100,round(n*100/total)) if total else None)
+        if name=="AI 모델" and n==total:self.set_status("AI 모델 준비 완료 · 엔진 시작 중…")
+
+    def ensure_runtime(self):
+        if self.runtime.is_alive():return self.runtime.port
+        self.set_status("로컬 AI 준비 중…")
+        self.bridge.stop()
+        with self.lock:self.pair_info=None
+        return self.runtime.start(self.download_progress)
+
+    def state(self):
+        with self.lock:
+            return {"version":VERSION,"busy":self.busy,"status":self.status,"progress":self.progress,
+                    "pending":self.pending,"error":self.error,"engine":self.runtime.is_alive(),
+                    "history":self.shared.snapshot(),"sources":list(self.sources),
+                    "preview":dict(self.preview) if self.preview else None,
+                    "github":self.github,"last_sync":self.last_sync,"pair":self.pair_info,
+                    "videos":self.render.snapshot(),"diagnostic":self.diagnostic,"release":self.release,
+                    "saved":[{"id":i,"title":t,"date":d} for i,t,d in self.conversations.list()],
+                    "notes":[{"id":n.id,"title":n.title,"body":n.body} for n in self.knowledge.list()[:50]]}
+
+    def run(self,label,fn,prompt=None):
+        with self.lock:
+            if self.busy or self.quit.is_set():raise RequestError("다른 작업이 실행 중입니다.",409)
+            self.busy=True;self.pending=prompt;self.error=None;self.status=label;self.progress=None
+            def worker():
+                try:fn()
+                except Exception as exc:
+                    with self.lock:
+                        self.error={"prompt":prompt,"message":str(exc)[:1200] or type(exc).__name__}
+                        self.status="작업에 실패했습니다. 표시된 원인을 확인하세요."
+                finally:
+                    with self.lock:self.busy=False;self.pending=None;self.progress=None
+            self.worker=threading.Thread(target=worker,daemon=True);self.worker.start()
+
+    def add_exchange(self,prompt,answer):
+        self.shared.append_tool_exchange(prompt,answer[:16000])
+
+    def chat(self,prompt,mode,consent,download,use_notes=True):
+        if not isinstance(prompt,str) or not 1<=len(prompt.strip())<=1000:raise RequestError("질문을 1~1000자로 입력하세요.")
+        prompt=prompt.strip()
+        if mode not in MODES:raise RequestError("지원하지 않는 채팅 모드")
+        detected,goal=classify(prompt)
+        if mode!="auto":detected,goal=mode,prompt
+        if detected in ("web","develop","github_connect","github_status") and consent is not True:
+            if detected=="develop":
+                plan=plan_for(goal)
+                detail=f"공개 검색어: {plan.query}\nGitHub·위키백과·공식 문서 및 kimhorepo 최신 소스를 조회합니다. 원본 소스는 변경하지 않습니다."
+            elif detected=="web":detail=f"공개 검색어: {goal}\n위키백과와 GitHub에 검색어만 전송합니다. 개인정보를 포함하지 마세요."
+            else:detail="공개 kimhorepo 소스/CI 조회 또는 기존 Git 자격증명을 이용한 푸시 모의 검사를 실행합니다."
+            raise RequestError(detail,409,consent="public")
+        if detected in ("chat","develop") and not self.runtime.is_alive() and not self.model_cached() and download is not True:
+            raise RequestError("첫 실행에 무료 AI 엔진 및 모델 약 425MB를 다운로드합니다. 일반 채팅은 PC 밖으로 전송되지 않습니다.",409,consent="download")
+        if detected=="develop":
+            plan=plan_for(goal)
+            if len(goal)>500:raise RequestError("개선 목표는 500자까지 입력할 수 있습니다.")
+            with self.lock:
+                if self.approval is not None:raise RequestError("기존 수정안을 먼저 승인 또는 폐기하세요.",409)
+        if detected=="web" and not 1<=len(goal)<=200:raise RequestError("공개 검색어는 1~200자입니다.")
+        def work():
+            with self.lock:self.sources=[]
+            if detected=="web":
+                self.set_status("공개 웹 자료 검색 중…")
+                found=research(goal,technical=True)
+                with self.lock:self.sources=[asdict(x) for x in found.sources]
+                answer="실제 공개 웹 조회 결과\n"+source_text(found)
+                if found.sources and self.runtime.is_alive():
+                    self.set_status("웹 자료를 바탕으로 로컬 AI가 답변 중…")
+                    try:
+                        self.shared.request({"messages":[{"role":"user","content":prompt}]},self.runtime.port,
+                            reference=prompt_reference(found),sources=[x.url for x in found.sources])
+                    except Exception:self.add_exchange(prompt,answer)
+                else:self.add_exchange(prompt,answer)
+                self.set_status("공개 웹 조회 완료")
+            elif detected=="develop":
+                port=self.ensure_runtime()
+                draft=make_draft(self.root,plan,goal,port,local_chat,progress=self.set_status)
+                self.add_exchange(prompt,report(draft))
+                with self.lock:
+                    self.sources=[asdict(x) for x in draft.research.sources]
+                    if draft.workspace:self.workspace=draft.workspace
+                    if draft.valid:
+                        self.edit=automatic_candidate(draft.workspace.root,*draft.target,draft.replacement)
+                        self.approval=secrets.token_urlsafe(24)
+                        self.preview={"id":self.approval,"file":self.edit.relative,"branch":draft.workspace.branch,
+                                      "diff":self.edit.diff,"committed":False}
+                    else:self.preview=None
+                self.set_status("수정안 검토 필요 · 승인 전 미적용" if draft.valid else "수정안을 만들지 못했습니다 · 원본 변경 없음")
+            elif detected=="github_connect":
+                self.connect_github(prompt)
+            elif detected=="github_status":
+                self.check_github(prompt)
+            else:
+                port=self.ensure_runtime();self.set_status("로컬 AI가 답변을 생성 중…")
+                try:notes=self.knowledge.search(prompt) if use_notes else []
+                except Exception:notes=[]
+                reference,sources=references(notes,())
+                try:
+                    self.shared.request({"messages":[{"role":"user","content":prompt}]},port,reference=reference,sources=sources)
+                except Exception:
+                    if self.runtime.is_alive():raise
+                    self.set_status("AI 엔진 중단 · 검증된 파일로 복구 중…")
+                    self.bridge.stop()
+                    with self.lock:self.pair_info=None
+                    port=self.runtime.start(self.download_progress,offline=True)
+                    self.shared.request({"messages":[{"role":"user","content":prompt}]},port,reference=reference,sources=sources)
+                self.set_status("AI 답변 완료")
+        self.run("요청 처리 중…",work,prompt)
+
+    def connect_github(self,prompt):
+        self.set_status("GitHub 공개 소스 및 연결 확인 중…")
+        if not self.workspace:
+            self.workspace=prepare_workspace(self.root)
+        try:message=self.workspace.check_connection()
+        except Exception:message="공개 소스 수신 성공 · 푸시 모의 검사 실패. Git 설치, GitHub 로그인 및 쓰기 권한을 확인하세요. 원격 변경 없음."
+        with self.lock:self.github=message
+        self.add_exchange(prompt,message);self.set_status("GitHub 연결 점검 완료")
+
+    def check_github(self,prompt):
+        sha=self.last_sync or ((self.workspace.committed or self.workspace.base) if self.workspace else None)
+        if not sha:raise RequestError("먼저 GitHub 연결 확인 또는 기능개선을 실행하세요.")
+        self.set_status("GitHub Actions 실제 테스트 상태 조회 중…")
+        result=ci_status(sha)
+        with self.lock:self.github=result
+        self.add_exchange(prompt,result);self.set_status("CI 결과 조회 완료")
+
+    def publish(self,approval):
+        with self.lock:
+            if not self.approval or not isinstance(approval,str) or not hmac.compare_digest(approval,self.approval):raise RequestError("현재 수정안 승인 정보가 일치하지 않습니다.",409)
+            workspace,edit=self.workspace,self.edit
+        def work():
+            if not workspace.committed:
+                self.set_status("검토한 수정안을 별도 브랜치에 커밋 중…")
+                workspace.apply_commit(edit)
+            with self.lock:self.preview={**self.preview,"committed":True}
+            self.set_status("승인된 커밋 GitHub 푸시 중…")
+            url=workspace.push()
+            with self.lock:
+                self.last_sync=workspace.committed;self.github="GitHub 푸시 완료 · CI 결과는 별도 확인";self.preview=None;self.approval=None;self.edit=None
+            try:(self.root/"last-github-sync.txt").write_text(self.last_sync,encoding="ascii")
+            except OSError:pass
+            self.add_exchange("승인한 수정안 GitHub 동기화",f"전용 브랜치 푸시 완료. 자동 병합되지 않았습니다.\n커밋: {self.last_sync}\n{url}\nCI 상태를 확인하세요.")
+            self.set_status("GitHub 푸시 완료 · CI 검증 대기")
+        with self.lock:
+            if self.approval!=approval or self.workspace is not workspace or self.edit is not edit:raise RequestError("수정안이 변경되었습니다.",409)
+            self.run("승인된 변경 동기화 중…",work)
+
+    def action(self,body):
+        if not isinstance(body,dict):raise RequestError("잘못된 요청")
+        action=body.get("action")
+        if action=="chat":
+            self.chat(body.get("prompt"),body.get("mode","auto"),body.get("consent"),body.get("download"),body.get("use_notes",True) is True)
+            return
+        if action=="publish":
+            if body.get("confirmed") is not True:raise RequestError("변경 내용 승인 필요")
+            self.publish(body.get("approval"));return
+        if action=="start":
+            if not self.runtime.is_alive() and not self.model_cached() and body.get("download") is not True:raise RequestError("무료 AI 모델 및 엔진 약 425MB 다운로드를 승인하세요.",409,consent="download")
+            self.run("로컬 AI 시작 중…",lambda:(self.ensure_runtime(),self.set_status("AI 준비 완료")))
+            return
+        if action=="diagnose":
+            def work():
+                result=inspect_installation(self.root,self.knowledge)
+                with self.lock:self.diagnostic=result
+                self.set_status("로컬 환경 점검 완료")
+            self.run("로컬 설치 상태 검사 중…",work);return
+        if action=="update":
+            def work():
+                result=latest_release(VERSION)
+                with self.lock:self.release=asdict(result) if result else {"current":True}
+                self.set_status("업데이트 확인 완료")
+            self.run("GitHub 검증된 릴리스 조회 중…",work);return
+        if action=="pair":
+            if body.get("confirmed") is not True:raise RequestError("S24 연결 승인 필요")
+            host,peer,key=body.get("host"),body.get("peer"),body.get("key")
+            if not all(isinstance(x,str) and 1<=len(x)<=1000 for x in (host,peer,key)):raise RequestError("PC IP, S24 IP, 기기 공개키를 모두 입력하세요.")
+            if not self.runtime.is_alive():raise RequestError("먼저 로컬 AI를 시작하세요.")
+            def work():
+                url,pin=self.bridge.start(self.root/"pairing",host,key,self.render,self.runtime.port,self.shared,allowed_peer=peer)
+                with self.lock:self.pair_info={"url":url,"pin":pin,"peer":peer}
+                self.set_status("S24 연결 대기 · 등록된 IP만 허용")
+            self.run("S24 보안 연결 준비 중…",work);return
+        if action=="unpair":
+            def work():
+                self.bridge.stop()
+                with self.lock:self.pair_info=None
+                self.set_status("S24 연결 종료")
+            self.run("S24 연결 종료 중…",work);return
+        if action=="new":
+            def work():
+                self.shared.clear()
+                with self.lock:self.error=None;self.sources=[];self.status="새 대화 시작"
+            self.run("새 대화 준비 중…",work);return
+        if action=="load":
+            ident=self.ident(body)
+            def work():
+                self.shared.replace(self.conversations.load(ident))
+                with self.lock:self.error=None;self.sources=[];self.status="저장 대화 열기 완료"
+            self.run("저장 대화 열기 중…",work);return
+        with self.lock:
+            if self.busy or self.quit.is_set():raise RequestError("작업이 실행 중입니다.",409)
+            if action=="save":
+                self.conversations.save(self.shared.snapshot());self.status="이 PC에 대화 저장 완료"
+            elif action=="delete":
+                self.conversations.delete(self.ident(body));self.status="저장 대화 삭제 완료"
+            elif action=="note":
+                self.knowledge.add(body.get("title"),body.get("text"));self.status="개인 지식 저장 완료"
+            elif action=="note_delete":
+                self.knowledge.delete(self.ident(body));self.status="개인 지식 삭제 완료"
+            elif action=="discard":
+                if self.approval is None:raise RequestError("폐기할 수정안이 없습니다.")
+                if self.workspace and self.workspace.committed:raise RequestError("이미 커밋된 소스는 푸시 재시도할 수 있습니다. 작업 폴더는 보관됩니다.")
+                self.preview=None;self.approval=None;self.edit=None;self.status="수정안 폐기 · 원본 변경 없음"
+            elif action=="video":
+                seconds=body.get("seconds")
+                if type(seconds) is not int or seconds not in (2,4,8):raise RequestError("영상 길이는 2/4/8초 중 선택하세요.")
+                self.render.submit(seconds);self.status="영상 작업 시작 · 영상 탭에서 진행 상태 확인"
+            elif action=="quit":
+                if body.get("confirmed") is not True:raise RequestError("종료 승인 필요")
+                if any(x["state"] in ("queued","running") for x in self.render.snapshot()):raise RequestError("영상 생성이 진행 중입니다.",409)
+                self.quit.set()
+            else:raise RequestError("지원하지 않는 작업")
+    @staticmethod
+    def ident(body):
+        value=body.get("id")
+        if type(value) is not int or value<1:raise RequestError("항목 ID 오류")
+        return value
+    def close(self):
+        self.bridge.stop();self.runtime.stop();self.render.close()
+
+class LocalServer(ThreadingHTTPServer):
+    daemon_threads=True
+    allow_reuse_address=False
+    def __init__(self,app):
+        super().__init__(("127.0.0.1",0),Handler)
+        self.app=app;self.token=secrets.token_urlsafe(32)
+        self.origin=f"http://127.0.0.1:{self.server_port}"
+    @property
+    def url(self):return self.origin+"/#"+self.token
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self,*args):pass
+    def setup(self):
+        super().setup();self.connection.settimeout(15)
+    def response(self,code,data,mime="application/json; charset=utf-8"):
+        self.send_response(code)
+        self.send_header("Content-Type",mime);self.send_header("Content-Length",str(len(data)))
+        self.send_header("Cache-Control","no-store")
+        self.send_header("X-Content-Type-Options","nosniff")
+        self.send_header("Referrer-Policy","no-referrer")
+        self.send_header("X-Frame-Options","DENY")
+        self.send_header("Content-Security-Policy","default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' blob: data:; media-src blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+        self.end_headers()
+        try:self.wfile.write(data)
+        except (BrokenPipeError,ConnectionResetError):pass
+    def json(self,code,data):
+        self.response(code,json.dumps(data,ensure_ascii=False).encode("utf-8"))
+    def valid_host(self):
+        return self.headers.get("Host")==f"127.0.0.1:{self.server.server_port}"
+    def authorized(self):
+        if not self.valid_host():return False
+        auth=self.headers.get("Authorization","")
+        if not auth.isascii() or not hmac.compare_digest(auth,"Bearer "+self.server.token):return False
+        origin=self.headers.get("Origin")
+        return not origin or origin==self.server.origin
+    def do_GET(self):
+        if not self.valid_host():self.json(403,{"error":"허용되지 않은 호스트"});return
+        path=urlsplit(self.path).path
+        files={"/":("index.html","text/html; charset=utf-8"),"/app.js":("app.js","text/javascript; charset=utf-8"),"/style.css":("style.css","text/css; charset=utf-8")}
+        if path in files:
+            name,mime=files[path];self.response(200,(WEB_ROOT/name).read_bytes(),mime);return
+        if path=="/favicon.ico":
+            self.response(200,Path(__file__).with_name("kimho.ico").read_bytes(),"image/x-icon");return
+        if not self.authorized():self.json(403,{"error":"로컬 브라우저 세션 인증 필요"});return
+        try:
+            if path=="/api/state":self.json(200,self.server.app.state())
+            elif re.fullmatch(r"/api/video/[a-f0-9-]{1,64}",path):
+                self.response(200,self.server.app.render.video(path.rsplit("/",1)[-1]),"video/mp4")
+            else:self.json(404,{"error":"경로 없음"})
+        except Exception as exc:self.json(400,{"error":str(exc)[:500]})
+    def do_POST(self):
+        if not self.authorized() or self.headers.get("Origin")!=self.server.origin:
+            self.json(403,{"error":"허용되지 않은 요청"});return
+        if self.path!="/api/action":self.json(404,{"error":"경로 없음"});return
+        try:
+            if self.headers.get("Content-Type","").split(";")[0]!="application/json":raise RequestError("JSON 요청 필요")
+            length=int(self.headers.get("Content-Length","0"))
+            if not 0<length<=MAX_REQUEST:raise RequestError("요청 크기 오류")
+            body=json.loads(self.rfile.read(length))
+            self.server.app.action(body);self.json(200,{"ok":True})
+        except RequestError as exc:self.json(exc.code,{"error":str(exc),**exc.extra})
+        except Exception as exc:self.json(400,{"error":str(exc)[:500] or "요청 실패"})
+
+def serve(root,*,test_url_file=None,open_browser=True):
+    # Delayed import to share existing verified FFmpeg and avoid duplicating the S24/video backend.
+    from kimho_pc.desktop import setup_ffmpeg
+    root=Path(root);root.mkdir(parents=True,exist_ok=True)
+    try:setup_ffmpeg(root)
+    except Exception:pass
+    app=BrowserApp(root);server=LocalServer(app)
+    thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+    try:
+        if test_url_file:
+            Path(test_url_file).write_text(server.url,encoding="utf-8")
+            while not app.quit.wait(.25):pass
+        else:
+            # A small native launcher is retained ONLY for reopening the browser or
+            # explicitly stopping the local service, not for chat input.
+            import tkinter as tk
+            from tkinter import ttk,messagebox
+            window=tk.Tk();window.title("Kimho AI · 브라우저 연결");window.geometry("440x250");window.resizable(False,False)
+            ttk.Label(window,text="Kimho AI PC",font=("맑은 고딕",18,"bold")).pack(pady=(18,4))
+            ttk.Label(window,text="브라우저에서 로컬 AI를 사용하세요.\n이 창을 닫으면 연결도 종료됩니다.",justify="center").pack(pady=8)
+            ttk.Button(window,text="브라우저 열기",command=lambda:webbrowser.open(server.url)).pack(pady=5)
+            def copy_url():
+                window.clipboard_clear();window.clipboard_append(server.url);messagebox.showinfo("주소 복사","개인 연결 주소를 복사했습니다. 브라우저 주소창에 붙여넣으세요.")
+            ttk.Button(window,text="브라우저 주소 복사",command=copy_url).pack(pady=2)
+            def close():
+                try:app.action({"action":"quit","confirmed":True})
+                except RequestError as exc:messagebox.showinfo("작업 중",str(exc));return
+                window.destroy()
+            ttk.Button(window,text="Kimho AI 종료",command=close).pack()
+            window.protocol("WM_DELETE_WINDOW",close)
+            def poll():
+                if app.quit.is_set():window.destroy()
+                else:window.after(250,poll)
+            window.after(250,poll)
+            if open_browser:window.after(100,lambda:webbrowser.open(server.url))
+            window.mainloop()
+    finally:
+        server.shutdown();server.server_close();app.close()

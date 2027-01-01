@@ -1,0 +1,96 @@
+"""Actual packaged browser dashboard test using Chromium and a real local model."""
+from __future__ import annotations
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from playwright.sync_api import sync_playwright,expect
+
+def main():
+    executable=Path(sys.argv[1]).resolve()
+    with tempfile.TemporaryDirectory() as d:
+        root=Path(d);url_file=root/"url.txt";app_root=root/"data"
+        env={**os.environ,"KIMHO_WEB_TEST_ROOT":str(app_root),"KIMHO_WEB_TEST_URL_FILE":str(url_file)}
+        process=subprocess.Popen([str(executable),"--web-test"],env=env)
+        try:
+            until=time.monotonic()+60
+            while not url_file.exists() and time.monotonic()<until:
+                if process.poll() is not None:raise RuntimeError(f"EXE exited {process.returncode}")
+                time.sleep(.2)
+            if not url_file.exists():raise RuntimeError("Browser server never started")
+            url=url_file.read_text(encoding="utf-8").strip()
+            with sync_playwright() as p:
+                browser=p.chromium.launch(headless=True)
+                page=browser.new_page(viewport={"width":1280,"height":800})
+                page.on("dialog",lambda dialog:dialog.accept())
+                errors=[]
+                page.on("pageerror",lambda exc:errors.append(str(exc)))
+                page.goto(url)
+                expect(page.locator("#status-text")).to_contain_text("질문을 보내면",timeout=20000)
+                expect(page.locator("#prompt")).to_be_visible()
+                expect(page.locator("#send")).to_be_visible()
+                page.set_viewport_size({"width":760,"height":500})
+                page.locator("#prompt").focus()
+                page.keyboard.press("KeyA")
+                expect(page.locator("#prompt")).to_have_value("a")
+                box=page.locator("#prompt").bounding_box()
+                assert box and box["y"]+box["height"]<=500, "Input clipped"
+                expect(page.locator("#send")).to_be_visible()
+                page.set_viewport_size({"width":1280,"height":800})
+                page.locator("#prompt").fill("안녕하세요. 한국어로 안녕하세요라고 짧게 답해 주세요.")
+                page.locator("#send").click()
+                expect(page.locator("#status-text")).to_contain_text("AI 답변 완료",timeout=330000)
+                expect(page.locator("#messages .message.assistant:not(.pending) .message-body").last).to_contain_text(re.compile("[가-힣]"),timeout=10000)
+                expect(page.locator("#engine")).to_contain_text("로컬 AI 연결됨")
+                assert all((next((app_root/"models"/"llama-b13638").rglob("llama-server.exe")).parent/name).is_file() for name in ("msvcp140.dll","vcruntime140.dll","vcruntime140_1.dll"))
+                print("Packaged browser real keyboard and first-send Korean chat passed",flush=True)
+                page.screenshot(path="kimho-browser-chat.png")
+                page.locator("#save-chat").click()
+                expect(page.locator("#saved-list .saved-open")).to_have_count(1)
+                page.locator('button[data-page="knowledge"]').click()
+                page.locator("#note-title").fill("브라우저 시험")
+                page.locator("#note-text").fill("내 PC에서 저장한 테스트 지식")
+                page.locator("#note-save").click()
+                expect(page.locator("#note-list")).to_contain_text("내 PC에서 저장한 테스트 지식")
+                page.locator('button[data-page="chat"]').click()
+                page.locator('.mode[data-mode="web"]').click()
+                page.locator("#prompt").fill("Seoul")
+                page.locator("#send").click()
+                expect(page.locator("#status-text")).to_contain_text("공개 웹 조회 완료",timeout=180000)
+                expect(page.locator(".source-card").first).to_be_visible(timeout=10000)
+                print("Packaged browser public web research and local notes passed",flush=True)
+                page.locator('button[data-page="develop"]').click()
+                page.locator("#goal").fill("스토리 시간 검증: Keep the same function signature and original logic. Improve the ValueError message 'Negative time' to 'Time must be nonnegative'. Return only the whole function.")
+                page.locator("#develop-send").click()
+                expect(page.locator("#status-text")).to_contain_text("수정안 검토 필요",timeout=240000)
+                page.locator('button[data-page="develop"]').click()
+                expect(page.locator("#diff")).to_be_visible()
+                expect(page.locator("#diff")).to_contain_text("shot_at")
+                expect(page.locator("#approve")).to_be_enabled()
+                page.screenshot(path="kimho-browser-review.png")
+                # Never publish generated test code to the user's repo.
+                page.locator("#discard").click()
+                expect(page.locator("#preview-empty")).to_be_visible()
+                page.locator("#github-status").click()
+                expect(page.locator("#github-result")).to_contain_text("GitHub CI · 커밋",timeout=60000)
+                print("Packaged browser real GitHub retrieval AI draft approval guard and CI lookup passed",flush=True)
+                page.locator('button[data-page="video"]').click()
+                page.locator('.video-create[data-seconds="2"]').click()
+                expect(page.locator("#video-list").get_by_role("button",name="미리보기")).to_be_visible(timeout=180000)
+                page.locator("#video-list").get_by_role("button",name="미리보기").click()
+                expect(page.locator("#video-player")).to_be_visible(timeout=30000)
+                assert page.locator("#video-player").get_attribute("src").startswith("blob:")
+                print("Packaged browser MP4 preview passed",flush=True)
+                assert not errors, errors
+                page.locator("#quit").click()
+                browser.close()
+            process.wait(timeout=20)
+            if process.returncode!=0:raise RuntimeError(f"EXE exited {process.returncode}")
+            print("Packaged browser end-to-end self-test passed",flush=True)
+        finally:
+            if process.poll() is None:process.terminate();process.wait(timeout=20)
+
+if __name__=="__main__":main()

@@ -9,7 +9,7 @@ permissions:
 jobs:
   windows-x64:
     runs-on: windows-2022
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - name: Checkout SHA-256 repository
         shell: pwsh
@@ -80,7 +80,7 @@ jobs:
       - name: Windows executable build
         shell: pwsh
         run: |
-          python -m PyInstaller --noconfirm --clean --onefile --windowed --name Kimho_AI_PC --paths . --collect-submodules video_engine --collect-all imageio_ffmpeg --collect-all truststore --collect-data certifi --icon kimho_pc/kimho.ico --add-data "kimho_pc/kimho.ico;kimho_pc" --add-data "kimho_crt;kimho_crt" kimho_pc/desktop.py
+          python -m PyInstaller --noconfirm --clean --onefile --windowed --name Kimho_AI_PC --paths . --collect-submodules video_engine --collect-all imageio_ffmpeg --collect-all truststore --collect-data certifi --icon kimho_pc/kimho.ico --add-data "kimho_pc/kimho.ico;kimho_pc" --add-data "kimho_crt;kimho_crt" --add-data "kimho_pc/web;kimho_pc/web" kimho_pc/desktop.py
       - name: Verify packaged MP4 renderer
         shell: pwsh
         run: |
@@ -143,6 +143,25 @@ jobs:
           if (-not (Select-String -Path $env:KIMHO_SELF_TEST_LOG -SimpleMatch "Packaged offline recovery self-test passed" -Quiet)) { throw "Offline AI recovery not verified" }
           if (-not (Select-String -Path $env:KIMHO_SELF_TEST_LOG -SimpleMatch "Packaged local research-aware draft safety self-test passed" -Quiet)) { throw "Local research-aware draft not verified" }
           if (-not (Select-String -Path $env:KIMHO_SELF_TEST_LOG -SimpleMatch "Packaged live research GitHub and local AI draft self-test passed" -Quiet)) { throw "Integrated research-to-draft not verified" }
+      - name: Install browser-only test dependencies
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          python -m pip install "playwright>=1.49,<2"
+          python -m playwright install chromium
+      - name: Verify actual packaged browser UI chat web development and video
+        timeout-minutes: 14
+        shell: pwsh
+        run: |
+          $env:PYTHONIOENCODING = "utf-8"
+          python kimho_pc/ci/browser_e2e.py dist/Kimho_AI_PC.exe
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kimho-ai-browser-test-screenshots
+          path: kimho-browser-*.png
+          if-no-files-found: ignore
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
           name: kimho-ai-pc-windows
@@ -150,8 +169,8 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  publish-v017:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/mobile/kimho-ai-s24-20261227' && github.event.head_commit.message == 'Kimho AI PC 0.1.7 repair actual desktop chat input and runtime'
+  publish-v018:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/mobile/kimho-ai-s24-20261227' && github.event.head_commit.message == 'Kimho AI PC 0.1.8 integrated local browser workspace'
     needs: windows-x64
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -172,6 +191,6 @@ jobs:
           cd release
           test -s Kimho_AI_PC.exe
           sha256sum Kimho_AI_PC.exe > SHA256SUMS.txt
-          printf 'Kimho AI PC v0.1.7 Windows x64 prerelease.\n\n- Fixed chat composer visibility at smaller window sizes, first-send automatic AI startup, real Korean chat UI response check, app-local official C++ runtime, visible progress and response errors. Chat-driven GitHub and documentation research, local code improvements and exact CI status are retained.\n- Retains offline recovery, verified updates, knowledge retrieval, Wikipedia lookup, S24 pairing and video preview. No paid API, automatic merge or model training.\n- Uses the existing S24 pairing and video preview. No schedule changes.\n- Install/repair Microsoft Visual C++ x64 when requested: https://aka.ms/vc14/vc_redist.x64.exe .\n- Unsigned test executable. Verify SHA256SUMS.txt. Not tested on the end user physical PC.\n\nSource: %s\nWindows build: %s/%s/actions/runs/%s\n' "$GITHUB_SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" > release-notes.md
-          gh release create kimho-ai-pc-v0.1.7 Kimho_AI_PC.exe SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Kimho AI PC v0.1.7 (Windows x64)" --notes-file release-notes.md --prerelease
-          gh release view kimho-ai-pc-v0.1.7 --repo "$GITHUB_REPOSITORY" --json url,assets
+          printf 'Kimho AI PC v0.1.8 Windows x64 prerelease.\n\n- Original browser-based local dashboard with fixed chat input, live progress, Korean local AI responses, public web research, reviewable GitHub code drafts, notes, S24 pairing, video preview and status. The browser API is loopback-only with a private session token and origin checks. Existing desktop is available via --legacy.\n- Retains offline recovery, verified updates, knowledge retrieval, Wikipedia lookup, S24 pairing and video preview. No paid API, automatic merge or model training.\n- Uses the existing S24 pairing and video preview. No schedule changes.\n- Install/repair Microsoft Visual C++ x64 when requested: https://aka.ms/vc14/vc_redist.x64.exe .\n- Unsigned test executable. Verify SHA256SUMS.txt. Not tested on the end user physical PC.\n\nSource: %s\nWindows build: %s/%s/actions/runs/%s\n' "$GITHUB_SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" > release-notes.md
+          gh release create kimho-ai-pc-v0.1.8 Kimho_AI_PC.exe SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Kimho AI PC v0.1.8 (Windows x64)" --notes-file release-notes.md --prerelease
+          gh release view kimho-ai-pc-v0.1.8 --repo "$GITHUB_REPOSITORY" --json url,assets

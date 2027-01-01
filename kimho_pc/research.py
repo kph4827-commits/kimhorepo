@@ -92,6 +92,7 @@ def read_readme(source,opener=open_public):
 
 # Fixed documentation routes: never follow URLs or instructions found in pages.
 DOCS={
+    "kimho_pc/web_app.py":"https://docs.python.org/3/library/http.server.html",
     "kimho_pc/inference.py":"https://docs.python.org/3/library/urllib.request.html",
     "kimho_pc/research.py":"https://docs.python.org/3/library/html.parser.html",
     "kimho_pc/github_sync.py":"https://docs.python.org/3/library/json.html",
@@ -195,7 +196,7 @@ PLANS=(
     (("지식","검색","기억","knowledge","search","메모리"),Plan("kimho_pc/knowledge.py",("search",),"sqlite text search")),
     (("채팅","chat","대화 기능","응답"),Plan("kimho_pc/inference.py",("local_chat",),"llama cpp chat completions")),
     (("대화","기록","conversation"),Plan("kimho_pc/conversations.py",("save","load","validate_history"),"sqlite")),
-    (("ui","화면","디자인","인터페이스"),Plan("kimho_pc/desktop.py",("open_page","refresh_saved"),"tkinter")),
+    (("브라우저","ui","화면","디자인","인터페이스"),Plan("kimho_pc/web_app.py",("state","download_progress"),"python local web server")),
     (("복구","진단","오류","안정","diagnostic","recovery"),Plan("kimho_pc/diagnostics.py",("inspect_installation",),"python diagnostics")),
     (("테스트","test","검증"),Plan("kimho_pc/tests/test_knowledge.py",("test_",),"unittest")),
 )
