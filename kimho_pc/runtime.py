@@ -325,16 +325,27 @@ class LocalRuntime:
         return exe,model
     def start(self,progress,*,offline=False):
         self.stop();exe,model=self.prepare(progress,offline=offline)
+        try:return self._boot(exe,model,progress,4096 if self.profile=="quality" else 8192,360 if self.profile=="quality" else 180)
+        except TimeoutError:
+            progress("AI 시작 지연 · 메모리 절약 모드로 재시도",0,1)
+            return self._boot(exe,model,progress,2048,240)
+
+    def _boot(self,exe,model,progress,context,limit):
         with socket.socket() as s:s.bind(("127.0.0.1",0));port=s.getsockname()[1]
         flags=getattr(subprocess,"CREATE_NO_WINDOW",0)
         log_path=self.root/f"engine-start-{os.getpid()}.log"
-        args=[str(exe),"-m",str(model),"--alias","local","--host","127.0.0.1","--port",str(port),"-c","8192","--parallel","1","-t",str(max(1,min(os.cpu_count() or 4,6))),"--chat-template-kwargs",'{"enable_thinking":false}']
+        args=[str(exe),"-m",str(model),"--alias","local","--host","127.0.0.1","--port",str(port),"-c",str(context),"--parallel","1","-t",str(max(1,min(os.cpu_count() or 4,6))),"--reasoning","off"]
         with log_path.open("wb") as log:
             self.process=external_popen(args,cwd=str(exe.parent),stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,creationflags=flags)
         # Publish the port only once the model is healthy.
         try:
             opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
-            for _ in range(180):
+            started=time.monotonic();notice=0
+            while time.monotonic()-started<limit:
+                elapsed=int(time.monotonic()-started)
+                if elapsed>=notice:
+                    progress(f"AI 모델 로딩 · {elapsed}초 / 최대 {limit}초 · 문맥 {context}",0,1)
+                    notice=elapsed+5
                 exit_code=self.process.poll()
                 if exit_code is not None:
                     if exit_code & 0xffffffff == 0xC0000135:
@@ -345,7 +356,7 @@ class LocalRuntime:
                         if r.status==200:self.port=port;return port
                 except OSError:pass
                 time.sleep(.5)
-            raise RuntimeError("AI 모델 시작 제한시간 초과. 엔진 기록: "+str(log_path))
+            raise TimeoutError("AI 모델 시작 제한시간 초과 · 빠른 모델(0.6B)로 변경하거나 다른 AI 창을 종료하세요. 엔진 기록: "+str(log_path))
         except Exception:self.stop();raise
     def is_alive(self):
         process=self.process

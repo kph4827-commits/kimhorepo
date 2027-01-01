@@ -52,6 +52,8 @@ def quality_patch(work,target):
     from kimho_pc.devtools import selection,read_source
     rel,first,last=target
     old=selection(read_source(work,rel),first,last)
-    if rel!="kimho_pc/quality.py" or not old.startswith("def guidance(") or old.count("    return text")!=1 or LIVE_RULE in old:
+    if rel!="kimho_pc/quality.py" or not old.startswith("def guidance(") or old.count("    return text")!=1:
         return None
+    if LIVE_RULE in old:
+        return old.replace("    text += "+repr(" "+LIVE_RULE)+"\n    return text","    return text + "+repr(" "+LIVE_RULE))
     return old.replace("    return text","    text += "+repr(" "+LIVE_RULE)+"\n    return text")

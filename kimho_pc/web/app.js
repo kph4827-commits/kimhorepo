@@ -56,7 +56,7 @@ function setMode(next){
   document.querySelectorAll(".mode").forEach(b=>b.classList.toggle("selected",b.dataset.mode===mode));
   const text={auto:"메시지를 입력하세요…",chat:"AI에게 질문하세요…",web:"공개 자료에서 찾을 검색어를 입력하세요…",develop:"개선할 기능을 구체적으로 입력하세요…"};
   $("prompt").placeholder=text[mode];
-  setText("composer-help",mode==="web"?"공개 웹 API에 검색어만 전송합니다. 출처를 함께 표시합니다.":mode==="develop"?"기능개선 설정에 따라 로컬 자동 저장 또는 검토 후 저장 · GitHub 전송은 별도": "첫 메시지를 보내면 필요한 무료 AI 모델을 준비합니다. Enter 전송 · Shift+Enter 줄바꿈");
+  setText("composer-help",mode==="web"?"공개 웹 API에 검색어만 전송합니다. 출처를 함께 표시합니다.":mode==="develop"?"기능개선 설정에 따라 로컬 자동 저장 또는 검토 후 저장 · GitHub 전송은 공유 설정에 따름": "첫 메시지를 보내면 필요한 무료 AI 모델을 준비합니다. Enter 전송 · Shift+Enter 줄바꿈");
 }
 function updateControls(){
   const busy=!state || state.busy || localAction;
@@ -103,7 +103,7 @@ function message(role,text,cls="",question=""){
   const first=report?text.split("\n")[0].replace("기능개선 실행 결과 · ","기능개선 · "):longList?text.split("\n")[0].slice(0,90)+" …":text;
   box.append(node("div",role==="user"?"나":cls==="error"?"시스템 오류":"Kimho AI","message-name"),node("div",first,"message-body"));
   if(report){
-    const notice=text.split("\n").filter(x=>/^(내장 핵심|남은 목표|이번 작업만|응답 규칙은)/.test(x));
+    const notice=text.split("\n").filter(x=>/^(GitHub |내장 핵심|남은 목표|이번 작업만|응답 규칙은)/.test(x));
     if(notice.length)box.append(node("div",notice.join(" · "),"small"));
     collapsedText(box,"항목별 결과 보기",text.slice(text.indexOf("\n")+1).trim());
     const open=node("button","기능개선 열기","mode");open.onclick=()=>goPage("develop");box.append(open);
@@ -142,6 +142,9 @@ function allowedLink(value){
 }
 function draw(s){
   state=s;
+  $("auto-sync").checked=s.auto_sync;$("auto-sync").disabled=s.busy;
+  $("auto-launch").checked=s.auto_launch;$("auto-launch").disabled=s.busy||!s.auto_sync;
+  setText("team-status",s.team);
   $("auto-develop").checked=s.auto_develop;$("auto-develop").disabled=s.busy;
   hide("outbox-link",!s.outbox.length);
   setText("outbox-link","업로드 대기 "+s.outbox.length+"건 보기");
@@ -258,7 +261,9 @@ function draw(s){
           const a=node("a");a.href=URL.createObjectURL(await res.blob());a.download="Kimho_"+item.id+".zip";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),15000);
         }catch(e){error("백업을 만들 수 없습니다. 저장 파일을 확인하세요.");}
       };
-      card.append(backup,btn);list.append(card);
+      const merge=node("button","공유 브랜치에 병합","outline");
+      merge.onclick=()=>{if(confirm(item.file+" 변경을 공개 공유 브랜치에 병합하고 빌드할까요?"))action({action:"merge-local",id:item.id,diff:item.diff,confirmed:true});};
+      card.append(backup,btn,merge);list.append(card);
     }
   }
   setText("github-result",s.github+(s.last_sync?"\n최근 동기화 커밋: "+s.last_sync:""));
@@ -344,7 +349,7 @@ $("save-chat").addEventListener("click",()=>action({action:"save"}));
 $("export-chat").addEventListener("click",()=>{if(!state?.history.length){error("저장할 대화가 없습니다.");return;}const blob=new Blob([state.history.map(m=>(m.role==="user"?"나":"Kimho AI")+"\n"+m.content).join("\n\n")],{type:"text/plain;charset=utf-8"});const url=URL.createObjectURL(blob),a=node("a");a.href=url;a.download="Kimho_AI_chat.txt";a.click();setTimeout(()=>URL.revokeObjectURL(url),3000);});
 $("develop-send").addEventListener("click",async()=>{const goal=$("goal").value.trim();if(!goal){error("개선 목표를 입력하세요.");return;}await action({action:"chat",prompt:goal,mode:"develop",offline:$("offline").checked});});
 $("review-link").addEventListener("click",()=>goPage("develop"));
-$("approve").addEventListener("click",()=>{if(state?.preview&&confirm("검토한 수정안을 전용 GitHub 개선 브랜치에 커밋·푸시할까요? 자동 병합하지 않습니다."))action({action:"publish",approval:state.preview.id,confirmed:true});});
+$("approve").addEventListener("click",()=>{if(state?.preview&&confirm(state.auto_sync?"검토한 소스를 공개 공유 브랜치에 병합하고 빌드할까요?":"검토한 수정안을 전용 GitHub 개선 브랜치에 커밋·푸시할까요? 자동 병합하지 않습니다."))action({action:"publish",approval:state.preview.id,confirmed:true});});
 $("discard").addEventListener("click",()=>{if(confirm("아직 적용하지 않은 수정안을 폐기할까요?"))action({action:"discard"});});
 $("github-connect").addEventListener("click",()=>action({action:"chat",mode:"auto",prompt:"/github 연결"}));
 $("github-status").addEventListener("click",()=>action({action:"chat",mode:"auto",prompt:"/github 상태"}));
@@ -420,3 +425,12 @@ $("backup-all").onclick=async()=>{
     const a=node("a");a.href=URL.createObjectURL(await response.blob());a.download="Kimho_Outbox.zip";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),15000);
   }catch{error("대기 소스 백업 실패 · 파일을 확인하세요.");}
 };
+
+for(const key of ["auto-sync","auto-launch"]){
+  $(key).onchange=async()=>{
+    const enabled=$(key).checked;
+    const msg=key==="auto-sync"?"새 온라인 자동 개발 소스와 건수를 공개 GitHub에 자동 전송하고 병합할까요?":"공유 브랜치의 AI 코드가 포함된 서명 없는 EXE를 테스트 후 자동 실행할까요? 현재 대화는 이 PC에 저장됩니다.";
+    if(enabled&&!confirm(msg)){$(key).checked=false;return;}
+    await action({action:key,enabled,confirmed:true});
+  };
+}

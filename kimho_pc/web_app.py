@@ -29,7 +29,8 @@ from kimho_android.bridge.server import RenderQueue
 from kimho_pc.runtime import MODELS
 from kimho_pc.quality import goals_for,STYLES
 from kimho_pc import outbox,review_cache,batch_state,intent,error_log
-VERSION="0.3.1"
+from kimho_pc import team,handoff
+VERSION="0.4.0"
 WEB_ROOT=Path(__file__).resolve().with_name("web")
 MAX_REQUEST=192*1024
 MODES={"auto","chat","web","develop"}
@@ -45,6 +46,10 @@ class BrowserApp:
         self.reported_videos=set();self.browser_error_at=None
         self.runtime=runtime or LocalRuntime(self.root/"models")
         self.shared=shared or SharedChat();self.render=renderer or RenderQueue(self.root/"renders")
+        self.sync_flag=self.root/"auto-sync.enabled"
+        self.boot_flag=self.root/"auto-launch.enabled"
+        self.pending_build=self.root/"pending-build.txt"
+        self.team_status="자동 전송 꺼짐";self.next_poll=0;self.polling=False
         self.auto_develop=not (self.root/"review-before-save.enabled").exists()
         self.shared.direct_answers=(self.root/"direct-answers.enabled").is_file()
         self.bridge=PairingBridge();self.conversations=ConversationStore(self.root/"conversations.sqlite3")
@@ -114,7 +119,7 @@ class BrowserApp:
                 if item.get("state")=="failed" and item.get("id") not in self.reported_videos:
                     self.reported_videos.add(item.get("id"))
                     self.journal.capture("video",RuntimeError(item.get("error","")))
-            return {"bulk":intent.BULK,"journal":self.journal.state(),"auto_develop":self.auto_develop,"direct_answers":self.shared.direct_answers,"sent":list(self.sent),"remaining":list(self.remaining),"batch_active":self.batch_active,"paused":self.pause_requested,
+            return {"team":self.team_status,"auto_sync":self.sync_flag.exists(),"auto_launch":self.boot_flag.exists(),"bulk":intent.BULK,"journal":self.journal.state(),"auto_develop":self.auto_develop,"direct_answers":self.shared.direct_answers,"sent":list(self.sent),"remaining":list(self.remaining),"batch_active":self.batch_active,"paused":self.pause_requested,
                     "batch_offline":self.batch_offline,"batch_warning":self.batch_warning,"failed_goals":list(self.failed_goals),"outbox":self.saved_changes,"version":VERSION,"profile":self.profile,"batch":list(self.batch),"waiting":len(self.queue),"busy":self.busy,"status":self.status,"progress":self.progress,
                     "pending":self.pending,"error":self.error,"engine":self.runtime.is_alive(),
                     "history":self.shared.snapshot(),"sources":list(self.sources),
@@ -191,7 +196,7 @@ class BrowserApp:
                 else:self.add_exchange(prompt,answer)
                 self.set_status("공개 웹 조회 완료")
             elif detected=="develop":
-                results=[];saved_count=0;reused=0;live_applied=False
+                fresh_rows=[];results=[];saved_count=0;reused=0;live_applied=False
                 with self.lock:
                     self.batch=[];self.batch_active=True
                     if not self.remaining:self.failed_goals=[]
@@ -200,7 +205,7 @@ class BrowserApp:
                     self.save_batch()
                 port=None if automatic or plans[0][0]==intent.CHAT else self.ensure_runtime()
                 # Fetch one consistent upstream snapshot for the entire batch.
-                source_batch=outbox.BatchSource(offline)
+                source_batch=team.Sources() if self.sync_flag.exists() and not offline else outbox.BatchSource(offline)
                 for index,(task,plan) in enumerate(plans,1):
                     with self.lock:
                         if self.pause_requested:break
@@ -226,7 +231,7 @@ class BrowserApp:
                             record=outbox.duplicate(self.root,draft.workspace,edit)
                             if record is None:
                                 record=outbox.save(self.root,draft.workspace,edit,automatic=True)
-                                saved_count+=1
+                                fresh_rows.append(record);saved_count+=1
                                 checkpoint="자동 저장 · "+("커밋 "+record["sha"][:12] if record["sha"] else "패치 "+record["id"])
                             else:
                                 reused+=1
@@ -261,7 +266,10 @@ class BrowserApp:
                 if automatic:
                     summary=f"기능개선 실행 결과 · 로컬 저장 {saved_count}건 · 중복 {reused}건 · 실패 {sum('개선안 생성 실패' in x for x in results)}건\n\n"+"\n\n".join(results)
                     if live_applied:summary+="\n내장 핵심 답변 규칙 적용 완료 · 다음 질문부터 사용합니다."
-                    summary+="\n생성 코드는 실행하거나 업로드하지 않았습니다. 기능개선 → 업로드 대기에서 확인하세요."
+                    if fresh_rows and self.sync_flag.exists() and not offline and not self.remaining and not self.pause_requested:
+                        result=self.integrate(fresh_rows,len(self.failed_goals))
+                        summary=summary.replace("\n","\n"+result+"\n",1)
+                    else:summary+="\n이번 작업은 자동 전송하지 않았습니다. 기능개선 → 업로드 대기에서 확인하세요."
                 if "예약" in prompt:summary+="\n이번 작업만 실행했습니다. 반복 예약은 시작하지 않았습니다."
                 if not automatic and self.approval and self.preview["goal"]==intent.CHAT:summary+="\n응답 규칙은 ‘이 PC 답변에 적용’으로 다음 질문부터 사용할 수 있습니다. 소스 승인은 별도입니다."
                 if self.remaining:summary+=f"\n남은 목표 {len(self.remaining)}건 · 검토 후 기능개선에서 이어서 실행하세요."
@@ -339,6 +347,75 @@ class BrowserApp:
         with self.lock:self.github=result
         self.add_exchange(prompt,result);self.set_status("CI 결과 조회 완료")
 
+    def integrate(self,rows,failed=0):
+        self.set_status("GitHub 최신 변경과 병합 · 전송 중")
+        try:
+            sha,changed=team.send(self.root,rows,failed)
+            self.last_sync=sha
+            (self.root/"last-github-sync.txt").write_text(sha)
+            self.pending_build.unlink(missing_ok=True)
+            if changed and self.boot_flag.exists() and self.sync_flag.exists():
+                self.pending_build.write_text(sha)
+            self.team_status="GitHub "+sha[:12]+(" · Windows 빌드 대기" if changed else " · 이미 반영됨")
+            self.github=self.team_status
+        except Exception as exc:
+            self.journal.capture("github-push",exc)
+            reason=str(exc) if isinstance(exc,team.Conflict) else outbox.diagnose(exc)
+            for row in rows:
+                folder=outbox.path_for(self.root,row["id"])
+                if row.get("state")!="sent" and self.sync_flag.exists():
+                    if isinstance(exc,(RuntimeError,OSError)):row["sync_ticket"]=team.fingerprint(row)
+                    else:row.pop("sync_ticket",None)
+                    if any(x["id"]==row["id"] for x in outbox.pending(self.root)):outbox.persist(folder,row)
+                outbox.note_failure(self.root,row["id"],reason)
+            self.team_status=self.github="GitHub 전송 보류 · "+reason
+        self.sent=outbox.sent_history(self.root);self.saved_changes=outbox.pending(self.root)
+        self.next_poll=time.monotonic()+75
+        return self.team_status
+
+    def tick_team(self):
+        if self.busy or self.polling or not self.sync_flag.exists() or time.monotonic()<self.next_poll:return
+        self.polling=True;self.next_poll=time.monotonic()+75
+        def check():
+            try:
+                head=team.tip(team.managed_repo(self.root,create=True))
+                self.team_status="공유 소스 "+head[:12]+" · 작업 전 다시 수신"
+                with self.lock:
+                    if self.busy or self.quit.is_set() or not self.sync_flag.exists():return
+                    retry=team.retry_rows(self.root)
+                    if retry and not self.remaining:
+                        self.run("GitHub 전송 재시도 중",lambda:self.set_status(self.integrate(retry)));return
+                if not self.boot_flag.exists() or not self.pending_build.exists():return
+                sha=self.pending_build.read_text().strip()
+                if head!=sha:
+                    self.team_status="다른 PC 변경 감지 · 오래된 빌드 실행 보류";return
+                asset=handoff.artifact(sha)
+                if not asset:
+                    self.team_status="Windows 빌드 확인 중 · "+sha[:12];return
+                with self.lock:
+                    if self.busy or self.pair_info or self.quit.is_set() or self.approval or self.remaining or any(v["state"] in ("queued","running") for v in self.render.snapshot()):return
+                    if not self.boot_flag.exists() or not self.sync_flag.exists() or self.pending_build.read_text().strip()!=sha:return
+                    def switch():
+                        try:
+                            from kimho_pc.runtime import provisioning_lock
+                            with provisioning_lock(self.root,self.download_progress):
+                                if not self.pending_build.exists() or self.pending_build.read_text().strip()!=sha or not self.boot_flag.exists():return
+                                if team.tip(team.managed_repo(self.root))!=sha:return
+                                handoff.launch(self,sha,asset)
+                                if self.pending_build.exists() and self.pending_build.read_text().strip()==sha:self.pending_build.unlink(missing_ok=True)
+                                self.quit.set()
+                        except Exception:
+                            self.next_poll=time.monotonic()+600
+                            self.team_status="업데이트 시작 실패 · 기존 버전 유지"
+                            self.set_status(self.team_status)
+                    self.run("검증된 EXE 다운로드 중",switch)
+            except ValueError as exc:
+                self.team_status=str(exc)[:140]
+                self.next_poll=time.monotonic()+600
+            except Exception:self.team_status="GitHub 연결 재시도 대기 · 로컬 유지"
+            finally:self.polling=False
+        threading.Thread(target=check,daemon=True).start()
+
     def sync_one(self,ident,diff):
         self.set_status("승인한 로컬 변경을 GitHub로 전송 중…")
         try:
@@ -364,6 +441,8 @@ class BrowserApp:
             record=outbox.save(self.root,workspace,edit)
             with self.lock:
                 self.saved_changes=outbox.pending(self.root);self.advance()
+            if not local and self.sync_flag.exists():
+                self.set_status(self.integrate([record]));return
             if local or record["state"]!="commit":
                 label="로컬 커밋 저장 완료" if record["sha"] else "소스 및 Git 패치 저장 완료 · "+record.get("reason","Git 설치 후 업로드 가능")
                 self.set_status(label+" · 업로드 대기")
@@ -391,6 +470,24 @@ class BrowserApp:
         if action=="send-errors":
             if body.get("confirmed") is not True:raise RequestError("로그 전송 선택 필요")
             self.journal.tick(manual=True);return
+        if action in ("auto-sync","auto-launch"):
+            enabled=body.get("enabled")
+            if self.busy or type(enabled)!=bool or (enabled and body.get("confirmed") is not True):raise RequestError("설정 확인 필요",409)
+            if action=="auto-launch" and not self.sync_flag.exists():raise RequestError("자동 전송을 먼저 켜세요.")
+            flag=self.sync_flag if action=="auto-sync" else self.boot_flag
+            if enabled:flag.touch()
+            else:
+                flag.unlink(missing_ok=True);self.boot_flag.unlink(missing_ok=True);self.pending_build.unlink(missing_ok=True)
+            self.next_poll=0
+            if action=="auto-sync" and not enabled:
+                for row in outbox.pending(self.root):
+                    if row.pop("sync_ticket",None):outbox.persist(outbox.path_for(self.root,row["id"]),row)
+            self.team_status="공유 소스 확인 대기" if self.sync_flag.exists() else "자동 전송 꺼짐"
+            return
+        if action=="merge-local":
+            rows=[r for r in outbox.pending(self.root) if r["id"]==body.get("id") and r["diff"]==body.get("diff")]
+            if len(rows)!=1 or not rows[0]["diff"] or body.get("confirmed") is not True:raise RequestError("전송할 패치를 다시 확인하세요.")
+            self.run("병합 중",lambda:self.set_status(self.integrate(rows)));return
         if action=="auto-develop":
             if self.busy or type(body.get("enabled")) is not bool:raise RequestError("설정 변경 불가",409)
             path=self.root/"review-before-save.enabled"
@@ -596,6 +693,10 @@ def serve(root,*,test_url_file=None,open_browser=True):
     thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
     try:
         if test_url_file:
+            received=handoff.receive(app)
+            if received:
+                marker,revision=received
+                marker.write_text(revision)
             Path(test_url_file).write_text(server.url,encoding="utf-8")
             while not app.quit.wait(.25):pass
         else:
@@ -603,6 +704,7 @@ def serve(root,*,test_url_file=None,open_browser=True):
             # explicitly stopping the local service, not for chat input.
             import tkinter as tk
             from tkinter import ttk,messagebox
+            received=handoff.receive(app)
             window=tk.Tk();window.title("Kimho AI · 브라우저 연결");window.geometry("440x250");window.resizable(False,False)
             ttk.Label(window,text="Kimho AI PC",font=("맑은 고딕",18,"bold")).pack(pady=(18,4))
             ttk.Label(window,text="브라우저에서 로컬 AI를 사용하세요.\n이 창을 닫으면 연결도 종료됩니다.",justify="center").pack(pady=8)
@@ -619,10 +721,16 @@ def serve(root,*,test_url_file=None,open_browser=True):
             def poll():
                 if app.quit.is_set():window.destroy()
                 else:
-                    app.journal.tick()
+                    app.journal.tick();app.tick_team()
                     window.after(1000,poll)
             window.after(250,poll)
-            if open_browser:window.after(100,lambda:webbrowser.open(server.url))
+            def open_session():
+                opened=webbrowser.open(server.url)
+                if received and opened:
+                    marker,revision=received
+                    marker.write_text(revision)
+                    app.next_poll=time.monotonic()+90
+            if open_browser:window.after(100,open_session)
             window.mainloop()
     finally:
         server.shutdown();server.server_close();app.close()

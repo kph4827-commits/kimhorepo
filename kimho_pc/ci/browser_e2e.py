@@ -199,6 +199,9 @@ def main():
                 print("WinError 183 recovery, preserved existing directories and reused engine after model switch passed",flush=True)
                 print("Verified 4B local model download, switch, Korean coding question and follow-up controls",flush=True)
                 page.locator('button[data-page="develop"]').click()
+                expect(page.locator("#auto-sync")).not_to_be_checked()
+                expect(page.locator("#auto-launch")).to_be_disabled()
+                expect(page.locator("#outbox").get_by_text("공유 브랜치에 병합")).to_have_count(1)
                 page.locator("#auto-develop").check()
                 expect(page.locator("#status-text")).to_contain_text("자동 개발")
                 unexpected=[]

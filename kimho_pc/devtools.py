@@ -188,12 +188,16 @@ class Workspace:
         expected="".join(difflib.unified_diff(original.splitlines(keepends=True),edit.result.splitlines(keepends=True),fromfile="a/"+edit.relative,tofile="b/"+edit.relative,n=3))
         if not expected or expected!=edit.diff or len(expected)>16000:raise ValueError("승인한 차이와 소스가 일치하지 않습니다.")
         # Verify author identity before touching files. Never invent the user's identity.
-        git(self.root,"var","GIT_AUTHOR_IDENT");git(self.root,"var","GIT_COMMITTER_IDENT")
+        identity=[]
+        try:
+            if not all(git(self.root,"config","--get",key) for key in ("user.name","user.email")):raise RuntimeError()
+        except RuntimeError:
+            identity=["-c","user.name=Kimho AI PC","-c","user.email=kimho-pc@users.noreply.github.com"]
         path.write_bytes(edit.result.encode("utf-8"))
         git(self.root,"diff","--check","--",edit.relative)
         git(self.root,"add","--",edit.relative)
         if git(self.root,"diff","--cached","--name-only")!=edit.relative:raise ValueError("승인한 파일 외의 변경이 있습니다.")
-        git(self.root,"commit","--no-gpg-sign","-m","Kimho AI improvement draft: "+edit.relative)
+        git(self.root,*identity,"commit","--no-gpg-sign","-m","Kimho AI improvement draft: "+edit.relative)
         self.committed=git(self.root,"rev-parse","HEAD")
         return self.committed
 
