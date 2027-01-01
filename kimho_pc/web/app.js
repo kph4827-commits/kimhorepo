@@ -64,7 +64,7 @@ function updateControls(){
   $("send").textContent=state?.busy?"처리 중…":"보내기 ↑";
   $("start-ai").disabled=busy || !!state?.engine;
   $("start-ai").textContent=state?.engine?"AI 준비 완료":"AI 준비";
-  ["new-chat","save-chat","develop-send","github-connect","github-status","note-save","pair-connect","pair-stop","diagnose","update","quit","approve","discard"].forEach(id=>$(id).disabled=busy);
+  ["login","local-save","new-chat","save-chat","develop-send","github-connect","github-status","note-save","pair-connect","pair-stop","diagnose","update","quit","approve","discard"].forEach(id=>$(id).disabled=busy);
   document.querySelectorAll(".video-create").forEach(b=>b.disabled=busy);
 }
 function message(role,text,cls=""){
@@ -132,6 +132,18 @@ function draw(s){
     if(s.preview){setText("preview-file",s.preview.goal+" · "+s.preview.file+" · "+s.preview.branch+" · 다음 대기 "+s.waiting+"건");setText("diff",s.preview.diff);setText("approve",s.preview.committed?"푸시 재시도":"승인 · 커밋 및 푸시");setText("change-summary",s.preview.file+" · "+(s.preview.committed?"커밋됨, 푸시 필요":"수정안 승인 대기"));}
     else setText("change-summary","검토 대기 중인 변경 없음");
   }
+  if(changed("outbox",s.outbox)){
+    const list=$("outbox");list.replaceChildren();
+    if(!s.outbox.length)list.append(node("p","대기 중인 변경 없음"));
+    for(const item of s.outbox){
+      const card=node("details",undefined,"note-card");
+      card.append(node("summary",item.file+" · "+(item.sha?"커밋 "+item.sha.slice(0,12):"Git 패치")+" · "+item.id),node("pre",item.diff,"diff"));
+      if(item.reason)card.append(node("p",item.reason));
+      const btn=node("button","이 변경 GitHub에 올리기","primary");
+      btn.onclick=()=>{if(confirm("검토한 변경을 GitHub 공개 전용 브랜치에 업로드할까요?"))action({action:"sync",id:item.id,diff:item.diff,confirmed:true});};
+      card.append(btn);list.append(card);
+    }
+  }
   setText("github-result",s.github+(s.last_sync?"\n최근 동기화 커밋: "+s.last_sync:""));
   setText("pair-result",s.pair?"주소: "+s.pair.url+"\n인증서 지문: "+s.pair.pin+"\n허용 IP: "+s.pair.peer:"연결 전");
   setText("diagnostic",s.diagnostic);
@@ -188,7 +200,7 @@ async function refresh(){
 async function submitPrompt(){
   const prompt=$("prompt").value.trim();if(!prompt||state?.busy||localAction)return;
   inFlight=prompt;
-  if(await action({action:"chat",prompt,mode,style:$("style").value,use_notes:$("use-notes").checked})){
+  if(await action({action:"chat",prompt,mode,offline:$("offline").checked,style:$("style").value,use_notes:$("use-notes").checked})){
     if($("prompt").value.trim()===prompt && !state?.error)$("prompt").value="";
     setText("input-count",$("prompt").value.length+"/1000");
   }else inFlight="";
@@ -213,7 +225,7 @@ $("start-ai").addEventListener("click",()=>action({action:"start"}));
 $("new-chat").addEventListener("click",async()=>{if(!state.history.length||confirm("현재 대화를 비우고 새 대화를 시작할까요?")){if(await action({action:"new"})){goPage("chat");$("prompt").value="";updateControls();}}});
 $("save-chat").addEventListener("click",()=>action({action:"save"}));
 $("export-chat").addEventListener("click",()=>{if(!state?.history.length){error("저장할 대화가 없습니다.");return;}const blob=new Blob([state.history.map(m=>(m.role==="user"?"나":"Kimho AI")+"\n"+m.content).join("\n\n")],{type:"text/plain;charset=utf-8"});const url=URL.createObjectURL(blob),a=node("a");a.href=url;a.download="Kimho_AI_chat.txt";a.click();setTimeout(()=>URL.revokeObjectURL(url),3000);});
-$("develop-send").addEventListener("click",async()=>{const goal=$("goal").value.trim();if(!goal){error("개선 목표를 입력하세요.");return;}if(await action({action:"chat",prompt:goal,mode:"develop"}))goPage("chat");});
+$("develop-send").addEventListener("click",async()=>{const goal=$("goal").value.trim();if(!goal){error("개선 목표를 입력하세요.");return;}if(await action({action:"chat",prompt:goal,mode:"develop",offline:$("offline").checked}))goPage("chat");});
 $("review-link").addEventListener("click",()=>goPage("develop"));
 $("approve").addEventListener("click",()=>{if(state?.preview&&confirm("검토한 수정안을 전용 GitHub 개선 브랜치에 커밋·푸시할까요? 자동 병합하지 않습니다."))action({action:"publish",approval:state.preview.id,confirmed:true});});
 $("discard").addEventListener("click",()=>{if(confirm("아직 적용하지 않은 수정안을 폐기할까요?"))action({action:"discard"});});
@@ -237,3 +249,7 @@ $("profile").onchange=async()=>{
     await action({action:"profile",profile,confirmed:true});
   }else $("profile").value=state.profile;
 };
+
+$("offline").onchange=()=>setText("develop-send",$("offline").checked?"로컬 소스로 개선안 생성":"웹 조사 및 개선안 생성");
+$("login").onclick=()=>{if(confirm("Git Credential Manager의 로그인 창을 허용하고 푸시 모의 검사를 실행합니다. 앱에 비밀번호를 입력하지 마세요."))action({action:"login",confirmed:true});};
+$("local-save").onclick=()=>{if(state.preview&&confirm("검토한 변경을 로컬에 보관할까요? 원격에는 전송하지 않습니다."))action({action:"publish",approval:state.preview.id,confirmed:true,local:true});};

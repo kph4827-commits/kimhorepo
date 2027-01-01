@@ -1,4 +1,4 @@
-# Kimho AI PC 0.1.9
+# Kimho AI PC 0.2.0
 Windows 10/11 x64 portable companion to Kimho AI Local 0.2.0 (Galaxy S24).
 No paid API; local Qwen3-0.6B Q4_K_M with llama.cpp CPU runtime. First start downloads
 ~425 MB from the pinned official repositories, validates SHA-256, and runs inference
@@ -210,3 +210,7 @@ downloaded from their official locations.
 ## 0.1.9
 Choose 고급 4B in browser chat for Qwen3-4B Q4_K_M (Apache 2.0, 2497280256 bytes, SHA-256 checked). Default remains fast 0.6B. Switching stops active pairing. Browser model choice persists. The context is bounded to six recent exchanges and 8192 tokens, with shorter retry on errors. Choose short/normal/detailed. Follow-up buttons prefill editable questions.
 Enter up to five development goals on separate lines, 500 characters total. Every validated change has its own isolated branch and approval. Review one at a time. Unapproved previews live only in this session. Changes do not accumulate across branches until manually merged. No automatic deployment or model training.
+
+## 0.2.0 GitHub and offline work
+Use GitHub 로그인 for interactive Git Credential Manager sign-in, or 연결 확인 for noninteractive dry run. Check the read, author and write stages separately. Install Git for Windows with SHA-256 support, sign in with a user with repository write permission and configure your own Git name/email.
+Choose 로컬 소스만 사용 with a cached model to skip both remote fetch and research. Use the last managed fetch or the Git snapshot packaged with this build. Review the diff and select 승인 · 로컬에만 저장. Approved files and patches persist in %LOCALAPPDATA%/KimhoAI/outbox, with isolated Git branches in dev-worktrees where supported. Without Git or author information a patch remains until Git is configured. Reopen 업로드 대기, expand an item and approve its upload. No background publication, automatic merge or overwriting remote changes. Keep both directories. Old base commits can require a merge on GitHub. Only approved changes are persisted.

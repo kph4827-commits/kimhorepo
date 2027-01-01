@@ -28,7 +28,8 @@ from kimho_android.bridge.server import RenderQueue
 
 from kimho_pc.runtime import MODELS
 from kimho_pc.quality import goals_for,STYLES
-VERSION="0.1.9"
+from kimho_pc import outbox
+VERSION="0.2.0"
 WEB_ROOT=Path(__file__).resolve().with_name("web")
 MAX_REQUEST=32*1024
 MODES={"auto","chat","web","develop"}
@@ -47,7 +48,7 @@ class BrowserApp:
         self.lock=threading.RLock();self.busy=False;self.status="질문을 보내면 AI가 자동 준비됩니다."
         self.progress=None;self.pending=None;self.error=None;self.sources=[];self.preview=None
         self.workspace=None;self.edit=None;self.approval=None;self.last_sync=None;self.github="연결 전"
-        self.queue=[];self.batch=[];self.profile="fast"
+        self.saved_changes=outbox.pending(self.root);self.queue=[];self.batch=[];self.profile="fast"
         try:
             saved=(self.root/"model-profile.txt").read_text(encoding="ascii").strip()
             if saved in MODELS:self.profile=saved
@@ -81,7 +82,7 @@ class BrowserApp:
 
     def state(self):
         with self.lock:
-            return {"version":VERSION,"profile":self.profile,"batch":list(self.batch),"waiting":len(self.queue),"busy":self.busy,"status":self.status,"progress":self.progress,
+            return {"outbox":self.saved_changes,"version":VERSION,"profile":self.profile,"batch":list(self.batch),"waiting":len(self.queue),"busy":self.busy,"status":self.status,"progress":self.progress,
                     "pending":self.pending,"error":self.error,"engine":self.runtime.is_alive(),
                     "history":self.shared.snapshot(),"sources":list(self.sources),
                     "preview":dict(self.preview) if self.preview else None,
@@ -107,14 +108,14 @@ class BrowserApp:
     def add_exchange(self,prompt,answer):
         self.shared.append_tool_exchange(prompt,answer[:16000])
 
-    def chat(self,prompt,mode,consent,download,use_notes=True,style="normal"):
+    def chat(self,prompt,mode,consent,download,use_notes=True,style="normal",offline=False):
         if style not in STYLES:raise RequestError("답변 설정 오류")
         if not isinstance(prompt,str) or not 1<=len(prompt.strip())<=1000:raise RequestError("질문을 1~1000자로 입력하세요.")
         prompt=prompt.strip()
         if mode not in MODES:raise RequestError("지원하지 않는 채팅 모드")
         detected,goal=classify(prompt)
         if mode!="auto":detected,goal=mode,prompt
-        if detected in ("web","develop","github_connect","github_status") and consent is not True:
+        if detected in ("web","develop","github_connect","github_status") and consent is not True and not (offline and detected=="develop"):
             if detected=="develop":
                 plans=goals_for(goal)
                 detail=f"공개 검색어: {', '.join(plan.query for _,plan in plans)}\nGitHub·위키백과·공식 문서 및 kimhorepo 최신 소스를 조회합니다. 원본 소스는 변경하지 않습니다."
@@ -151,7 +152,7 @@ class BrowserApp:
                 for index,(task,plan) in enumerate(plans,1):
                     def progress(label):self.set_status(f"{index}/{len(plans)} · {label}")
                     try:
-                        draft=make_draft(self.root,plan,task,port,local_chat,progress=progress)
+                        draft=make_draft(self.root,plan,task,port,local_chat,progress=progress,offline=offline,allow_local=True,prepare=lambda root:outbox.prepare(root,offline))
                         with self.lock:
                             self.sources.extend(asdict(x) for x in draft.research.sources)
                             if draft.workspace and not self.approval:self.workspace=draft.workspace
@@ -163,7 +164,8 @@ class BrowserApp:
                             else:self.activate(item)
                         plus=sum(line.startswith("+") and not line.startswith("+++") for line in edit.diff.splitlines())
                         minus=sum(line.startswith("-") and not line.startswith("---") for line in edit.diff.splitlines())
-                        result=f"{index}. {task}\n{edit.relative} · +{plus} / −{minus}줄 · 검사 통과, 검토 대기"
+                        origin=getattr(draft.workspace,"source","GitHub")
+                        result=f"{index}. {task} · {origin} · 웹 출처 {len(draft.research.sources)}개\n{edit.relative} · +{plus} / −{minus}줄 · 검사 통과, 검토 대기"
                     except Exception as exc:
                         result=f"{index}. {task}\n개선안 생성 실패 · {str(exc)[:350]}"
                     results.append(result)
@@ -207,14 +209,24 @@ class BrowserApp:
         if self.queue:self.activate(self.queue.pop(0))
         else:self.batch=[]
 
-    def connect_github(self,prompt):
-        self.set_status("GitHub 공개 소스 및 연결 확인 중…")
-        if not self.workspace:
-            self.workspace=prepare_workspace(self.root)
-        try:message=self.workspace.check_connection()
-        except Exception:message="공개 소스 수신 성공 · 푸시 모의 검사 실패. Git 설치, GitHub 로그인 및 쓰기 권한을 확인하세요. 원격 변경 없음."
+    def connect_github(self,prompt,login=False):
+        self.set_status("Git Credential Manager 로그인 대기…" if login else "GitHub 연결 점검 중…")
+        lines=[];stage="Git 설치"
+        try:
+            lines.append(outbox.git(self.root,"--version"))
+            stage="원격 소스 수신"
+            w=prepare_workspace(self.root)
+            lines.append("소스 수신 성공 · "+w.base[:12])
+            if not self.approval:self.workspace=w
+            try:
+                outbox.git(w.root,"var","GIT_AUTHOR_IDENT");lines.append("커밋 작성자 확인 완료")
+            except Exception:lines.append("Git 작성자 미설정 · 사용자 이름 및 이메일 설정 필요")
+            stage="쓰기 권한 모의 검사"
+            lines.append(w.check_connection(interactive=login))
+        except Exception as exc:lines.append(stage+" 실패 · "+outbox.diagnose(exc))
+        message="\n".join(lines)
         with self.lock:self.github=message
-        self.add_exchange(prompt,message);self.set_status("GitHub 연결 점검 완료")
+        self.add_exchange(prompt,message);self.set_status("GitHub 점검 완료 · 기능개선 메뉴에서 결과 확인")
 
     def check_github(self,prompt):
         sha=self.last_sync or ((self.workspace.committed or self.workspace.base) if self.workspace else None)
@@ -224,26 +236,33 @@ class BrowserApp:
         with self.lock:self.github=result
         self.add_exchange(prompt,result);self.set_status("CI 결과 조회 완료")
 
-    def publish(self,approval):
-        with self.lock:
-            if not self.approval or not isinstance(approval,str) or not hmac.compare_digest(approval,self.approval):raise RequestError("현재 수정안 승인 정보가 일치하지 않습니다.",409)
-            workspace,edit=self.workspace,self.edit
-        def work():
-            if not workspace.committed:
-                self.set_status("검토한 수정안을 별도 브랜치에 커밋 중…")
-                workspace.apply_commit(edit)
-            with self.lock:self.preview={**self.preview,"committed":True}
-            self.set_status("승인된 커밋 GitHub 푸시 중…")
-            url=workspace.push()
-            with self.lock:
-                self.last_sync=workspace.committed;self.github="GitHub 푸시 완료 · CI 결과는 별도 확인";self.advance()
-            try:(self.root/"last-github-sync.txt").write_text(self.last_sync,encoding="ascii")
+    def sync_one(self,ident,diff):
+        self.set_status("승인한 로컬 변경을 GitHub로 전송 중…")
+        try:
+            sha,url=outbox.upload(self.root,ident,diff)
+            self.last_sync=sha
+            try:(self.root/"last-github-sync.txt").write_text(sha,encoding="ascii")
             except OSError:pass
-            self.add_exchange("승인한 수정안 GitHub 동기화",f"전용 브랜치 푸시 완료. 자동 병합되지 않았습니다.\n커밋: {self.last_sync}\n{url}\nCI 상태를 확인하세요.")
-            self.set_status("GitHub 푸시 완료 · CI 검증 대기")
-        with self.lock:
-            if self.approval!=approval or self.workspace is not workspace or self.edit is not edit:raise RequestError("수정안이 변경되었습니다.",409)
-            self.run("승인된 변경 동기화 중…",work)
+            self.github="업로드 완료 · "+sha+"\n"+url
+            self.add_exchange("GitHub 동기화",self.github)
+            self.set_status("GitHub 업로드 완료 · CI 결과를 확인하세요.")
+        except Exception as exc:
+            self.github="로컬 저장 유지 · "+outbox.diagnose(exc)
+            self.set_status(self.github)
+        finally:self.saved_changes=outbox.pending(self.root)
+
+    def publish(self,approval,local=False):
+        if not self.approval or not isinstance(approval,str) or not hmac.compare_digest(approval,self.approval):raise RequestError("현재 수정안 승인 정보가 일치하지 않습니다.",409)
+        workspace,edit=self.workspace,self.edit
+        def work():
+            record=outbox.save(self.root,workspace,edit)
+            with self.lock:
+                self.saved_changes=outbox.pending(self.root);self.advance()
+            if local or record["state"]!="commit":
+                label="로컬 커밋 저장 완료" if record["sha"] else "소스 및 Git 패치 저장 완료 · "+record.get("reason","Git 설치 후 업로드 가능")
+                self.set_status(label+" · 업로드 대기")
+            else:self.sync_one(record["id"],record["diff"])
+        self.run("검토한 변경을 로컬에 저장 중…",work)
 
     def action(self,body):
         with self.lock:self.dispatch(body)
@@ -252,11 +271,19 @@ class BrowserApp:
         if not isinstance(body,dict):raise RequestError("잘못된 요청")
         action=body.get("action")
         if action=="chat":
-            self.chat(body.get("prompt"),body.get("mode","auto"),body.get("consent"),body.get("download"),body.get("use_notes",True) is True,body.get("style","normal"))
+            self.chat(body.get("prompt"),body.get("mode","auto"),body.get("consent"),body.get("download"),body.get("use_notes",True) is True,body.get("style","normal"),body.get("offline") is True)
             return
+        if action=="login":
+            if body.get("confirmed") is not True:raise RequestError("로그인 승인 필요")
+            self.run("GitHub 로그인 준비 중…",lambda:self.connect_github("GitHub 로그인",True));return
+        if action=="sync":
+            if body.get("confirmed") is not True:raise RequestError("업로드 승인 필요")
+            row=next((r for r in self.saved_changes if r["id"]==body.get("id")),None)
+            if not row or row["diff"]!=body.get("diff"):raise RequestError("검토한 패치 불일치")
+            self.run("GitHub 전송 준비…",lambda:self.sync_one(row["id"],row["diff"]));return
         if action=="publish":
             if body.get("confirmed") is not True:raise RequestError("변경 내용 승인 필요")
-            self.publish(body.get("approval"));return
+            self.publish(body.get("approval"),body.get("local") is True);return
         if action=="profile":
             new=body.get("profile")
             if new not in MODELS or body.get("confirmed") is not True:raise RequestError("모델 선택 승인 필요")

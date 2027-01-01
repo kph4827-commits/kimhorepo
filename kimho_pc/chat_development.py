@@ -14,15 +14,15 @@ class Draft:
     error: str=""
     attempts: int=0
 
-def make_draft(app_root,plan:Plan,goal,port,relay,*,search=research,prepare=prepare_workspace,progress=lambda _:None):
+def make_draft(app_root,plan:Plan,goal,port,relay,*,search=research,prepare=prepare_workspace,progress=lambda _:None,offline=False,allow_local=False):
     progress("공식 문서 및 공개 웹 조사 중…")
-    found=search(plan.query,technical=True,document=DOCS.get(plan.relative))
+    found=Research(()) if offline else search(plan.query,technical=True,document=DOCS.get(plan.relative))
     draft=Draft(found)
-    if not found.sources:
+    if not found.sources and not allow_local:
         draft.error="공개 웹 자료를 확보하지 못했습니다. 자동 수정안을 중단했습니다."
         return draft
     try:
-        progress("GitHub 최신 소스 및 별도 작업공간 준비 중…")
+        progress("로컬 소스 준비 중…" if offline else "GitHub 수신 또는 로컬 소스 준비 중…")
         draft.workspace=prepare(app_root)
         draft.target=pick_target(draft.workspace.root,plan)
         relative,first,last=draft.target

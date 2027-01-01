@@ -24,14 +24,28 @@ MAX_SOURCE=120_000
 MAX_SELECTION=2400
 MAX_REPLACEMENT=4000
 
-def git(root,*args,timeout=60):
+def git_exe():
+    found=shutil.which("git")
+    if found:return found
+    for key in ("ProgramFiles","LOCALAPPDATA","ProgramFiles(x86)"):
+        if os.environ.get(key):
+            for rel in ("Git/cmd/git.exe","Programs/Git/cmd/git.exe"):
+                path=Path(os.environ[key])/rel
+                if path.is_file():return str(path)
+    return None
+
+def git_blob(root,sha,relative):
+    if not re.fullmatch("[a-f0-9]{64}",sha) or relative not in ALLOWED_FILES:raise ValueError("소스 오류")
+    return git(root,"show",sha+":"+relative,raw=True).replace("\r\n","\n")
+
+def git(root,*args,timeout=60,interactive=False,raw=False):
     """Fixed argument vector, disabled hooks, no shell, no credential collection."""
-    executable=shutil.which("git")
+    executable=git_exe()
     if not executable:raise RuntimeError("Git이 필요합니다. Git for Windows 설치 후 다시 실행하세요.")
     # Use an empty temporary directory, not a user-configured hooks executable.
     with tempfile.TemporaryDirectory(prefix="kimho-hooks-") as hooks:
         env={k:v for k,v in os.environ.items() if not k.startswith("GIT_")}
-        env.update(GIT_TERMINAL_PROMPT="0",GCM_INTERACTIVE="Never")
+        env.update(GIT_TERMINAL_PROMPT="0",GCM_INTERACTIVE="true" if interactive else "Never")
         command=[executable,"-c",f"core.hooksPath={hooks}","-c","core.fsmonitor=false",
                  "-c","protocol.version=2","-c","protocol.file.allow=never","-c","submodule.recurse=false",
                  "-c","push.followTags=false","-c","core.autocrlf=false",*args]
@@ -45,6 +59,7 @@ def git(root,*args,timeout=60):
             # Never display URLs containing embedded credentials.
             detail=re.sub(r"https?://[^\s/@]+:[^\s/@]+@", "https://<redacted>@",detail)
             raise RuntimeError("Git 작업 실패: "+detail)
+        if raw:return result.stdout.decode("utf-8")
         return result.stdout.decode("utf-8",errors="strict").strip()
 
 def approved_origin(repo):
@@ -182,11 +197,11 @@ class Workspace:
         self.committed=git(self.root,"rev-parse","HEAD")
         return self.committed
 
-    def check_connection(self):
+    def check_connection(self,interactive=False):
         self.clean()
         # Uses the existing HTTPS credentials without creating a remote ref.
         git(self.root,"push","--dry-run","--porcelain","--no-follow-tags","--recurse-submodules=no",
-            "origin","HEAD:refs/heads/"+self.branch,timeout=120)
+            "origin","HEAD:refs/heads/"+self.branch,timeout=180,interactive=interactive)
         return "공개 소스 수신 및 GitHub 푸시 모의 검사 통과 (원격 변경 없음). 실제 정책 검사는 푸시 때 수행됩니다."
 
     def push(self):

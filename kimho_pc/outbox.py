@@ -1,0 +1,123 @@
+"""Durable local review queue. Only approved diffs and dedicated branches."""
+import json,os,re,shutil,tempfile,uuid,zipfile
+from pathlib import Path
+from datetime import datetime,timezone
+from kimho_pc.devtools import (Workspace,BRANCH_RE,ORIGIN,ALLOWED_FILES,git,git_exe,
+    approved_origin,workspace_from_base,prepare_workspace,automatic_candidate,candidate,read_source)
+
+SEED=Path(__file__).resolve().parents[1]/"source-seed.zip"
+
+def diagnose(exc):
+    msg=str(exc).lower()
+    if not git_exe():return "Git 미설치 · Git for Windows 설치 후 다시 연결하세요."
+    if any(x in msg for x in ("403","denied","permission","access rights")):return "접근 거부 · kimhorepo 쓰기 권한과 로그인 계정을 확인하세요."
+    if any(x in msg for x in ("authentication","401","username","credential","terminal prompts","cancelled")):return "인증 필요 · GitHub 로그인 버튼에서 Git Credential Manager로 로그인하세요."
+    if any(x in msg for x in ("resolve host","connect","timed out","timeout","시간이 초과","ssl","certificate")):return "네트워크 오류 · 인터넷, 프록시, 인증서 설정을 확인하세요."
+    if "sha256" in msg or "object format" in msg:return "SHA-256 저장소 지원이 필요합니다. Git for Windows를 업데이트하세요."
+    if "author identity" in msg or "email" in msg:return "Git 작성자 이름과 이메일 설정이 필요합니다."
+    if "non-fast-forward" in msg or "rejected" in msg:return "원격 브랜치가 변경됐습니다. 강제 푸시 없이 로컬 커밋을 유지합니다."
+    return "Git 작업 실패 · Git 버전, origin 설정 및 작업 폴더 상태를 확인하세요."
+
+def from_seed(root,seed=None):
+    root=Path(root);seed=seed or SEED
+    suffix=datetime.now(timezone.utc).strftime("%Y%m%d")+"-"+uuid.uuid4().hex[:8]
+    branch="kimho-pc-improve/"+suffix
+    target=root/"dev-worktrees"/suffix
+    target.mkdir(parents=True)
+    with zipfile.ZipFile(seed) as z:
+        base=z.read("base").decode().strip()
+        if not re.fullmatch("[a-f0-9]{64}",base):raise ValueError("번들 기준 커밋 오류")
+        if git_exe():
+            git(target,"init","--object-format=sha256",".")
+            git(target,"remote","add","origin",ORIGIN)
+            for name in z.namelist():
+                if re.fullmatch(r"objects/(?:pack/pack-[0-9a-f]+\.(?:idx|pack|rev)|[a-f0-9]{2}/[a-f0-9]{62})",name):
+                    path=target/".git"/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(z.read(name))
+            (target/".git"/"shallow").write_bytes((base+"\n").encode())
+            git(target,"checkout","-b",branch,base)
+        else:
+            for rel in ALLOWED_FILES:
+                if "files/"+rel not in z.namelist():continue
+                path=target/rel;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(z.read("files/"+rel))
+    w=Workspace(target,branch,base);w.source="EXE 내장 소스";return w
+
+def prepare(root,offline=False):
+    if not offline and git_exe():
+        try:return prepare_workspace(root)
+        except Exception:pass
+    repo=Path(root)/"dev-repository.git"
+    if git_exe() and repo.exists():
+        try:
+            base=git(repo,"rev-parse","--verify","FETCH_HEAD^{commit}")
+            w=workspace_from_base(repo,Path(root)/"dev-worktrees",base)
+            w.source="마지막 수신 소스";return w
+        except Exception:pass
+    return from_seed(root)
+
+def path_for(root,ident):
+    if not isinstance(ident,str) or not re.fullmatch(r"[0-9]{8}-[0-9a-f]{8}",ident):raise ValueError("저장 ID 오류")
+    return Path(root)/"outbox"/ident
+
+def persist(folder,record):
+    tmp=folder/"record.tmp"
+    tmp.write_text(json.dumps(record,ensure_ascii=False),encoding="utf8")
+    os.replace(tmp,folder/"record.json")
+
+def pending(root):
+    rows=[]
+    for f in sorted((Path(root)/"outbox").glob("*/record.json"),reverse=True):
+        try:
+            item=json.loads(f.read_text(encoding="utf8"))
+            if item["state"]!="sent":rows.append(item)
+        except (ValueError,OSError,KeyError):continue
+    return rows
+
+def save(root,w,edit):
+    w_id=w.branch.split("/")[-1];folder=path_for(root,w_id)
+    folder.mkdir(parents=True,exist_ok=True)
+    if not BRANCH_RE.fullmatch(w.branch) or edit.relative not in ALLOWED_FILES:raise ValueError("저장 대상 오류")
+    if read_source(w.root,edit.relative) == edit.result:raise ValueError("변경 없음")
+    (folder/"change.patch").write_bytes(edit.diff.encode())
+    path=folder/edit.relative;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(edit.result.encode())
+    row=dict(id=w_id,branch=w.branch,base=w.base,file=edit.relative,sha=None,state="patch",diff=edit.diff,source=getattr(w,"source","GitHub"))
+    persist(folder,row)
+    if git_exe() and (w.root/".git").exists():
+        try:
+            row["sha"]=w.apply_commit(edit);row["state"]="commit";persist(folder,row)
+        except Exception as exc:
+            row["reason"]=diagnose(exc);persist(folder,row)
+    return row
+
+def upload(root,ident,expected):
+    folder=path_for(root,ident);row=json.loads((folder/"record.json").read_text(encoding="utf8"))
+    if row["state"]=="sent" or row["branch"]!="kimho-pc-improve/"+ident or row["file"] not in ALLOWED_FILES or not expected or expected!=row["diff"]:raise ValueError("저장된 변경과 승인한 차이가 다릅니다.")
+    if not git_exe():raise RuntimeError("Git for Windows 설치 후 다시 시도하세요.")
+    if row["state"]=="patch":
+        # Reconstruct exactly the recorded base, never apply blindly to a moved branch.
+        w=prepare_workspace(root)
+        if w.base!=row["base"]:
+            if not re.fullmatch("[0-9a-f]{64}",row["base"]):raise ValueError("기준 커밋 오류")
+            git(w.root,"fetch","--no-tags","origin",row["base"],timeout=120)
+            w=workspace_from_base(Path(root)/"dev-repository.git",Path(root)/"dev-worktrees",row["base"])
+        rel=row["file"]
+        if (folder/"change.patch").read_bytes()!=expected.encode():raise ValueError("저장한 패치가 변경되었습니다.")
+        import difflib,hashlib,ast
+        from kimho_pc.devtools import Candidate
+        orig=read_source(w.root,rel);new=read_source(folder,rel)
+        diff="".join(difflib.unified_diff(orig.splitlines(True),new.splitlines(True),fromfile="a/"+rel,tofile="b/"+rel))
+        if diff!=expected:raise ValueError("원본 또는 저장 파일 변경 감지")
+        edit=Candidate(rel,hashlib.sha256(orig.encode()).hexdigest(),new,diff)
+        row["sha"]=w.apply_commit(edit);row["state"]="commit";row["work"]=w.root.name;row["actual"]=w.branch
+        persist(folder,row)
+    branch=row.get("actual",row["branch"]);work=row.get("work",ident)
+    path_for(root,work)
+    w=Workspace(Path(root)/"dev-worktrees"/work,branch,row["base"],row["sha"])
+    w.clean()
+    if git(w.root,"rev-parse","HEAD^")!=w.base or git(w.root,"diff","--name-only",w.base,"HEAD")!=row["file"]:raise ValueError("커밋 범위 변경 감지")
+    import difflib
+    # Verify the exact reviewed patch against Git's immutable parent and child.
+    from kimho_pc.devtools import git_blob
+    before,after=[git_blob(w.root,x,row["file"]) for x in (w.base,w.committed)]
+    if "".join(difflib.unified_diff(before.splitlines(True),after.splitlines(True),fromfile="a/"+row["file"],tofile="b/"+row["file"]))!=expected:raise ValueError("승인한 패치와 커밋 불일치")
+    url=w.push();row["state"]="sent";persist(folder,row)
+    return w.committed,url
