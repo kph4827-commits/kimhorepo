@@ -8,14 +8,14 @@ from kimho_pc.research import open_public,clean,MAX_JSON
 REPO="kph4827-commits/kimhorepo"
 SHA=re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
 
-def ci_status(sha,opener=open_public):
-    if not isinstance(sha,str) or not SHA.fullmatch(sha):raise ValueError("잘못된 커밋 ID")
+def ci_status(sha, opener=open_public):
+    if not isinstance(sha, str) or not SHA.fullmatch(sha):raise ValueError("잘못된 커밋 ID")
     url=f"https://api.github.com/repos/{REPO}/actions/runs?head_sha={sha}&event=push&per_page=10"
     req=urllib.request.Request(url,headers={"User-Agent":"KimhoAI-PC/0.1.6","Accept":"application/vnd.github+json","Accept-Encoding":"identity"})
     with opener(req,15) as response:raw=response.read(MAX_JSON+1)
     if len(raw)>MAX_JSON:raise ValueError("CI 응답 크기 초과")
     obj=json.loads(raw)
-    if not isinstance(obj,dict) or not isinstance(obj.get("workflow_runs"),list):raise ValueError("CI 응답 형식 오류")
+    if not isinstance(obj,dict) or not isinstance(obj.get("workflow_runs"),list):raise ValueError("CI 음답 형식 오류")
     rows=[]
     for run in obj["workflow_runs"][:10]:
         if not isinstance(run,dict) or run.get("head_sha")!=sha or run.get("event")!="push":continue
