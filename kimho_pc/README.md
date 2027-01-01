@@ -1,4 +1,4 @@
-# Kimho AI PC 0.2.8
+# Kimho AI PC 0.2.9
 Windows 10/11 x64 portable companion to Kimho AI Local 0.2.0 (Galaxy S24).
 No paid API; local Qwen3-0.6B Q4_K_M with llama.cpp CPU runtime. First start downloads
 ~425 MB from the pinned official repositories, validates SHA-256, and runs inference
@@ -238,3 +238,6 @@ In chat or auto mode, 채팅 기능개선좀 해줘 creates a reviewable quality
 
 ## 0.2.8 Automatic local development
 Enabled by default in the browser interface. For development commands only, the app looks up preset public keywords and library pages, fetches the configured repository and prepares the selected free model when necessary (initial download about 425 MB or 2.53 GB). Local-only development skips web research and uses cached models. Valid source edits are written to a separate Git branch or saved as a patch. A pending identical patch for the same base revision is reused. Built-in chat guidance is activated on a matching rule edit. Generated code is never executed by this process. Check the diff before manually publishing. Uncheck 자동 개발 to restore review-before-save mode. Existing pending reviews are retained.
+
+## 0.2.9 Error journal
+Open 기능개선 · GitHub → 오류 기록 · GitHub. The browser version keeps structured error events under %LOCALAPPDATA%/KimhoAI/error-queue. Each holds only a random ID, UTC timestamp, version, area and category. No raw messages or tracebacks are transmitted. Browser runtime errors are rate limited. Native crashes or power loss may prevent logging. Manual sends and optional automatic sync use Git for Windows and existing push permission. Automatic sync is off initially. When enabled, the open desktop launcher attempts to send pending events in batches of up to 100 with a 5-minute cooldown, independently of local-only source research. The separate kimho-pc-logs branch uses logs/pc/<id>.json, verified remote refs and no force push. GitHub may show the pushing account. Public events already sent remain on the remote after disabling. This mechanism does not send code or change schedules.

@@ -15,7 +15,7 @@ from kimho_android.bridge.server import RenderQueue
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 
-VERSION="0.2.8"
+VERSION="0.2.9"
 ROOT=Path(os.environ.get("LOCALAPPDATA",str(Path.home())))/"KimhoAI"
 BG="#f7fafc";INK="#203543";ACCENT="#286b77";SIDEBG="#eaf2f5";PAPER="#ffffff"
 def setup_ffmpeg(root):
@@ -736,4 +736,10 @@ if __name__=="__main__":
         serve(Path(test_root),test_url_file=url_file,open_browser=False)
     else:
         from kimho_pc.web_app import serve
-        serve(ROOT)
+        try:serve(ROOT)
+        except Exception as exc:
+            try:
+                from kimho_pc.error_log import record
+                record(ROOT,VERSION,"startup",exc)
+            except Exception:pass
+            raise

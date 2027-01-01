@@ -28,8 +28,8 @@ from kimho_android.bridge.server import RenderQueue
 
 from kimho_pc.runtime import MODELS
 from kimho_pc.quality import goals_for,STYLES
-from kimho_pc import outbox,review_cache,batch_state,intent
-VERSION="0.2.8"
+from kimho_pc import outbox,review_cache,batch_state,intent,error_log
+VERSION="0.2.9"
 WEB_ROOT=Path(__file__).resolve().with_name("web")
 MAX_REQUEST=32*1024
 MODES={"auto","chat","web","develop"}
@@ -41,6 +41,8 @@ class RequestError(ValueError):
 class BrowserApp:
     def __init__(self,root,*,runtime=None,shared=None,renderer=None):
         self.root=Path(root);self.root.mkdir(parents=True,exist_ok=True)
+        self.journal=error_log.Journal(self.root,VERSION)
+        self.reported_videos=set();self.browser_error_at=None
         self.runtime=runtime or LocalRuntime(self.root/"models")
         self.shared=shared or SharedChat();self.render=renderer or RenderQueue(self.root/"renders")
         self.auto_develop=not (self.root/"review-before-save.enabled").exists()
@@ -107,13 +109,18 @@ class BrowserApp:
 
     def state(self):
         with self.lock:
-            return {"auto_develop":self.auto_develop,"direct_answers":self.shared.direct_answers,"sent":list(self.sent),"remaining":list(self.remaining),"batch_active":self.batch_active,"paused":self.pause_requested,
+            videos=self.render.snapshot()
+            for item in videos:
+                if item.get("state")=="failed" and item.get("id") not in self.reported_videos:
+                    self.reported_videos.add(item.get("id"))
+                    self.journal.capture("video",RuntimeError(item.get("error","")))
+            return {"journal":self.journal.state(),"auto_develop":self.auto_develop,"direct_answers":self.shared.direct_answers,"sent":list(self.sent),"remaining":list(self.remaining),"batch_active":self.batch_active,"paused":self.pause_requested,
                     "batch_offline":self.batch_offline,"batch_warning":self.batch_warning,"failed_goals":list(self.failed_goals),"outbox":self.saved_changes,"version":VERSION,"profile":self.profile,"batch":list(self.batch),"waiting":len(self.queue),"busy":self.busy,"status":self.status,"progress":self.progress,
                     "pending":self.pending,"error":self.error,"engine":self.runtime.is_alive(),
                     "history":self.shared.snapshot(),"sources":list(self.sources),
                     "preview":dict(self.preview) if self.preview else None,
                     "github":self.github,"last_sync":self.last_sync,"pair":self.pair_info,
-                    "videos":self.render.snapshot(),"diagnostic":self.diagnostic,"release":self.release,
+                    "videos":videos,"diagnostic":self.diagnostic,"release":self.release,
                     "saved":[{"id":i,"title":t,"date":d} for i,t,d in self.conversations.list()],
                     "notes":[{"id":n.id,"title":n.title,"body":n.body} for n in self.knowledge.list()[:50]]}
 
@@ -124,6 +131,9 @@ class BrowserApp:
             def worker():
                 try:fn()
                 except Exception as exc:
+                    area={"develop":"development","web":"web","chat":"chat"}.get((retry or {}).get("mode"),"chat" if prompt else "app")
+                    if "엔진" in str(exc) or "llama-" in str(exc):area="engine"
+                    self.journal.capture(area,exc)
                     with self.lock:
                         self.error={"prompt":prompt,"retry":retry,"message":str(exc)[:1200] or type(exc).__name__}
                         self.status="작업에 실패했습니다. 표시된 원인을 확인하세요."
@@ -240,6 +250,7 @@ class BrowserApp:
                         kind="기본 규칙 수정안" if getattr(draft,"rule_based",False) else "AI 수정안"
                         result=f"{index}. {task} · {kind} · {origin} · {libraries} · 웹 출처 {len(draft.research.sources)}개\n{edit.relative} · +{plus} / −{minus}줄 · 검사 통과 · {checkpoint}"
                     except Exception as exc:
+                        self.journal.capture("development",exc)
                         with self.lock:self.failed_goals.append(task)
                         result=f"{index}. {task}\n개선안 생성 실패 · {str(exc)[:350]}"
                     results.append(result)
@@ -270,8 +281,9 @@ class BrowserApp:
                 reference,sources=references(notes,())
                 try:
                     self.shared.request({"messages":[{"role":"user","content":prompt}]},port,reference=reference,sources=sources,style=style)
-                except Exception:
+                except Exception as exc:
                     if self.runtime.is_alive():raise
+                    self.journal.capture("engine",exc)
                     self.set_status("AI 엔진 중단 · 검증된 파일로 복구 중…")
                     self.bridge.stop()
                     with self.lock:self.pair_info=None
@@ -310,7 +322,9 @@ class BrowserApp:
             except Exception:lines.append("Git 작성자 미설정 · 사용자 이름 및 이메일 설정 필요")
             stage="쓰기 권한 모의 검사"
             lines.append(w.check_connection(interactive=login))
-        except Exception as exc:lines.append(stage+" 실패 · "+outbox.diagnose(exc))
+        except Exception as exc:
+            self.journal.capture("github-read" if stage!="쓰기 권한 모의 검사" else "github-push",exc)
+            lines.append(stage+" 실패 · "+outbox.diagnose(exc))
         message="\n".join(lines)
         with self.lock:self.github=message
         self.add_exchange(prompt,message);self.set_status("GitHub 점검 완료 · 기능개선 메뉴에서 결과 확인")
@@ -334,6 +348,7 @@ class BrowserApp:
             self.add_exchange("GitHub 동기화",self.github)
             self.set_status("GitHub 업로드 완료 · CI 결과를 확인하세요.")
         except Exception as exc:
+            self.journal.capture("github-push",exc)
             outbox.note_failure(self.root,ident,outbox.diagnose(exc))
             self.github="로컬 저장 유지 · "+outbox.diagnose(exc)
             self.set_status(self.github)
@@ -362,6 +377,18 @@ class BrowserApp:
         if action=="chat":
             self.chat(body.get("prompt"),body.get("mode","auto"),body.get("consent"),body.get("download"),body.get("use_notes",True) is True,body.get("style","normal"),body.get("offline") is True)
             return
+        if action=="browser-error":
+            now=time.monotonic()
+            if self.browser_error_at is None or now-self.browser_error_at>60:
+                self.journal.capture("web",RuntimeError("browser-ui"))
+                self.browser_error_at=now
+            return
+        if action=="share-errors":
+            if type(body.get("enabled"))!=bool:raise RequestError("설정 오류")
+            self.journal.enable(body["enabled"]);return
+        if action=="send-errors":
+            if body.get("confirmed") is not True:raise RequestError("로그 전송 선택 필요")
+            self.journal.tick(manual=True);return
         if action=="auto-develop":
             if self.busy or type(body.get("enabled")) is not bool:raise RequestError("설정 변경 불가",409)
             path=self.root/"review-before-save.enabled"
@@ -587,7 +614,9 @@ def serve(root,*,test_url_file=None,open_browser=True):
             window.protocol("WM_DELETE_WINDOW",close)
             def poll():
                 if app.quit.is_set():window.destroy()
-                else:window.after(250,poll)
+                else:
+                    app.journal.tick()
+                    window.after(1000,poll)
             window.after(250,poll)
             if open_browser:window.after(100,lambda:webbrowser.open(server.url))
             window.mainloop()

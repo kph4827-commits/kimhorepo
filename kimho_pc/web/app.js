@@ -180,6 +180,13 @@ function draw(s){
     if(s.preview){setText("preview-file",s.preview.goal+" · "+s.preview.file+" · "+s.preview.branch+" · 다음 대기 "+s.waiting+"건");setText("diff",s.preview.diff);setText("approve",s.preview.committed?"푸시 재시도":"승인 · 커밋 및 푸시");setText("change-summary",s.preview.file+" · "+(s.preview.committed?"커밋됨, 푸시 필요":"수정안 승인 대기"));}
     else setText("change-summary","검토 대기 중인 변경 없음");
   }
+  if(changed("journal",s.journal)){
+    const j=s.journal;
+    $("share-errors").checked=j.enabled;
+    $("send-errors").disabled=!j.count||j.busy;
+    setText("error-status","대기 "+j.count+"건 · "+j.message);
+    setText("error-events",j.events.map(e=>[e.utc,e.version,e.area,e.code,e.id].join(" · ")).join("\n")||"대기 기록 없음");
+  }
   if(changed("sent",s.sent)){
     const sent=$("sent-history");sent.replaceChildren();
     if(!s.sent.length)sent.append(node("p","아직 업로드한 항목이 없습니다.","small"));
@@ -338,3 +345,12 @@ $("direct-answers").onchange=()=>action({action:"direct-answers",enabled:$("dire
 
 $("auto-develop").onchange=()=>action({action:"auto-develop",enabled:$("auto-develop").checked});
 $("outbox-link").onclick=()=>{goPage("develop");$("outbox").scrollIntoView({block:"center"});};
+
+$("share-errors").onchange=()=>action({action:"share-errors",enabled:$("share-errors").checked});
+$("send-errors").onclick=()=>action({action:"send-errors",confirmed:true});
+
+function reportBrowserError(){
+  if(token&&!stopped)fetchJSON("/api/action",{action:"browser-error"}).catch(()=>{});
+}
+window.addEventListener("error",reportBrowserError);
+window.addEventListener("unhandledrejection",reportBrowserError);
