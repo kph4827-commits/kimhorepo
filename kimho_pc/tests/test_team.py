@@ -114,3 +114,30 @@ class TeamTests(unittest.TestCase):
             p.write_bytes(b"def search(q, provider=default):\n    return provider(q)\n")
             with self.assertRaisesRegex(ValueError,"provider"):
                 automatic_candidate(Path(d),rel,1,2,"def search(q, provider=default):\n    return default(q)")
+
+    def test_missing_module_reference(self):
+        from kimho_pc.devtools import check_globals
+        original="from math import isfinite\ndef ok(t): return isfinite(t)\n"
+        with self.assertRaisesRegex(ValueError,"math"):
+            check_globals(original,original.replace("return isfinite","return math.isfinite"),"test.py")
+        check_globals(original,"import math\ndef ok(t): return math.isfinite(t)\n","test.py")
+
+    def test_shot_time(self):
+        from video_engine.storyboard import Shot,shot_at
+        s=Shot("one",2)
+        self.assertEqual(shot_at([s],1),(s,1))
+        for t in (-1,float("inf"),float("nan")):
+            with self.assertRaises(ValueError):shot_at([s],t)
+
+    def test_targeted_message(self):
+        from kimho_pc.chat_development import message_patch
+        from kimho_pc.research import plan_for,pick_target
+        from kimho_pc.devtools import read_source,selection
+        root=Path(__file__).resolve().parents[2]
+        goal="스토리 시간 검증: ValueError 메시지 'Negative or non-finite time' → 'Time must be finite and nonnegative'"
+        rel,a,b=pick_target(root,plan_for(goal))
+        src=selection(read_source(root,rel),a,b)
+        change=message_patch(goal,src)
+        self.assertIn("Time must be finite and nonnegative",change)
+        automatic_candidate(root,rel,a,b,change)
+        with self.assertRaises(ValueError):message_patch(goal,change)

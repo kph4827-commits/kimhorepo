@@ -3,7 +3,7 @@ import ast, difflib, hashlib, re, tempfile, uuid
 from datetime import datetime,timezone
 from pathlib import Path
 from kimho_pc import outbox
-from kimho_pc.devtools import (git,git_blob,commit_source,BASE_REF,ALLOWED_FILES,managed_repo,
+from kimho_pc.devtools import (git,git_blob,check_globals,commit_source,BASE_REF,ALLOWED_FILES,managed_repo,
                                workspace_from_base,read_source,source_path,approved_origin)
 REF="refs/heads/kimho-pc-sync/live"
 SHA=re.compile("[0-9a-f]{64}")
@@ -79,7 +79,9 @@ def stage(root,w,row):
     diff="".join(difflib.unified_diff(old.splitlines(True),new.splitlines(True),fromfile="a/"+rel,tofile="b/"+rel))
     if not diff or diff!=row["diff"] or diff.encode()!=(folder/"change.patch").read_bytes():
         raise ValueError("저장한 패치와 소스가 다릅니다.")
-    merged=combine(read_source(w.root,rel),old,new)
+    current=read_source(w.root,rel)
+    merged=combine(current,old,new)
+    check_globals(current,merged,rel)
     compile(merged,rel,"exec")
     source_path(w.root,rel).write_bytes(merged.encode())
     git(w.root,"add","--",rel)

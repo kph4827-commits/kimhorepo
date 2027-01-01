@@ -294,7 +294,7 @@ class BrowserApp:
                         plus=sum(line.startswith("+") and not line.startswith("+++") for line in edit.diff.splitlines())
                         minus=sum(line.startswith("-") and not line.startswith("---") for line in edit.diff.splitlines())
                         origin=getattr(draft.workspace,"source","GitHub")
-                        kind="기본 규칙 수정안" if getattr(draft,"rule_based",False) else "AI 수정안"
+                        kind="오류 문구 변경" if getattr(draft,"direct_edit",False) else "기본 규칙 수정안" if getattr(draft,"rule_based",False) else "AI 수정안"
                         result=f"{index}. {task} · {kind} · {origin} · {libraries} · 웹 출처 {len(draft.research.sources)}개\n{edit.relative} · +{plus} / −{minus}줄 · 검사 통과 · {checkpoint}"
                     except Exception as exc:
                         self.journal.capture("development",exc)

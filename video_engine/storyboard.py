@@ -14,7 +14,7 @@ class Shot:
         if self.transition not in ("cut","fade","wipe"):raise ValueError("Invalid transition")
 
 def shot_at(shots,t):
-    if not math.isfinite(t) or t < 0:
+    if not isfinite(t) or t < 0:
         raise ValueError("Negative or non-finite time")
     start = 0
     for shot in shots:

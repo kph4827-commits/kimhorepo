@@ -1,6 +1,8 @@
 """Reviewable local source improvements; no generated code is executed locally."""
 from __future__ import annotations
 import ast
+import builtins
+import symtable
 import difflib
 import hashlib
 import os
@@ -130,10 +132,27 @@ def candidate(root,relative,first,last,replacement):
     if len(diff)>16000:raise ValueError("한 번에 더 작은 수정을 적용하세요.")
     return Candidate(relative,hashlib.sha256(original.encode()).hexdigest(),result,diff)
 
+def check_globals(before,after,filename):
+    """Detect new unresolved globals without executing project code."""
+    def missing(src):
+        module=symtable.symtable(src,filename,"exec")
+        known=set(dir(builtins))|{"__file__","__name__","__package__","__spec__","__loader__","__cached__"}
+        known.update(s.get_name() for s in module.get_symbols() if s.is_assigned() or s.is_imported() or s.is_namespace())
+        pending=[module]; names=set()
+        while pending:
+            scope=pending.pop()
+            names.update(s.get_name() for s in scope.get_symbols() if s.is_global() and s.is_referenced())
+            pending.extend(scope.get_children())
+        return names-known
+    unknown=missing(after)-missing(before)
+    if unknown:raise ValueError("정의되지 않은 이름: "+", ".join(sorted(unknown)))
+
 def automatic_candidate(root,relative,first,last,replacement):
     """Require the same function contract and only its body to change."""
     edit=candidate(root,relative,first,last,replacement)
-    original=ast.parse(read_source(root,relative))
+    source=read_source(root,relative)
+    check_globals(source,edit.result,relative)
+    original=ast.parse(source)
     changed=ast.parse(edit.result)
     kinds=(ast.FunctionDef,ast.AsyncFunctionDef)
     def selected(tree):

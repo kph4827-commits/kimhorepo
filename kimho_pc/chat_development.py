@@ -13,6 +13,26 @@ class Draft:
     valid: bool=False
     error: str=""
     attempts: int=0
+    direct_edit: bool=False
+
+def message_patch(goal,source):
+    """Handle an explicit exception text edit without generating a new function."""
+    import ast,re,textwrap
+    match=re.fullmatch(r"(?:[^:\n]{1,100}:\s*)?ValueError (?:message|메시지) '([^'\r\n]{1,180})' (?:→|->) '([^'\r\n]{1,180})'",goal.strip())
+    if not match:return None
+    before,after=match.groups()
+    clean=textwrap.dedent(source)
+    matches=[]
+    for node in ast.walk(ast.parse(clean)):
+        if not isinstance(node,ast.Raise) or not isinstance(node.exc,ast.Call):continue
+        call=node.exc
+        if not isinstance(call.func,ast.Name) or call.func.id!="ValueError" or len(call.args)!=1:continue
+        arg=call.args[0]
+        if isinstance(arg,ast.Constant) and arg.value==before:
+            matches.append(ast.get_source_segment(clean,arg))
+    if len(matches)!=1 or not matches[0] or source.count(matches[0])!=1:
+        raise ValueError("기존 오류 문구가 없거나 여러 곳에 있습니다. 수신한 파일을 확인하세요.")
+    return source.replace(matches[0],repr(after),1)
 
 def make_draft(app_root,plan:Plan,goal,port,relay,*,search=research,prepare=prepare_workspace,progress=lambda _:None,offline=False,allow_local=False):
     if not offline:progress("공식 문서 및 공개 웹 조사 중…")
@@ -40,6 +60,13 @@ def make_draft(app_root,plan:Plan,goal,port,relay,*,search=research,prepare=prep
                 progress("답변 품질 규칙 수정안 생성 및 함수 검사 중…")
                 automatic_candidate(draft.workspace.root,relative,first,last,replacement)
                 draft.replacement=replacement;draft.valid=True;draft.rule_based=True
+                return draft
+        if "ValueError " in goal:
+            from kimho_pc.devtools import read_source,selection
+            literal=message_patch(goal,selection(read_source(draft.workspace.root,relative),first,last))
+            if literal is not None:
+                automatic_candidate(draft.workspace.root,relative,first,last,literal)
+                draft.replacement=literal;draft.valid=True;draft.direct_edit=True
                 return draft
         for attempt in (1,2):
             draft.attempts=attempt
