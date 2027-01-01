@@ -29,7 +29,7 @@ from kimho_android.bridge.server import RenderQueue
 from kimho_pc.runtime import MODELS
 from kimho_pc.quality import goals_for,STYLES
 from kimho_pc import outbox,review_cache,batch_state,intent
-VERSION="0.2.7"
+VERSION="0.2.8"
 WEB_ROOT=Path(__file__).resolve().with_name("web")
 MAX_REQUEST=32*1024
 MODES={"auto","chat","web","develop"}
@@ -43,6 +43,7 @@ class BrowserApp:
         self.root=Path(root);self.root.mkdir(parents=True,exist_ok=True)
         self.runtime=runtime or LocalRuntime(self.root/"models")
         self.shared=shared or SharedChat();self.render=renderer or RenderQueue(self.root/"renders")
+        self.auto_develop=not (self.root/"review-before-save.enabled").exists()
         self.shared.direct_answers=(self.root/"direct-answers.enabled").is_file()
         self.bridge=PairingBridge();self.conversations=ConversationStore(self.root/"conversations.sqlite3")
         self.knowledge=KnowledgeStore(self.root/"knowledge.sqlite3")
@@ -106,7 +107,7 @@ class BrowserApp:
 
     def state(self):
         with self.lock:
-            return {"direct_answers":self.shared.direct_answers,"sent":list(self.sent),"remaining":list(self.remaining),"batch_active":self.batch_active,"paused":self.pause_requested,
+            return {"auto_develop":self.auto_develop,"direct_answers":self.shared.direct_answers,"sent":list(self.sent),"remaining":list(self.remaining),"batch_active":self.batch_active,"paused":self.pause_requested,
                     "batch_offline":self.batch_offline,"batch_warning":self.batch_warning,"failed_goals":list(self.failed_goals),"outbox":self.saved_changes,"version":VERSION,"profile":self.profile,"batch":list(self.batch),"waiting":len(self.queue),"busy":self.busy,"status":self.status,"progress":self.progress,
                     "pending":self.pending,"error":self.error,"engine":self.runtime.is_alive(),
                     "history":self.shared.snapshot(),"sources":list(self.sources),
@@ -139,28 +140,29 @@ class BrowserApp:
         prompt=prompt.strip()
         if mode not in MODES:raise RequestError("지원하지 않는 채팅 모드")
         detected,goal=intent.command(prompt,mode,self.shared.snapshot())
-        if detected=="develop" and mode in ("auto","chat") and self.approval:
+        automatic=detected=="develop" and self.auto_develop
+        if detected=="develop" and mode in ("auto","chat") and self.approval and not automatic:
             self.set_status("이미 생성한 수정안이 있습니다 · 검토 후 다음 작업을 실행하세요.")
             self.add_exchange(prompt,"기존 수정안 검토가 먼저 필요합니다. 새로 실행하지 않았습니다.\n"+self.preview["goal"]+" · "+self.preview["file"]+"\n아래 ‘수정안 검토’를 눌러 승인 또는 폐기하세요.")
             return
         if detected=="develop" and mode in ("auto","chat") and self.remaining and "계속" in prompt:
             goal="\n".join(self.remaining);offline=self.batch_offline
         rule_only=detected=="develop" and goal==intent.CHAT
-        if detected in ("web","develop","github_connect","github_status") and consent is not True and not (offline and detected=="develop"):
+        if detected in ("web","develop","github_connect","github_status") and consent is not True and not automatic and not (offline and detected=="develop"):
             if detected=="develop":
                 plans=goals_for(goal)
                 detail=f"공개 검색어: {', '.join(plan.query for _,plan in plans)}\nGitHub·위키백과·Python·NumPy·Pillow·OpenCV 공식 문서 및 kimhorepo 최신 소스를 조회합니다. 원본 소스는 변경하지 않습니다."
             elif detected=="web":detail=f"공개 검색어: {goal}\n위키백과와 GitHub에 검색어만 전송합니다. 개인정보를 포함하지 마세요."
             else:detail="공개 kimhorepo 소스/CI 조회 또는 기존 Git 자격증명을 이용한 푸시 모의 검사를 실행합니다."
             raise RequestError(detail,409,consent="public")
-        if detected in ("chat","develop") and not rule_only and not self.runtime.is_alive() and not self.model_cached() and download is not True:
+        if detected in ("chat","develop") and not rule_only and not automatic and not self.runtime.is_alive() and not self.model_cached() and download is not True:
             raise RequestError(self.download_message(),409,consent="download")
         if detected=="develop":
             plans=goals_for(goal)
             if len(goal)>500:raise RequestError("개선 목표는 500자까지 입력할 수 있습니다.")
             with self.lock:
                 if self.remaining and not self.busy and [x[0] for x in plans]!=self.remaining:raise RequestError("남은 목표를 이어서 실행하거나 기능개선에서 목록을 비우세요.",409)
-                if self.approval is not None:raise RequestError("기존 수정안을 먼저 승인 또는 폐기하세요.",409)
+                if self.approval is not None and not automatic:raise RequestError("기존 수정안을 먼저 승인 또는 폐기하세요.",409)
         if detected=="web" and not 1<=len(goal)<=200:raise RequestError("공개 검색어는 1~200자입니다.")
         def work():
             with self.lock:self.sources=[]
@@ -178,14 +180,14 @@ class BrowserApp:
                 else:self.add_exchange(prompt,answer)
                 self.set_status("공개 웹 조회 완료")
             elif detected=="develop":
-                results=[]
+                results=[];saved_count=0;reused=0;live_applied=False
                 with self.lock:
                     self.batch=[];self.batch_active=True
                     if not self.remaining:self.failed_goals=[]
                     self.remaining=[x[0] for x in plans]
                     self.batch_offline=offline
                     self.save_batch()
-                port=None if plans[0][0]==intent.CHAT else self.ensure_runtime()
+                port=None if automatic or plans[0][0]==intent.CHAT else self.ensure_runtime()
                 # Fetch one consistent upstream snapshot for the entire batch.
                 source_batch=outbox.BatchSource(offline)
                 for index,(task,plan) in enumerate(plans,1):
@@ -193,7 +195,11 @@ class BrowserApp:
                         if self.pause_requested:break
                     def progress(label):self.set_status(f"{index}/{len(plans)} · {label}")
                     try:
-                        if port is None and task!=intent.CHAT:port=self.ensure_runtime()
+                        if port is None and task!=intent.CHAT:
+                            if automatic and offline and not self.runtime.is_alive():
+                                self.set_status("오프라인 AI 준비 중…")
+                                port=self.runtime.start(self.download_progress,offline=True)
+                            else:port=self.ensure_runtime()
                         draft=make_draft(self.root,plan,task,port,local_chat,progress=progress,offline=offline,allow_local=True,prepare=source_batch)
                         with self.lock:
                             self.sources.extend(asdict(x) for x in draft.research.sources)
@@ -204,18 +210,35 @@ class BrowserApp:
                         libraries="로컬 전용" if offline else "참고 API · "+(", ".join(refs) or "문서 미확인")
                         if not draft.valid:raise ValueError(draft.error or "검증 실패")
                         edit=automatic_candidate(draft.workspace.root,*draft.target,draft.replacement)
-                        checkpoint="재시작 시 복원 가능"
-                        try:review_cache.remember(self.root,draft,edit,task)
-                        except (OSError,ValueError):checkpoint="이 세션에서만 검토 가능"
-                        item=(draft.workspace,edit,task)
-                        with self.lock:
-                            if self.approval:self.queue.append(item)
-                            else:self.activate(item)
+                        if automatic:
+                            progress("소스 검사 통과 · 내 PC에 저장 중…")
+                            record=outbox.duplicate(self.root,draft.workspace,edit)
+                            if record is None:
+                                record=outbox.save(self.root,draft.workspace,edit,automatic=True)
+                                saved_count+=1
+                                checkpoint="자동 저장 · "+("커밋 "+record["sha"][:12] if record["sha"] else "패치 "+record["id"])
+                            else:
+                                reused+=1
+                                checkpoint="기존 저장본 유지 · "+record["id"]
+                            with self.lock:self.saved_changes=outbox.pending(self.root)
+                            if getattr(draft,"rule_based",False):
+                                try:
+                                    (self.root/"direct-answers.enabled").touch(exist_ok=True)
+                                    self.shared.direct_answers=True;live_applied=True
+                                except OSError:checkpoint+=" · 답변 규칙 저장 실패"
+                        else:
+                            checkpoint="검토 대기 · 재시작 시 복원 가능"
+                            try:review_cache.remember(self.root,draft,edit,task)
+                            except (OSError,ValueError):checkpoint="이 세션에서만 검토 가능"
+                            item=(draft.workspace,edit,task)
+                            with self.lock:
+                                if self.approval:self.queue.append(item)
+                                else:self.activate(item)
                         plus=sum(line.startswith("+") and not line.startswith("+++") for line in edit.diff.splitlines())
                         minus=sum(line.startswith("-") and not line.startswith("---") for line in edit.diff.splitlines())
                         origin=getattr(draft.workspace,"source","GitHub")
                         kind="기본 규칙 수정안" if getattr(draft,"rule_based",False) else "AI 수정안"
-                        result=f"{index}. {task} · {kind} · {origin} · {libraries} · 웹 출처 {len(draft.research.sources)}개\n{edit.relative} · +{plus} / −{minus}줄 · 검사 통과, 검토 대기 · {checkpoint}"
+                        result=f"{index}. {task} · {kind} · {origin} · {libraries} · 웹 출처 {len(draft.research.sources)}개\n{edit.relative} · +{plus} / −{minus}줄 · 검사 통과 · {checkpoint}"
                     except Exception as exc:
                         with self.lock:self.failed_goals.append(task)
                         result=f"{index}. {task}\n개선안 생성 실패 · {str(exc)[:350]}"
@@ -223,11 +246,18 @@ class BrowserApp:
                     with self.lock:
                         self.batch=list(results);self.remaining.pop(0);self.save_batch()
                 summary=f"기능개선 실행 결과 · 수정안 {int(bool(self.approval))+len(self.queue)}건 · 이번 실패 {sum('개선안 생성 실패' in x for x in results)}건\n\n"+"\n\n".join(results)
+                if automatic:
+                    summary=f"기능개선 실행 결과 · 로컬 저장 {saved_count}건 · 중복 {reused}건 · 실패 {sum('개선안 생성 실패' in x for x in results)}건\n\n"+"\n\n".join(results)
+                    if live_applied:summary+="\n내장 핵심 답변 규칙 적용 완료 · 다음 질문부터 사용합니다."
+                    summary+="\n생성 코드는 실행하거나 업로드하지 않았습니다. 기능개선 → 업로드 대기에서 확인하세요."
                 if "예약" in prompt:summary+="\n이번 작업만 실행했습니다. 반복 예약은 시작하지 않았습니다."
-                if self.approval and self.preview["goal"]==intent.CHAT:summary+="\n응답 규칙은 ‘이 PC 답변에 적용’으로 다음 질문부터 사용할 수 있습니다. 소스 승인은 별도입니다."
+                if not automatic and self.approval and self.preview["goal"]==intent.CHAT:summary+="\n응답 규칙은 ‘이 PC 답변에 적용’으로 다음 질문부터 사용할 수 있습니다. 소스 승인은 별도입니다."
                 if self.remaining:summary+=f"\n남은 목표 {len(self.remaining)}건 · 검토 후 기능개선에서 이어서 실행하세요."
-                if self.approval:summary+="\n\n기능개선 · GitHub에서 변경을 순서대로 검토하세요. 각 수정안은 별도 브랜치로 관리됩니다."
+                if self.approval and not automatic:summary+="\n\n기능개선 · GitHub에서 변경을 순서대로 검토하세요. 각 수정안은 별도 브랜치로 관리됩니다."
                 self.add_exchange(prompt,summary)
+                if automatic and not self.remaining:
+                    self.set_status(f"자동 개발 완료 · 저장 {saved_count}건 · 중복 {reused}건 · 실패 {sum('개선안 생성 실패' in x for x in results)}건")
+                    return
                 self.set_status("일시중지 · 남은 목표 "+str(len(self.remaining))+"건" if self.remaining else "수정안 검토 필요 · 승인 전 미적용" if self.approval else "수정안 생성 실패 · 원본 변경 없음")
             elif detected=="github_connect":
                 self.connect_github(prompt)
@@ -331,6 +361,14 @@ class BrowserApp:
         action=body.get("action")
         if action=="chat":
             self.chat(body.get("prompt"),body.get("mode","auto"),body.get("consent"),body.get("download"),body.get("use_notes",True) is True,body.get("style","normal"),body.get("offline") is True)
+            return
+        if action=="auto-develop":
+            if self.busy or type(body.get("enabled")) is not bool:raise RequestError("설정 변경 불가",409)
+            path=self.root/"review-before-save.enabled"
+            if body["enabled"]:path.unlink(missing_ok=True)
+            else:path.touch(exist_ok=True)
+            self.auto_develop=body["enabled"]
+            self.status="자동 개발 · 검사 후 로컬 저장" if self.auto_develop else "검토 후 저장 모드"
             return
         if action=="direct-answers":
             if self.busy or type(body.get("enabled")) is not bool:raise RequestError("설정 변경 불가",409)

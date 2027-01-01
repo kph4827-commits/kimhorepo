@@ -56,7 +56,7 @@ function setMode(next){
   document.querySelectorAll(".mode").forEach(b=>b.classList.toggle("selected",b.dataset.mode===mode));
   const text={auto:"메시지를 입력하세요…",chat:"AI에게 질문하세요…",web:"공개 자료에서 찾을 검색어를 입력하세요…",develop:"개선할 기능을 구체적으로 입력하세요…"};
   $("prompt").placeholder=text[mode];
-  setText("composer-help",mode==="web"?"공개 웹 API에 검색어만 전송합니다. 출처를 함께 표시합니다.":mode==="develop"?"공개 기술 자료 조사 → 소스 수정안 생성 → 사용자 승인 후 GitHub 동기화": "첫 메시지를 보내면 필요한 무료 AI 모델을 준비합니다. Enter 전송 · Shift+Enter 줄바꿈");
+  setText("composer-help",mode==="web"?"공개 웹 API에 검색어만 전송합니다. 출처를 함께 표시합니다.":mode==="develop"?"기능개선 설정에 따라 로컬 자동 저장 또는 검토 후 저장 · GitHub 전송은 별도": "첫 메시지를 보내면 필요한 무료 AI 모델을 준비합니다. Enter 전송 · Shift+Enter 줄바꿈");
 }
 function updateControls(){
   const busy=!state || state.busy || localAction;
@@ -104,19 +104,22 @@ function allowedLink(value){
 }
 function draw(s){
   state=s;
+  $("auto-develop").checked=s.auto_develop;$("auto-develop").disabled=s.busy;
+  hide("outbox-link",!s.outbox.length);
+  setText("outbox-link","업로드 대기 "+s.outbox.length+"건 보기");
   $("profile").value=s.profile;$("profile").disabled=s.busy;
   const remaining=s.remaining||[], failed=s.failed_goals||[];
   hide("batch-tools",!(s.batch_active||remaining.length||failed.length||s.batch_warning));
   hide("pause-batch",!s.batch_active);$("pause-batch").disabled=!!s.paused;
   setText("pause-batch",s.paused?"중지 요청됨":"현재 항목 후 멈춤");
   hide("resume-batch",s.batch_active||!remaining.length);
-  $("resume-batch").disabled=s.busy||!!s.preview;
+  $("resume-batch").disabled=s.busy||(!s.auto_develop&&!!s.preview);
   hide("clear-batch",s.batch_active||!(remaining.length||failed.length));$("clear-batch").disabled=s.busy;
   setText("batch-info",[
     (s.batch_active?"처리 중 포함 ":"남은 목표 ")+remaining.length+"건 · 실패 "+failed.length+"건",
     ...remaining.map(x=>"• "+x),...failed.map(x=>"실패 · "+x),
     s.paused?"현재 항목이 끝나면 멈춥니다.":"",
-    !s.batch_active&&remaining.length?(s.preview?"기존 수정안 검토 후 이어서 실행할 수 있습니다.":"재개 시 소스를 새로 준비합니다. "+(s.batch_offline?"로컬 전용":"웹 조사 사용")):"",
+    !s.batch_active&&remaining.length?(s.preview&&!s.auto_develop?"기존 수정안 검토 후 이어서 실행할 수 있습니다.":"재개 시 소스를 새로 준비합니다. "+(s.batch_offline?"로컬 전용":"웹 조사 사용")):"",
     s.batch_warning].filter(Boolean).join("\n"));
   hide("failed-goals",!failed.length||!!remaining.length);
   hide("chat-review",!s.preview);
@@ -192,7 +195,7 @@ function draw(s){
     if(!s.outbox.length)list.append(node("p","대기 중인 변경 없음"));
     for(const item of s.outbox){
       const card=node("details",undefined,"note-card");
-      card.append(node("summary",item.file+" · "+(item.sha?"커밋 "+item.sha.slice(0,12):"Git 패치")+" · "+item.id),node("pre",item.diff,"diff"));
+      card.append(node("summary",(item.automatic?"자동 저장 · ":"")+item.file+" · "+(item.sha?"커밋 "+item.sha.slice(0,12):"Git 패치")+" · "+item.id),node("pre",item.diff,"diff"));
       if(item.reason)card.append(node("p",(item.attempts?"전송 실패 "+item.attempts+"회 · ":"")+item.reason));
       const btn=node("button","이 변경 GitHub에 올리기","primary");
       btn.onclick=()=>{if(confirm("검토한 변경을 GitHub 공개 전용 브랜치에 업로드할까요?"))action({action:"sync",id:item.id,diff:item.diff,confirmed:true});};
@@ -332,3 +335,6 @@ $("resume-batch").onclick=()=>{if(state?.remaining.length)action({action:"chat",
 $("chat-open-review").onclick=()=>goPage("develop");
 $("apply-rule").onclick=()=>action({action:"direct-answers",enabled:!state.direct_answers});
 $("direct-answers").onchange=()=>action({action:"direct-answers",enabled:$("direct-answers").checked});
+
+$("auto-develop").onchange=()=>action({action:"auto-develop",enabled:$("auto-develop").checked});
+$("outbox-link").onclick=()=>{goPage("develop");$("outbox").scrollIntoView({block:"center"});};

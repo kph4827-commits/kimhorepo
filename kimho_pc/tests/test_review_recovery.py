@@ -39,6 +39,7 @@ class Recovery(unittest.TestCase):
         self.assertEqual(cache.restore(self.root),([],1))
     def test_retry_scope(self):
         app=BrowserApp(self.root);self.addCleanup(app.close)
+        app.auto_develop=False
         with patch.object(app,"ensure_runtime",side_effect=RuntimeError("forced")):
             app.action(dict(action="chat",prompt="채팅 응대",mode="develop",offline=True,download=True,consent=True,style="detail"))
             app.worker.join(5)

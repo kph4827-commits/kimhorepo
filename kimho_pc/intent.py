@@ -7,7 +7,11 @@ DEFAULT=CHAT+"\n대화 맥락에서 마지막 정정 우선 반영\n웹검색 �
 def compact(value):
     return re.sub(r"\s+","",value.casefold()).rstrip(".!~ㅋㅎ")
 def command(prompt,mode,history):
-    if mode in ("web","develop"):return mode,prompt
+    if mode=="web":return mode,prompt
+    if mode=="develop":
+        if not re.search(r"[\n;；]",prompt) and re.search(r"기능\s*개선|채팅답변 품질 향상",prompt):
+            return mode,target(prompt)
+        return mode,prompt
     value=compact(prompt)
     if value.startswith(("/개선","/기능개선","기능개선:","기능개선：","소스개선:")):
         kind,goal=classify(prompt)
@@ -30,6 +34,7 @@ def command(prompt,mode,history):
 
 def target(prompt):
     value=compact(prompt)
+    if value in ("채팅답변품질향상","채팅답변품질개선","채팅품질개선"):return CHAT
     if re.fullmatch(r"(?:응)?(?:채팅|대화|chat|쳇팅|채팅창)(?:기능)?(?:좀)?(?:개선|고도화|업그레이드|강화)(?:좀)?(?:해줘|해주세요|해봐|해|진행|실행|부탁해)?",value):return CHAT
     try:plan_for(prompt)
     except ValueError:return DEFAULT

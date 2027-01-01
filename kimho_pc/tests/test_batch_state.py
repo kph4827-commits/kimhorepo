@@ -10,7 +10,7 @@ class BatchTests(unittest.TestCase):
         d=tempfile.TemporaryDirectory();self.addCleanup(d.cleanup);self.root=Path(d.name)
     def app(self):
         app=BrowserApp(self.root);self.addCleanup(app.close)
-        app.ensure_runtime=Mock(return_value=1)
+        app.ensure_runtime=Mock(return_value=1);app.runtime.is_alive=Mock(return_value=True)
         return app
     def test_pause_restart_resume(self):
         app=self.app();started=threading.Event();finish=threading.Event();calls=[]
@@ -34,7 +34,7 @@ class BatchTests(unittest.TestCase):
             self.assertFalse((self.root/"unfinished.json").exists())
     def test_reconsent(self):
         batch_state.write(self.root,["영상 2"],[],False)
-        app=self.app()
+        app=self.app();app.auto_develop=False
         with self.assertRaises(RequestError) as err:app.action(dict(action="chat",mode="develop",prompt="영상 2"))
         self.assertEqual(err.exception.extra["consent"],"public")
         app.ensure_runtime.assert_not_called()

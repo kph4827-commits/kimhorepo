@@ -1,4 +1,4 @@
-# Kimho AI PC 0.2.7
+# Kimho AI PC 0.2.8
 Windows 10/11 x64 portable companion to Kimho AI Local 0.2.0 (Galaxy S24).
 No paid API; local Qwen3-0.6B Q4_K_M with llama.cpp CPU runtime. First start downloads
 ~425 MB from the pinned official repositories, validates SHA-256, and runs inference
@@ -235,3 +235,6 @@ Use 현재 항목 후 멈춤 while generating multiple improvements. The current
 
 ## 0.2.7 Korean commands
 In chat or auto mode, 채팅 기능개선좀 해줘 creates a reviewable quality.py edit using a built-in rule without requiring a model. Online research still requires consent. 이 PC 답변에 적용 enables the same built-in instruction in the live process on the next turn. The toggle persists and can be disabled in 기능개선. No generated code runs locally. Approving a source edit, uploading and rebuilding are separate steps. General immediate requests plan three focused goals, with AI drafts for the remaining tasks. No recurring job is created by these commands.
+
+## 0.2.8 Automatic local development
+Enabled by default in the browser interface. For development commands only, the app looks up preset public keywords and library pages, fetches the configured repository and prepares the selected free model when necessary (initial download about 425 MB or 2.53 GB). Local-only development skips web research and uses cached models. Valid source edits are written to a separate Git branch or saved as a patch. A pending identical patch for the same base revision is reused. Built-in chat guidance is activated on a matching rule edit. Generated code is never executed by this process. Check the diff before manually publishing. Uncheck 자동 개발 to restore review-before-save mode. Existing pending reviews are retained.

@@ -193,7 +193,7 @@ class Workspace:
         git(self.root,"diff","--check","--",edit.relative)
         git(self.root,"add","--",edit.relative)
         if git(self.root,"diff","--cached","--name-only")!=edit.relative:raise ValueError("승인한 파일 외의 변경이 있습니다.")
-        git(self.root,"commit","--no-gpg-sign","-m","Kimho AI reviewed improvement: "+edit.relative)
+        git(self.root,"commit","--no-gpg-sign","-m","Kimho AI improvement draft: "+edit.relative)
         self.committed=git(self.root,"rev-parse","HEAD")
         return self.committed
 

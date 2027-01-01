@@ -87,7 +87,16 @@ def pending(root):
         except (ValueError,OSError,KeyError,TypeError):continue
     return rows
 
-def save(root,w,edit):
+def duplicate(root,w,edit):
+    for row in pending(root):
+        if row.get("base")!=w.base or row["file"]!=edit.relative or row["diff"]!=edit.diff:continue
+        try:
+            folder=path_for(root,row["id"])
+            if (folder/"change.patch").read_bytes()==edit.diff.encode() and read_source(folder,edit.relative)==edit.result:return row
+        except (OSError,ValueError):pass
+    return None
+
+def save(root,w,edit,*,automatic=False):
     w_id=w.branch.split("/")[-1];folder=path_for(root,w_id)
     folder.mkdir(parents=True,exist_ok=True)
     if not BRANCH_RE.fullmatch(w.branch) or edit.relative not in ALLOWED_FILES:raise ValueError("저장 대상 오류")
@@ -97,7 +106,7 @@ def save(root,w,edit):
     if original==edit.result:raise ValueError("변경 없음")
     (folder/"change.patch").write_bytes(edit.diff.encode())
     path=folder/edit.relative;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(edit.result.encode())
-    row=dict(id=w_id,branch=w.branch,base=w.base,file=edit.relative,sha=None,state="patch",diff=edit.diff,source=getattr(w,"source","GitHub"))
+    row=dict(id=w_id,automatic=automatic,branch=w.branch,base=w.base,file=edit.relative,sha=None,state="patch",diff=edit.diff,source=getattr(w,"source","GitHub"))
     if getattr(w,"reason",None):row["reason"]=w.reason
     persist(folder,row)
     if git_exe() and (w.root/".git").exists():

@@ -22,7 +22,7 @@ class QualityTests(unittest.TestCase):
         with self.assertRaises(ValueError):goals_for(";".join("영상 "+str(i) for i in range(11)))
     def test_batch(self):
         with tempfile.TemporaryDirectory() as tmp:
-            app=BrowserApp(tmp);app.runtime.is_alive=Mock(return_value=True)
+            app=BrowserApp(tmp);app.auto_develop=False;app.runtime.is_alive=Mock(return_value=True)
             def draft(*args,**kwargs):
                 task=args[2];root=Path(tmp)/task
                 path=root/"video_engine/storyboard.py";path.parent.mkdir(parents=True)
