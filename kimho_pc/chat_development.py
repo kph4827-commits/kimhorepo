@@ -1,8 +1,8 @@
 """One-shot web research -> isolated source -> draft; never automatically publishes."""
 from __future__ import annotations
 from dataclasses import dataclass
-from kimho_pc.research import Plan,Research,research,pick_target,prompt_reference,source_text
-from kimho_pc.devtools import Workspace,prepare_workspace,propose,candidate
+from kimho_pc.research import Plan,Research,research,pick_target,prompt_reference,source_text,DOCS
+from kimho_pc.devtools import Workspace,prepare_workspace,propose,automatic_candidate
 
 @dataclass
 class Draft:
@@ -12,20 +12,30 @@ class Draft:
     replacement: str=""
     valid: bool=False
     error: str=""
+    attempts: int=0
 
-def make_draft(app_root,plan:Plan,goal,port,relay,*,search=research,prepare=prepare_workspace):
-    found=search(plan.query,technical=True)
+def make_draft(app_root,plan:Plan,goal,port,relay,*,search=research,prepare=prepare_workspace,progress=lambda _:None):
+    progress("공식 문서 및 공개 웹 조사 중…")
+    found=search(plan.query,technical=True,document=DOCS.get(plan.relative))
     draft=Draft(found)
     if not found.sources:
         draft.error="공개 웹 자료를 확보하지 못했습니다. 자동 수정안을 중단했습니다."
         return draft
     try:
+        progress("GitHub 최신 소스 및 별도 작업공간 준비 중…")
         draft.workspace=prepare(app_root)
         draft.target=pick_target(draft.workspace.root,plan)
         relative,first,last=draft.target
-        draft.replacement=propose(draft.workspace.root,relative,first,last,goal,port,relay,prompt_reference(found))
-        candidate(draft.workspace.root,relative,first,last,draft.replacement)
-        draft.valid=True
+        for attempt in (1,2):
+            draft.attempts=attempt
+            progress(f"로컬 AI 코드 생성 및 검사 {attempt}/2…")
+            try:
+                draft.replacement=propose(draft.workspace.root,relative,first,last,goal,port,relay,prompt_reference(found),draft.error)
+                automatic_candidate(draft.workspace.root,relative,first,last,draft.replacement)
+                draft.valid=True;draft.error=""
+                break
+            except (SyntaxError,ValueError) as exc:
+                draft.error=str(exc)[:1200]
     except Exception as exc:
         draft.error=str(exc)[:1200]
     return draft
@@ -36,6 +46,7 @@ def report(draft):
     if draft.target:
         path,first,last=draft.target
         text+=f"\n개선 대상: {path}, {first}~{last}줄"
-    if draft.valid:text+="\n문법 및 변경 범위 검사 통과. 소스 수정안은 아직 미적용이며, 사용자 검토·승인이 필요합니다."
+    if draft.attempts:text+=f"\nAI 수정안 시도: {draft.attempts}회"
+    if draft.valid:text+="\n문법·함수 계약·변경 범위 검사 통과. 소스 수정안은 아직 미적용이며, 사용자 검토·승인이 필요합니다."
     elif draft.error:text+="\n개선안 자동 검사 실패/중단: "+draft.error+"\n자동 커밋·푸시는 실행하지 않았습니다."
     return text[:16000]

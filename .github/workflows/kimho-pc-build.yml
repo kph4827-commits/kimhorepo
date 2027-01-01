@@ -41,6 +41,9 @@ jobs:
         continue-on-error: true
         timeout-minutes: 2
         run: python -c "from kimho_pc.research import research; r=research('video quality',technical=True); assert any(x.kind=='GitHub' for x in r.sources); assert any(x.kind=='GitHub README' for x in r.sources); print('Live GitHub research and README lookup passed')"
+      - name: Verify live official technical docs and CI status
+        timeout-minutes: 2
+        run: python -c "from kimho_pc.research import read_document,DOCS; from kimho_pc.github_sync import ci_status; r=read_document(DOCS['video_engine/quality_gate.py']); assert r.kind=='공식 기술 문서' and len(r.excerpt)>45; print('Live official documentation lookup passed'); s=ci_status('a6b1e7f299e73d03192ccaf4b9a183bcf7ddc52bf638fde76b5fe0af78bafb03'); assert '/actions/runs/' in s; print('Live GitHub commit CI lookup passed')"
       - name: Verify public GitHub development worktree (read only)
         timeout-minutes: 4
         run: python -c "import tempfile; from pathlib import Path; from kimho_pc.devtools import prepare_workspace, read_source; d=tempfile.TemporaryDirectory(); w=prepare_workspace(Path(d.name)); assert w.branch.startswith('kimho-pc-improve/') and read_source(w.root,'kimho_pc/knowledge.py'); print('Live GitHub isolated worktree passed'); d.cleanup()"
@@ -106,6 +109,7 @@ jobs:
           if (-not (Select-String -Path $env:KIMHO_SELF_TEST_LOG -SimpleMatch "Packaged HTTPS provisioning and local AI self-test passed" -Quiet)) { throw "AI self-test completion not verified" }
           if (-not (Select-String -Path $env:KIMHO_SELF_TEST_LOG -SimpleMatch "Packaged offline recovery self-test passed" -Quiet)) { throw "Offline AI recovery not verified" }
           if (-not (Select-String -Path $env:KIMHO_SELF_TEST_LOG -SimpleMatch "Packaged local research-aware draft safety self-test passed" -Quiet)) { throw "Local research-aware draft not verified" }
+          if (-not (Select-String -Path $env:KIMHO_SELF_TEST_LOG -SimpleMatch "Packaged live research GitHub and local AI draft self-test passed" -Quiet)) { throw "Integrated research-to-draft not verified" }
       - uses: actions/upload-artifact@v4
         with:
           name: kimho-ai-pc-windows
@@ -113,8 +117,8 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  publish-v015:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/mobile/kimho-ai-s24-20261227' && github.event.head_commit.message == 'Kimho AI PC 0.1.5 chat research and source development'
+  publish-v016:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/mobile/kimho-ai-s24-20261227' && github.event.head_commit.message == 'Kimho AI PC 0.1.6 end-to-end research and GitHub validation'
     needs: windows-x64
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -135,6 +139,6 @@ jobs:
           cd release
           test -s Kimho_AI_PC.exe
           sha256sum Kimho_AI_PC.exe > SHA256SUMS.txt
-          printf 'Kimho AI PC v0.1.5 Windows x64 prerelease.\n\n- Chat commands for public Wikipedia and MIT-licensed GitHub repository research, README excerpts, source citations and research-aware local AI code drafts in an isolated worktree. Approved changes only are committed and pushed to dedicated branches.\n- Retains offline recovery, verified updates, knowledge retrieval, Wikipedia lookup, S24 pairing and video preview. No paid API, automatic merge or model training.\n- Uses the existing S24 pairing and video preview. No schedule changes.\n- Install/repair Microsoft Visual C++ x64 when requested: https://aka.ms/vc14/vc_redist.x64.exe .\n- Unsigned test executable. Verify SHA256SUMS.txt. Not tested on the end user physical PC.\n\nSource: %s\nWindows build: %s/%s/actions/runs/%s\n' "$GITHUB_SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" > release-notes.md
-          gh release create kimho-ai-pc-v0.1.5 Kimho_AI_PC.exe SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Kimho AI PC v0.1.5 (Windows x64)" --notes-file release-notes.md --prerelease
-          gh release view kimho-ai-pc-v0.1.5 --repo "$GITHUB_REPOSITORY" --json url,assets
+          printf 'Kimho AI PC v0.1.6 Windows x64 prerelease.\n\n- Chat-driven public GitHub, Wikipedia and official documentation lookup, live source retrieval, validated local AI drafts with one retry, GitHub dry-run connection checks and exact commit CI results. Approved changes only are committed and pushed to dedicated branches.\n- Retains offline recovery, verified updates, knowledge retrieval, Wikipedia lookup, S24 pairing and video preview. No paid API, automatic merge or model training.\n- Uses the existing S24 pairing and video preview. No schedule changes.\n- Install/repair Microsoft Visual C++ x64 when requested: https://aka.ms/vc14/vc_redist.x64.exe .\n- Unsigned test executable. Verify SHA256SUMS.txt. Not tested on the end user physical PC.\n\nSource: %s\nWindows build: %s/%s/actions/runs/%s\n' "$GITHUB_SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" > release-notes.md
+          gh release create kimho-ai-pc-v0.1.6 Kimho_AI_PC.exe SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Kimho AI PC v0.1.6 (Windows x64)" --notes-file release-notes.md --prerelease
+          gh release view kimho-ai-pc-v0.1.6 --repo "$GITHUB_REPOSITORY" --json url,assets

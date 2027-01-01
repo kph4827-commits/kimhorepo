@@ -1,4 +1,4 @@
-# Kimho AI PC 0.1.5
+# Kimho AI PC 0.1.6
 Windows 10/11 x64 portable companion to Kimho AI Local 0.2.0 (Galaxy S24).
 No paid API; local Qwen3-0.6B Q4_K_M with llama.cpp CPU runtime. First start downloads
 ~425 MB from the pinned official repositories, validates SHA-256, and runs inference
@@ -139,3 +139,29 @@ Developer build (Windows): pip install -r kimho_pc/requirements.txt, python -m u
 discover -s kimho_pc/tests -v, python kimho_pc/desktop.py. See CI build workflow.
 Third-party components follow their own licenses; model and runtime are separately
 downloaded from their official locations.
+
+
+## 0.1.6 chat-first development and GitHub checks
+- In chat enter **기능개선: 영상 품질 개선** (or a specific camera, storyboard,
+  interpolation, knowledge, conversation, UI, diagnostic or test request).
+  After confirmation the PC retrieves public GitHub/Wikipedia results and a
+  fixed official technical documentation page, prepares the real latest
+  source in an isolated worktree, then generates a local AI draft.
+  Progress is visible; invalid syntax or changed function contract triggers
+  one bounded retry. The app blocks invalid automatic drafts and requires
+  exact diff review before commit/push. Syntax/contract checks do not prove
+  correctness or safety; inspect generated code before approving.
+- **/github 연결** (or the source developer panel) verifies public source
+  access and a non-writing Git push dry-run using your existing credentials.
+  A dry-run is not a guarantee of future write permissions. If it fails,
+  install current Git for Windows and authorize GitHub in Git Credential
+  Manager separately. Configure your own Git name/email. No token collection.
+- **/github 상태** shows actual public Actions run statuses for the current
+  workspace commit, or the last successful push after restarting the app.
+  No runs means unknown, not success. Approved commits only use a dedicated
+  improvement branch; failed drafts never modify source automatically.
+- Browsing uses supported public sources only, not an unrestricted web
+  browser or website control. Research excerpts are untrusted data, not
+  commands. No private chat transcript or source is sent to the docs/search
+  APIs in development mode. No unattended self-installation, automatic merge,
+  model weight training, or scheduling.

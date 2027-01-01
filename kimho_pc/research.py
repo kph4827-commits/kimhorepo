@@ -6,6 +6,7 @@ import re
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
+from html.parser import HTMLParser
 from kimho_pc.knowledge import lookup_wikipedia
 from kimho_pc.runtime import public_tls_context
 
@@ -38,7 +39,7 @@ def open_public(request,timeout):
 
 def get_json(path,opener=open_public):
     if not (path.startswith("/search/repositories?") or re.fullmatch(r"/repos/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/readme",path)):raise ValueError("허용되지 않은 API 경로")
-    request=urllib.request.Request(API+path,headers={"User-Agent":"KimhoAI-PC/0.1.5","Accept":"application/vnd.github+json","Accept-Encoding":"identity"})
+    request=urllib.request.Request(API+path,headers={"User-Agent":"KimhoAI-PC/0.1.6","Accept":"application/vnd.github+json","Accept-Encoding":"identity"})
     with opener(request,15) as response:raw=response.read(MAX_JSON+1)
     if len(raw)>MAX_JSON:raise ValueError("웹 응답 크기 초과")
     obj=json.loads(raw)
@@ -89,10 +90,61 @@ def read_readme(source,opener=open_public):
     value=clean(value,450)
     return Source(source.title+" README",value or source.excerpt,source.url+"#readme","GitHub README",source.license)
 
-def research(query,*,technical=False,wiki=lookup_wikipedia,github=github_search,readme=read_readme):
+# Fixed documentation routes: never follow URLs or instructions found in pages.
+DOCS={
+    "video_engine/camera.py":"https://docs.python.org/3/library/math.html",
+    "video_engine/storyboard.py":"https://docs.python.org/3/library/dataclasses.html",
+    "video_engine/interpolation.py":"https://numpy.org/doc/stable/reference/generated/numpy.mean.html",
+    "video_engine/quality_gate.py":"https://numpy.org/doc/stable/reference/generated/numpy.mean.html",
+    "kimho_pc/knowledge.py":"https://docs.python.org/3/library/sqlite3.html",
+    "kimho_pc/conversations.py":"https://docs.python.org/3/library/sqlite3.html",
+    "kimho_pc/desktop.py":"https://docs.python.org/3/library/tkinter.html",
+    "kimho_pc/diagnostics.py":"https://docs.python.org/3/library/logging.html",
+    "kimho_pc/tests/test_knowledge.py":"https://docs.python.org/3/library/unittest.html",
+}
+MAX_HTML=2*1024*1024
+
+class Paragraphs(HTMLParser):
+    """Extract visible prose, not scripts, menus, code blocks or links."""
+    ignored={"script","style","nav","header","footer","pre","noscript","svg","aside"}
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.blocked=[];self.capture=False;self.parts=[];self.rows=[]
+    def handle_starttag(self,tag,attrs):
+        if tag in self.ignored:self.blocked.append(tag)
+        elif tag=="p" and not self.blocked:self.capture=True;self.parts=[]
+    def handle_endtag(self,tag):
+        if self.blocked:
+            if self.blocked[-1]==tag:self.blocked.pop()
+            return
+        if tag=="p" and self.capture:
+            row=clean("".join(self.parts),350)
+            if len(row)>=45 and len(self.rows)<30:self.rows.append(row)
+            self.capture=False;self.parts=[]
+    def handle_data(self,data):
+        if self.capture and not self.blocked and len(self.parts)<100:self.parts.append(data[:1000])
+
+def open_document(request,timeout):
+    if request.full_url not in DOCS.values():raise ValueError("허용되지 않은 기술 문서")
+    return urllib.request.build_opener(StopRedirect(),urllib.request.HTTPSHandler(context=public_tls_context())).open(request,timeout=timeout)
+
+def read_document(url,opener=open_document):
+    if url not in DOCS.values():raise ValueError("허용되지 않은 기술 문서")
+    req=urllib.request.Request(url,headers={"User-Agent":"KimhoAI-PC/0.1.6","Accept":"text/html","Accept-Encoding":"identity"})
+    with opener(req,15) as response:
+        raw=response.read(MAX_HTML+1)
+    if len(raw)>MAX_HTML:raise ValueError("기술 문서 크기 초과")
+    parser=Paragraphs();parser.feed(raw.decode("utf-8",errors="replace"));parser.close()
+    if not parser.rows:raise ValueError("문서 본문 없음")
+    return Source(urllib.parse.urlsplit(url).path.rsplit("/",1)[-1].removesuffix(".html")," ".join(parser.rows)[:600],url,"공식 기술 문서")
+
+def research(query,*,technical=False,wiki=lookup_wikipedia,github=github_search,readme=read_readme,document=None,read_doc=read_document):
     query=query.strip()
     if not 1<=len(query)<=200:raise ValueError("검색어는 1~200자입니다.")
     sources=[];errors=[]
+    if document:
+        try:sources.append(read_doc(document))
+        except Exception:errors.append("공식 기술 문서 조회 실패")
     # One GitHub search + at most one README; no login/API token.
     try:
         if technical:
@@ -119,7 +171,9 @@ def source_text(result):
 
 def prompt_reference(result):
     # Small, bounded metadata and README excerpts. No arbitrary URLs or code execution.
-    return "\n".join(f"[{s.kind} {s.license}] {s.title}: {s.excerpt[:230]} ({s.url})" for s in result.sources[:4])[:1050]
+    rank={"공식 기술 문서":0,"GitHub README":1,"GitHub":2,"위키백과":3}
+    ordered=sorted(result.sources,key=lambda s:rank.get(s.kind,4))
+    return "\n".join(f"[{s.kind} {s.license}] {s.title}: {s.excerpt[:230]} ({s.url})" for s in ordered[:4])[:1050]
 
 @dataclass(frozen=True)
 class Plan:
@@ -148,6 +202,8 @@ def plan_for(goal):
 
 def classify(prompt):
     value=prompt.strip()
+    if value.casefold() in ("/github 연결","github 연결 확인","깃허브 연결 확인"):return "github_connect",value
+    if value.casefold() in ("/github 상태","github 상태","깃허브 상태","github 테스트 결과"):return "github_status",value
     for prefix in ("/웹검색","/웹","웹검색:","웹검색：","웹브라우징:","인터넷검색:"):
         if value.startswith(prefix):return "web",value[len(prefix):].strip()
     for prefix in ("/기능개선","/개선","기능개선:","기능개선：","소스개선:"):
@@ -165,5 +221,5 @@ def pick_target(root,plan):
     if not ranges:raise ValueError("자동 선택 가능한 작은 함수가 없습니다. 소스 개발 메뉴에서 범위를 선택하세요.")
     for wanted in plan.preferred:
         for name,first,last in ranges:
-            if wanted in name.split(" · ",1)[0]:return plan.relative,first,last
+            if wanted==name.split(" · ",1)[0] or (wanted.endswith("_") and name.startswith(wanted)):return plan.relative,first,last
     return plan.relative,ranges[0][1],ranges[0][2]

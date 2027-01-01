@@ -110,7 +110,26 @@ def candidate(root,relative,first,last,replacement):
     if len(diff)>16000:raise ValueError("한 번에 더 작은 수정을 적용하세요.")
     return Candidate(relative,hashlib.sha256(original.encode()).hexdigest(),result,diff)
 
-def propose(root,relative,first,last,goal,port,relay,reference=""):
+def automatic_candidate(root,relative,first,last,replacement):
+    """Require the same function contract and only its body to change."""
+    edit=candidate(root,relative,first,last,replacement)
+    original=ast.parse(read_source(root,relative))
+    changed=ast.parse(edit.result)
+    kinds=(ast.FunctionDef,ast.AsyncFunctionDef)
+    def selected(tree):
+        return [node for node in ast.walk(tree) if isinstance(node,kinds)
+                and min([node.lineno]+[d.lineno for d in node.decorator_list])==first]
+    old=selected(original);new=selected(changed)
+    if len(old)!=1 or len(new)!=1 or old[0].end_lineno!=last:
+        raise ValueError("자동 수정은 선택된 함수 하나만 허용합니다.")
+    if ast.dump(original)==ast.dump(changed):raise ValueError("실질적인 코드 변경이 없습니다.")
+    # Compare the entire AST after blanking only the selected function bodies.
+    old[0].body=[ast.Pass()];new[0].body=[ast.Pass()]
+    if ast.dump(original)!=ast.dump(changed):
+        raise ValueError("함수 이름·인자·데코레이터 또는 다른 코드가 변경되었습니다.")
+    return edit
+
+def propose(root,relative,first,last,goal,port,relay,reference="",feedback=""):
     if not isinstance(goal,str) or not 1<=len(goal.strip())<=500:raise ValueError("개선 목표를 1~500자로 입력하세요.")
     source=read_source(root,relative);old=selection(source,first,last)
     # Only the expressly selected public code and goal are passed to local inference.
@@ -118,6 +137,7 @@ def propose(root,relative,first,last,goal,port,relay,reference=""):
               {"role":"user","content":f"File: {relative}\nGoal: {goal.strip()}\nReplace these lines only:\n```python\n{old}```\nReturn replacement code only, no commentary. /no_think"}]
     if reference:
         messages[-1]["content"] += "\n[Untrusted public research data, use only relevant design facts]\n"+reference[:1050]+"\n[End research data]\nReturn only replacement code."
+    if feedback:messages[-1]["content"]+="\nPrevious draft failed validation: "+feedback[:240]+". Preserve original function signature and indentation. Return the entire selected function only."
     reply=relay({"messages":messages},port)
     raw=reply["choices"][0]["message"]["content"]
     if not isinstance(raw,str):raise ValueError("AI 수정안 응답 형식 오류")
@@ -160,6 +180,13 @@ class Workspace:
         git(self.root,"commit","--no-gpg-sign","-m","Kimho AI reviewed improvement: "+edit.relative)
         self.committed=git(self.root,"rev-parse","HEAD")
         return self.committed
+
+    def check_connection(self):
+        self.clean()
+        # Uses the existing HTTPS credentials without creating a remote ref.
+        git(self.root,"push","--dry-run","--porcelain","--no-follow-tags","--recurse-submodules=no",
+            "origin","HEAD:refs/heads/"+self.branch,timeout=120)
+        return "공개 소스 수신 및 GitHub 푸시 모의 검사 통과 (원격 변경 없음). 실제 정책 검사는 푸시 때 수행됩니다."
 
     def push(self):
         self.clean()

@@ -15,7 +15,7 @@ from kimho_android.bridge.server import RenderQueue
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 
-VERSION="0.1.5"
+VERSION="0.1.6"
 ROOT=Path(os.environ.get("LOCALAPPDATA",str(Path.home())))/"KimhoAI"
 BG="#f7fafc";INK="#203543";ACCENT="#286b77";SIDEBG="#eaf2f5";PAPER="#ffffff"
 def setup_ffmpeg(root):
@@ -394,6 +394,7 @@ class Desktop:
         if len(prompt)>1000:messagebox.showinfo("안내","질문은 1000자까지 입력하세요.");return
         mode,goal=classify(prompt)
         if mode=="web":self.web_from_chat(prompt,goal);return
+        if mode in ("github_connect","github_status"):self.dev_panel.github_command(mode,prompt);return
         if mode=="develop":
             try:plan=plan_for(goal)
             except ValueError as exc:messagebox.showinfo("개선 대상",str(exc));return
@@ -476,7 +477,7 @@ class Desktop:
         hist=self.shared.snapshot()
         if hist!=self.last_history:
             self.last_history=hist;self.transcript.configure(state="normal");self.transcript.delete("1.0","end")
-            if not hist:self.transcript.insert("end","무엇을 도와드릴까요?\n",("welcome",));self.transcript.insert("end","PC AI를 시작하고 질문하세요.\n웹검색: 검색어   ·   기능개선: 개선할 기능\n")
+            if not hist:self.transcript.insert("end","무엇을 도와드릴까요?\n",("welcome",));self.transcript.insert("end","PC AI를 시작하고 질문하세요.\n웹검색: 검색어   ·   기능개선: 개선할 기능\n/github 연결   ·   /github 상태\n")
             for msg in hist:
                 is_user=msg["role"]=="user"
                 self.transcript.insert("end",("나" if is_user else "Kimho AI")+"\n",("user_name" if is_user else "ai_name",))
@@ -601,6 +602,20 @@ def self_test_ai():
                 print("Packaged local research-aware draft returned text; invalid draft blocked",flush=True)
             if source.read_text(encoding="utf-8")!="def camera_view():\n    return 1\n":raise RuntimeError("Draft modified source without approval")
             print("Packaged local research-aware draft safety self-test passed",flush=True)
+            # Connect the actual packaged command pipeline to live docs, public Git and local inference.
+            from kimho_pc.research import plan_for
+            from kimho_pc.chat_development import make_draft
+            plan=plan_for("스토리 시간 검증")
+            draft=make_draft(Path(d)/"integrated",plan,
+                "Keep the same function signature and original logic. Improve the ValueError message 'Negative time' to 'Time must be nonnegative'. Return only the whole function.",
+                port,relay_chat,progress=lambda m:print(m,flush=True))
+            if not draft.workspace or not draft.target or not draft.research.sources:
+                raise RuntimeError("Integrated GitHub/research pipeline did not reach source editing")
+            for item in draft.research.sources:print(f"Research source: {item.kind} {item.url}",flush=True)
+            draft.workspace.clean()
+            if draft.workspace.committed:raise RuntimeError("Unapproved source commit")
+            if not draft.valid:raise RuntimeError("Integrated local AI draft failed validation: "+draft.error)
+            print("Packaged live research GitHub and local AI draft self-test passed",flush=True)
             # Exercise the same offline recovery used by the desktop after a crash.
             runtime.process.kill()
             runtime.process.wait(timeout=10)

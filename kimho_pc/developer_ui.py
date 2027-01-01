@@ -8,6 +8,8 @@ from pathlib import Path
 from kimho_pc.devtools import ALLOWED_FILES,prepare_workspace,read_source,selection,candidate,propose,function_ranges
 from kimho_android.bridge.server import relay_chat
 from kimho_pc.chat_development import make_draft,report
+from kimho_pc.research import DOCS
+from kimho_pc.github_sync import ci_status,SHA
 
 class DeveloperPanel:
     def __init__(self, host, parent, app_root):
@@ -21,6 +23,9 @@ class DeveloperPanel:
         self.open_folder=ttk.Button(row,text="작업 폴더",command=self.open_worktree,state="disabled");self.open_folder.pack(side="left")
         self.retry=ttk.Button(row,text="푸시 재시도",command=self.retry_push,state="disabled");self.retry.pack(side="right")
         self.compare=ttk.Button(row,text="GitHub 변경 보기",command=lambda:self.compare_url and webbrowser.open(self.compare_url),state="disabled");self.compare.pack(side="right",padx=5)
+        sync=ttk.Frame(parent);sync.pack(fill="x",pady=(3,0))
+        self.connect=ttk.Button(sync,text="GitHub 연결 확인",command=lambda:self.github_command("github_connect","GitHub 연결 확인"));self.connect.pack(side="left")
+        self.check=ttk.Button(sync,text="CI 테스트 결과",command=lambda:self.github_command("github_status","GitHub 테스트 결과"));self.check.pack(side="left",padx=5)
         ttk.Label(parent,textvariable=self.state,wraplength=760).pack(anchor="w",pady=4)
         row=ttk.Frame(parent);row.pack(fill="x",pady=3)
         self.file=ttk.Combobox(row,values=ALLOWED_FILES,state="readonly",width=38);self.file.set(ALLOWED_FILES[0]);self.file.pack(side="left",fill="x",expand=True)
@@ -51,7 +56,7 @@ class DeveloperPanel:
     def set_busy(self,busy):
         self.busy=busy
         state="disabled" if busy else "normal"
-        self.prepare.configure(state=state);self.select_repo.configure(state=state)
+        self.prepare.configure(state=state);self.select_repo.configure(state=state);self.connect.configure(state=state);self.check.configure(state=state)
         self.file.configure(state="disabled" if busy else "readonly");self.function.configure(state="disabled" if busy else "readonly")
         can_edit=not busy and self.workspace is not None and not self.workspace.committed
         for widget in (self.view,self.generate,self.preview):
@@ -109,14 +114,16 @@ class DeveloperPanel:
         if self.host.starting or not self.host.runtime.is_alive():
             messagebox.showinfo("AI 준비","기능개선에는 로컬 AI가 필요합니다. 먼저 PC AI 시작을 누르세요.");return
         if not 1<=len(goal)<=500:messagebox.showinfo("개선 목표","개선 목표는 1~500자로 입력하세요.");return
-        if not messagebox.askokcancel("채팅 기반 기능개선",f"전송할 공개 검색어: {plan.query}\n조회처: GitHub 공개 저장소·README, 위키백과\n대상: {plan.relative}\n최신 kimhorepo를 별도 작업공간에 수신하고 로컬 AI 수정안을 만듭니다. 기존 작업은 보관하며 커밋·푸시는 별도 승인합니다. 계속할까요?"):
+        if not messagebox.askokcancel("채팅 기반 기능개선",f"전송할 공개 검색어: {plan.query}\n조회처: GitHub 공개 저장소·README, 위키백과, 공식 기술 문서\n공식 문서: {DOCS.get(plan.relative,'없음')}\n대상: {plan.relative}\n최신 kimhorepo를 별도 작업공간에 수신하고 로컬 AI 수정안을 만듭니다. 기존 작업은 보관하며 커밋·푸시는 별도 승인합니다. 계속할까요?"):
             return
         self.set_busy(True);self.host.dev_inference=True;self.host.send_button.configure(state="disabled")
         self.state.set("웹 조사 → GitHub 소스 수신 → AI 수정안 생성 중…")
         self.host.status.set("웹 조사 및 소스 분석 중 · 커밋 전 검토 필요")
         port=self.host.runtime.port
         def work():
-            draft=make_draft(self.root,plan,goal,port,relay_chat)
+            def progress(label):
+                self.host.events.put((lambda value,err:self.host.status.set(value),label,None))
+            draft=make_draft(self.root,plan,goal,port,relay_chat,progress=progress)
             self.host.shared.append_tool_exchange(prompt,report(draft))
             return draft
         def done(draft,err):
@@ -137,7 +144,7 @@ class DeveloperPanel:
                     if bounds==(first,last):self.function.set(name);break
                 self.replacement.delete("1.0","end");self.replacement.insert("1.0",draft.replacement)
                 self.goal.delete(0,"end");self.goal.insert(0,goal)
-            self.state.set("웹 조사 완료 · "+("문법 검사 통과, 승인 전 미적용" if draft.valid else "수정안 확인 필요: "+draft.error))
+            self.state.set("웹 조사 완료 · "+("문법·함수 계약 검사 통과, 승인 전 미적용" if draft.valid else "수정안 확인 필요: "+draft.error))
             self.host.status.set("웹 조사 결과는 AI 대화에 저장됨 · "+("검토 필요" if draft.valid else "자동 적용 중단"))
             if draft.valid:self.preview_edit()
         self.host.run(work,done)
@@ -185,16 +192,58 @@ class DeveloperPanel:
         workspace=self.workspace;self.set_busy(True);self.state.set("승인한 변경 커밋 및 전용 브랜치 동기화 중…")
         def work():
             workspace.apply_commit(edit)
-            return workspace.push()
+            return self.push_and_record(workspace)
         self.host.run(work,self.pushed)
     def retry_push(self):
         if self.busy or not self.workspace or not self.workspace.committed:return
         if not messagebox.askyesno("푸시 재시도","이전에 승인 및 커밋한 변경만 GitHub 전용 브랜치에 다시 푸시합니다."):return
         workspace=self.workspace;self.set_busy(True)
-        self.host.run(workspace.push,self.pushed)
+        self.host.run(lambda:self.push_and_record(workspace),self.pushed)
+    def push_and_record(self,workspace):
+        result=workspace.push()
+        try:(self.root/"last-github-sync.txt").write_text(workspace.committed,encoding="ascii")
+        except OSError:pass
+        return result
+    def github_command(self,mode,prompt):
+        if self.busy or self.host.sending or self.host.dev_inference:return
+        workspace=self.workspace
+        if mode=="github_status":
+            sha=(workspace.committed or workspace.base) if workspace else ""
+            if not sha:
+                try:sha=(self.root/"last-github-sync.txt").read_text(encoding="ascii").strip()
+                except OSError:pass
+            if not SHA.fullmatch(sha):
+                messagebox.showinfo("GitHub 상태","먼저 GitHub 연결 확인 또는 기능개선을 실행하세요.");return
+            if not messagebox.askokcancel("CI 상태","공개 kimhorepo의 선택한 커밋에 대한 GitHub Actions 결과를 조회합니다."):return
+        else:
+            if not messagebox.askokcancel("GitHub 연결","kimhorepo 공개 소스와 전용 브랜치에 대한 푸시 모의 검사를 실행합니다. 원격 소스는 변경하지 않습니다. 기존 Git 로그인 정보만 사용합니다."):return
+        self.set_busy(True);self.host.dev_inference=True;self.host.send_button.configure(state="disabled")
+        self.host.status.set("GitHub 연결 또는 CI 조회 중…")
+        def work():
+            current=workspace
+            try:
+                if mode=="github_connect":
+                    if not current:current=prepare_workspace(self.root)
+                    try:answer=current.check_connection()
+                    except Exception:
+                        answer="공개 GitHub 소스 수신 성공. 푸시 모의 검사 실패: Git for Windows의 GitHub 로그인/권한 또는 네트워크를 확인하세요. 원격 변경 없음."
+                else:answer=ci_status(sha)
+            except Exception:answer="GitHub 조회 실패: 네트워크, Git 설치 및 호출 한도를 확인하세요. 성공으로 간주하지 않습니다."
+            self.host.shared.append_tool_exchange(prompt,answer)
+            return current,answer
+        def done(result,err):
+            self.host.dev_inference=False;self.host.send_button.configure(state="normal");self.set_busy(False)
+            if err:self.host.status.set("GitHub 조회 실패");return
+            current,answer=result
+            if current and current is not self.workspace:
+                self.workspace=current;self.compare_url=None;self.set_busy(False);self.show_source()
+            if self.host.draft.get("1.0","end").strip()==prompt:self.host.draft.delete("1.0","end")
+            self.state.set(answer[:1000]);self.host.status.set("GitHub 결과를 대화에 표시했습니다.");self.host.open_page(self.host.chat_tab)
+        self.host.run(work,done)
     def pushed(self,result,err):
         if err:
             self.state.set("작업 실패: "+err+"\n작업 폴더는 보관됩니다. Git 로그인/작성자 설정 및 변경 내용을 확인하세요.")
         else:
             self.compare_url=result;self.state.set("GitHub 동기화 완료 · 자동 병합되지 않음 · CI 확인 필요")
+            self.host.shared.append_tool_exchange("승인한 변경 GitHub 동기화","GitHub 전용 브랜치 푸시 완료. CI 테스트 통과 여부는 아직 확인하지 않았습니다.\n커밋: "+self.workspace.committed+"\n"+result+"\n채팅에서 /github 상태 를 입력해 실제 테스트 결과를 확인하세요.")
         self.set_busy(False)
