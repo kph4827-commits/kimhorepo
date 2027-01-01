@@ -61,6 +61,7 @@ def goals_for(goal):
 
 def repeated_answer(answer):
     if "```" in answer:return False
+    if re.fullmatch(r"(?:네[,! ]*)?[^.!?\n]{0,55}(?:개선|수정|진행|처리|도와드릴|실행)\s*(?:할)?\s*수\s*있습니다[.! ]*",answer.strip()):return True
     lines=[s.strip() for s in answer.splitlines() if len(s.strip())>=12]
     if len(lines)>=3 and len(set(lines))*2<len(lines):return True
     return bool(re.search(r"(.{20,160}?)\s*(?:\1\s*){2,}",answer[:5000]))

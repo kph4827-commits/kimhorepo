@@ -95,3 +95,38 @@ def aliases(old,current,new):
             lines[line]=lines[line][:start]+value+lines[line][end:]
         return b"".join(lines).decode()
     return rewrite(old),rewrite(new)
+
+def merge_expressions(current,old,new):
+    """Compose independent literal changes in the same expression, preserving live formatting."""
+    trees=[ast.parse(src) for src in (old,current,new)]
+    edits=[]
+    def same(x,y):
+        return isinstance(x,ast.AST) and isinstance(y,ast.AST) and ast.dump(x)==ast.dump(y)
+    def walk(base,live,draft):
+        if same(base,draft) or same(live,draft):return
+        if type(base)!=type(live) or type(base)!=type(draft):raise ValueError
+        if isinstance(base,ast.JoinedStr):raise ValueError
+        if isinstance(base,ast.Constant):
+            if not same(base,live) or type(base.value)!=type(draft.value):raise ValueError
+            if live.lineno!=live.end_lineno or draft.lineno!=draft.end_lineno:raise ValueError
+            edits.append((live.lineno-1,live.col_offset,live.end_col_offset,ast.get_source_segment(new,draft).encode()))
+        elif isinstance(base,ast.AST):
+            for field in base._fields:walk(getattr(base,field),getattr(live,field),getattr(draft,field))
+        elif isinstance(base,list):
+            if len(base)!=len(live) or len(base)!=len(draft):raise ValueError
+            for members in zip(base,live,draft):walk(*members)
+        elif base!=draft or base!=live:raise ValueError
+    try:walk(*trees)
+    except ValueError:return None
+    if not edits:return None
+    # Do not discard a simultaneous local comment or formatting change.
+    import io,tokenize
+    def comments(text):
+        return [(t.start[0],t.string) for t in tokenize.generate_tokens(io.StringIO(text).readline) if t.type==tokenize.COMMENT]
+    if comments(old)!=comments(new):return None
+    lines=current.encode().splitlines(True)
+    for n,a,b,value in sorted(edits,reverse=True):
+        lines[n]=lines[n][:a]+value+lines[n][b:]
+    result=b"".join(lines).decode()
+    compile(result,"<merged>","exec")
+    return result

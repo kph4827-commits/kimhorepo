@@ -7,7 +7,7 @@ from cryptography.hazmat.primitives import hashes,serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 from kimho_android.bridge.server import DeviceAuth,Gateway
-from kimho_pc.inference import local_chat,ChatError,answer_text
+from kimho_pc.inference import local_chat,ChatError,TransportError,answer_text
 from kimho_android.bridge.firewall import IngressPolicy,private_ipv4
 
 from kimho_pc.quality import guidance,recent,repeated_answer
@@ -54,13 +54,14 @@ class SharedChat:
             try:
                 reply=self._relay({"messages":context},port)
                 answer=answer_text(reply["choices"][0]["message"]["content"])
+            except TransportError:raise
             except ChatError:
                 minimal=[context[0],context[-1]]
                 reply=self._relay({"messages":minimal},port)
                 answer=answer_text(reply["choices"][0]["message"]["content"])
             with self._lock:
                 previous=self._history[-1]["content"].split("\n\n참고 자료 (자동 첨부):")[0] if self._history else ""
-            echo=len(answer)>48 and answer==previous and "반복" not in prompt and "그대로" not in prompt
+            echo=len(answer)>14 and answer==previous and "반복" not in prompt and "그대로" not in prompt
             if repeated_answer(answer) or echo:
                 retry=[dict(m) for m in context[-3:] if m["role"]!="system"]
                 if retry[0]["role"]=="assistant":retry=retry[1:]

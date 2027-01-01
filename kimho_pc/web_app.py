@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 from kimho_pc.runtime import provisioning_lock, LocalRuntime, ENGINE_SIZE, MODEL_SIZE, VC_REDIST_URL
 from kimho_pc.shared import SharedChat, PairingBridge
 from kimho_pc.conversations import ConversationStore
-from kimho_pc.inference import local_chat
+from kimho_pc.inference import local_chat,TransportError
 from kimho_pc.research import classify, plan_for, research, source_text, prompt_reference, DOCS
 from kimho_pc.chat_development import make_draft, report
 from kimho_pc.devtools import prepare_workspace, automatic_candidate
@@ -30,7 +30,7 @@ from kimho_pc.runtime import MODELS,limits,check_capacity
 from kimho_pc.quality import goals_for,STYLES
 from kimho_pc import outbox,review_cache,batch_state,intent,error_log
 from kimho_pc import team,handoff,areas
-VERSION="0.8.0"
+VERSION="0.9.0"
 WEB_ROOT=Path(__file__).resolve().with_name("web")
 MAX_REQUEST=192*1024
 MODES={"auto","chat","web","develop"}
@@ -68,6 +68,10 @@ class BrowserApp:
         self.runtime.profile=self.profile
         self.pair_info=None;self.diagnostic="아직 점검하지 않았습니다.";self.release=None
         self.quit=threading.Event();self.worker=None
+        self.engine_guard=threading.Lock()
+        self.cold_flag=self.root/"keep-hot.disabled"
+        self.warming=False;self.next_health=0;self.failures=0;self.restarts=0
+        self.health_note="자동 점검 대기"
         try:
             cached=(self.root/"last-github-sync.txt").read_text(encoding="ascii").strip()
             if SHA.fullmatch(cached):self.last_sync=cached
@@ -100,18 +104,57 @@ class BrowserApp:
         except OSError:return False
 
     def download_progress(self,name,n,total):
+        if self.quit.is_set():raise RuntimeError("종료 요청")
         if total==1:
             self.set_status("AI 엔진 시작 중…" if n else name+"…")
             return
         self.set_status(f"{name}: {n/1e6:.1f}/{total/1e6:.1f} MB",min(100,round(n*100/total)) if total else None)
         if name=="AI 모델" and n==total:self.set_status("AI 모델 준비 완료 · 엔진 시작 중…")
 
-    def ensure_runtime(self):
-        if self.runtime.is_alive():return self.runtime.port
-        self.set_status("로컬 AI 준비 중…")
-        self.bridge.stop()
-        with self.lock:self.pair_info=None
-        return self.runtime.start(self.download_progress)
+    def responsive(self):
+        return self.runtime.is_alive() and getattr(self.runtime,"healthy",lambda:True)()
+
+    def ensure_runtime(self,offline=False,force=False):
+        with self.engine_guard:
+            if self.quit.is_set():raise RuntimeError("종료 요청")
+            if not force and self.responsive():return self.runtime.port
+            recovering=force or self.runtime.is_alive()
+            self.set_status("로컬 AI 준비 중…")
+            self.bridge.stop()
+            with self.lock:self.pair_info=None
+            port=self.runtime.start(self.download_progress,offline=True) if offline else self.runtime.start(self.download_progress)
+            if recovering:self.restarts+=1
+            self.health_note="연결 확인";self.failures=0
+            return port
+
+    def tick_engine(self):
+        if (self.busy or self.warming or self.quit.is_set() or self.pair_info or
+            time.monotonic()<self.next_health or self.cold_flag.exists()):return
+        self.next_health=time.monotonic()+25
+        if not self.runtime.is_alive() and not self.model_cached():return
+        self.warming=True
+        def monitor():
+            try:
+                with self.engine_guard:
+                    if self.busy or self.quit.is_set() or self.pair_info:return
+                    if self.responsive():
+                        self.health_note="정상";self.failures=0;return
+                    if self.runtime.is_alive() and self.responsive():return
+                    if self.busy or self.cold_flag.exists():return
+                    recovering=self.health_note not in ("자동 점검 대기","준비 중") or self.runtime.is_alive()
+                    def progress(name,n,total):
+                        if self.quit.is_set() or self.cold_flag.exists():raise RuntimeError("종료 요청")
+                        self.health_note=name
+                    self.health_note="준비 중"
+                    self.runtime.start(progress,offline=True)
+                    self.restarts+=int(recovering);self.failures=0;self.health_note="정상"
+            except Exception as exc:
+                self.failures+=1
+                self.health_note="자동 준비 실패 · "+str(exc)[:130]
+                self.next_health=time.monotonic()+min(900,30*2**min(5,self.failures))
+            finally:self.warming=False
+        self.monitor=threading.Thread(target=monitor,daemon=True)
+        self.monitor.start()
 
     def bundle(self,rows):
         # Bind one confirmation to the exact review queue and local patches displayed.
@@ -151,7 +194,7 @@ class BrowserApp:
                     self.reported_videos.add(item.get("id"))
                     self.journal.capture("video",RuntimeError(item.get("error","")))
             capacity={key:limits(self.root/"models",key) for key in ("large","max")}
-            return {"capacity":capacity,"repair":self.repair_flag.exists(),"bundle":self.bundle(self.saved_changes),"active_profile":getattr(self.runtime,"active_profile",None),"reading":self.reading,"watch":self.watch_flag.exists(),"read_notice":self.read_notice,"catalog":self.catalog,"targets":list(areas.TARGETS),"team":self.team_status,"auto_sync":self.sync_flag.exists(),"auto_launch":self.boot_flag.exists(),"bulk":intent.BULK,"journal":self.journal.state(),"auto_develop":self.auto_develop,"direct_answers":self.shared.direct_answers,"sent":list(self.sent),"remaining":list(self.remaining),"batch_active":self.batch_active,"paused":self.pause_requested,
+            return {"warming":self.warming,"keep_hot":not self.cold_flag.exists(),"health_note":self.health_note,"restarts":self.restarts,"capacity":capacity,"repair":self.repair_flag.exists(),"bundle":self.bundle(self.saved_changes),"active_profile":getattr(self.runtime,"active_profile",None),"reading":self.reading,"watch":self.watch_flag.exists(),"read_notice":self.read_notice,"catalog":self.catalog,"targets":list(areas.TARGETS),"team":self.team_status,"auto_sync":self.sync_flag.exists(),"auto_launch":self.boot_flag.exists(),"bulk":intent.BULK,"journal":self.journal.state(),"auto_develop":self.auto_develop,"direct_answers":self.shared.direct_answers,"sent":list(self.sent),"remaining":list(self.remaining),"batch_active":self.batch_active,"paused":self.pause_requested,
                     "batch_offline":self.batch_offline,"batch_warning":self.batch_warning,"failed_goals":list(self.failed_goals),"outbox":self.saved_changes,"version":VERSION,"profile":self.profile,"batch":list(self.batch),"waiting":len(self.queue),"busy":self.busy,"status":self.status,"progress":self.progress,
                     "pending":self.pending,"error":self.error,"engine":self.runtime.is_alive(),
                     "history":self.shared.snapshot(),"sources":list(self.sources),
@@ -187,6 +230,13 @@ class BrowserApp:
         prompt=prompt.strip()
         if mode not in MODES:raise RequestError("지원하지 않는 채팅 모드")
         detected,goal=intent.command(prompt,mode,self.shared.snapshot())
+        if detected=="engine_status":
+            def report_engine():
+                status="준비 중" if self.warming else ("정상 응답" if self.responsive() else "연결 대기")
+                self.add_exchange(prompt,f"AI 엔진 {status} · 선택 모델 {self.profile} · 실행 모델 {getattr(self.runtime,'active_profile',None) if self.runtime.is_alive() else '없음'} · 이번 실행 중 복구 {self.restarts}회")
+                self.set_status("AI 엔진 상태 확인 완료")
+            self.run("엔진 확인 중…",report_engine,prompt)
+            return
         automatic=detected=="develop" and self.auto_develop
         if detected=="develop" and mode in ("auto","chat") and self.approval and not automatic:
             self.set_status("이미 생성한 수정안이 있습니다 · 검토 후 다음 작업을 실행하세요.")
@@ -242,10 +292,10 @@ class BrowserApp:
                         if self.pause_requested:break
                     def progress(label):self.set_status(f"{index}/{len(plans)} · {label}",round((index-1)*100/len(plans)))
                     try:
-                        if port is None and task!=intent.CHAT:
+                        if (port is None or not self.runtime.is_alive()) and task!=intent.CHAT:
                             if automatic and offline and not self.runtime.is_alive():
                                 self.set_status("오프라인 AI 준비 중…")
-                                port=self.runtime.start(self.download_progress,offline=True)
+                                port=self.ensure_runtime(offline=True)
                             else:port=self.ensure_runtime()
                         draft=make_draft(self.root,plan,task,port,local_chat,progress=progress,offline=offline,allow_local=True,prepare=source_batch)
                         if draft.workspace and not offline and not getattr(draft.workspace,"notice","") and draft.workspace.base!=self.catalog.get("sha"):
@@ -334,12 +384,10 @@ class BrowserApp:
                 try:
                     self.shared.request({"messages":[{"role":"user","content":prompt}]},port,style=style)
                 except Exception as exc:
-                    if self.runtime.is_alive():raise
+                    if not isinstance(exc,TransportError) and self.responsive():raise
                     self.journal.capture("engine",exc)
                     self.set_status("AI 엔진 중단 · 검증된 파일로 복구 중…")
-                    self.bridge.stop()
-                    with self.lock:self.pair_info=None
-                    port=self.runtime.start(self.download_progress,offline=True)
+                    port=self.ensure_runtime(offline=True,force=True)
                     self.shared.request({"messages":[{"role":"user","content":prompt}]},port,style=style)
                 self.set_status("AI 답변 완료")
         self.run("요청 처리 중…",work,prompt,dict(action="chat",mode=mode,prompt=prompt,style=style,offline=offline))
@@ -393,7 +441,7 @@ class BrowserApp:
         if not self.runtime.is_alive() and not self.model_cached():
             raise team.Conflict("로컬 모델을 먼저 준비한 후 전체 병합을 다시 눌러 주세요.")
         port=self.ensure_runtime()
-        return propose(root,rel,a,b,"Apply the intended change in the reference diff to the latest function. Keep all upstream changes. Fix validation errors with the smallest edit.",port,local_chat,delta,problem)
+        return propose(root,rel,a,b,"Apply the intended change in the reference diff to the latest function. Keep all upstream changes. Fix validation errors with the smallest edit.",port,local_chat,delta,problem,repair=True)
 
     def integrate(self,rows,failed=0):
         self.set_status("공유 소스 수신 · 전체 프로젝트에 변경 통합 중")
@@ -521,6 +569,12 @@ class BrowserApp:
     def dispatch(self,body):
         if not isinstance(body,dict):raise RequestError("잘못된 요청")
         action=body.get("action")
+        if action=="keep-hot":
+            if type(body.get("enabled")) is not bool:raise RequestError("설정 오류")
+            if body["enabled"]:self.cold_flag.unlink(missing_ok=True)
+            else:self.cold_flag.touch()
+            self.next_health=0
+            return
         if action=="chat":
             self.chat(body.get("prompt"),body.get("mode","auto"),body.get("consent"),body.get("download"),body.get("style","normal"),body.get("offline") is True)
             return
@@ -625,7 +679,7 @@ class BrowserApp:
             if new not in MODELS or body.get("confirmed") is not True:raise RequestError("모델 선택 승인 필요")
             def switch():
                 check_capacity(self.root/"models",new)
-                self.bridge.stop();self.runtime.stop()
+                with self.engine_guard:self.bridge.stop();self.runtime.stop()
                 with self.lock:
                     self.pair_info=None;self.profile=new;self.runtime.profile=new
                     (self.root/"model-profile.txt").write_text(new,encoding="ascii")
@@ -699,7 +753,9 @@ class BrowserApp:
         if type(value) is not int or value<1:raise RequestError("항목 ID 오류")
         return value
     def close(self):
-        self.bridge.stop();self.runtime.stop();self.render.close()
+        self.quit.set()
+        with self.engine_guard:self.bridge.stop();self.runtime.stop()
+        self.render.close()
 
 class LocalServer(ThreadingHTTPServer):
     daemon_threads=True
@@ -806,7 +862,7 @@ def serve(root,*,test_url_file=None,open_browser=True):
             def poll():
                 if app.quit.is_set():window.destroy()
                 else:
-                    app.journal.tick();app.tick_team();app.tick_sources()
+                    app.journal.tick();app.tick_team();app.tick_sources();app.tick_engine()
                     window.after(1000,poll)
             window.after(250,poll)
             def open_session():

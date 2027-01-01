@@ -1,4 +1,5 @@
 """Shared PC integration ref. Only validated outbox files enter the index."""
+import time, random
 import ast, difflib, hashlib, re, tempfile, uuid
 from datetime import datetime,timezone
 from pathlib import Path
@@ -74,6 +75,9 @@ def combine(current,old,new):
         try:return git(p,"merge-file","-p","current","old","new",raw=True).replace("\r\n","\n")
         except RuntimeError as e:
             value=align.disjoint(current,old,new)
+            if value is not None:return value
+            try:value=align.merge_expressions(current,old,new)
+            except (ValueError,SyntaxError):value=None
             if value is not None:return value
             raise Conflict("같은 줄을 수정했습니다. 로컬 원본을 보존했습니다.") from e
 
@@ -192,6 +196,11 @@ def reconcile(root,rel,old,new,current,repair):
     original=function_text(old,before)
     latest=function_text(current,active)
     if after and ast.dump(active)==ast.dump(after):return current,False
+    if after:
+        try:composed=align.merge_expressions(latest,original,intended)
+        except (SyntaxError,ValueError):composed=None
+        if composed:
+            return automatic_candidate(root,rel,a,b,composed).result,True
     # Reapply just the function when only neighbouring code moved.
     if after and ast.dump(active)==ast.dump(before):
         try:
@@ -201,15 +210,20 @@ def reconcile(root,rel,old,new,current,repair):
         except (ValueError,SyntaxError):pass
     if repair is None:raise Conflict("같은 함수 충돌 또는 검사 실패 · AI 재작성 설정 확인")
     delta="".join(difflib.unified_diff(original.splitlines(True),intended.splitlines(True),n=1))
-    if len(delta)>1050:raise Conflict("자동 재작성 범위를 초과한 변경입니다.")
-    replacement=repair(root,rel,a,b,delta,problem)
-    revised=automatic_candidate(root,rel,a,b,replacement).result
-    if ast.dump(active)!=ast.dump(before):
-        # Do not accept an AI rewrite that discards other clients' additions.
-        added=set(latest.splitlines())-set(original.splitlines())
-        if not added.issubset(set(function_text(revised,function_map(revised)[name]).splitlines())):
-            raise Conflict("다른 PC의 수정 내용을 보존할 수 없습니다.")
-    return revised,True
+    if len(delta)>6000:raise Conflict("수정 범위가 큽니다. 함수를 나눠 검토하세요.")
+    for attempt in range(2):
+        try:
+            replacement=repair(root,rel,a,b,delta,problem)
+            revised=automatic_candidate(root,rel,a,b,replacement).result
+            if ast.dump(active)!=ast.dump(before):
+                added=set(latest.splitlines())-set(original.splitlines())
+                if not added.issubset(set(function_text(revised,function_map(revised)[name]).splitlines())):
+                    raise Conflict("다른 PC의 수정 내용을 보존할 수 없습니다.")
+            return revised,True
+        except (ValueError,SyntaxError) as exc:
+            if attempt:raise
+            problem=str(exc)[:240]
+    raise Conflict("수정안 재검사 실패")
 
 def stage(root,w,row,repair=None):
     rel=row["file"];folder=outbox.path_for(root,row["id"])
@@ -247,7 +261,8 @@ def stage(root,w,row,repair=None):
 def send(root,records,failed=0,repair=None,progress=lambda message:None):
     if not records:raise ValueError("병합할 파일 없음")
     if len({r["id"] for r in records})!=len(records):raise Conflict("중복된 작업 번호")
-    for attempt in range(3):
+    for attempt in range(5):
+        if attempt:time.sleep(random.uniform(.15,.45)*2**(attempt-1))
         progress("최신 전체 소스 수신 중" if not attempt else "다른 PC 변경 감지 · 최신본에 다시 병합 중")
         w=fresh(root);w.clean()
         errors=[]
@@ -278,9 +293,12 @@ def send(root,records,failed=0,repair=None,progress=lambda message:None):
             except RuntimeError:
                 remote=tip(w.root)
                 if remote==sha:pass
-                elif attempt<2 and remote!=w.base:continue
+                elif remote!=w.base:continue
                 else:raise
-        if tip(w.root)!=sha:continue
+        if tip(w.root)!=sha:
+            # An unrelated fast-forward immediately after the push must not reapply our patch.
+            repo,latest=fetch_latest(root)
+            if sha not in git(repo,"rev-list","--max-count=50",latest).splitlines():continue
         try:git(w.root,"update-ref","refs/kimho-cache/latest",sha,w.base)
         except RuntimeError:pass  # An independent refresh may already have moved the cache.
         for item in records:

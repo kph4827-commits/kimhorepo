@@ -1,5 +1,5 @@
 """Explicit Korean improvement commands, independent of model generation."""
-import re
+import re, unicodedata
 from kimho_pc.research import classify,plan_for
 
 CHAT="채팅 답변 품질 향상"
@@ -11,6 +11,34 @@ BULK=(CHAT,"대화 맥락에서 마지막 정정 우선 반영","웹검색 중�
 def compact(value):
     return re.sub(r"\s+","",value.casefold()).rstrip(".!~ㅋㅎ")
 def command(prompt,mode,history):
+    if mode=="web":return mode,prompt
+    text=unicodedata.normalize("NFC",prompt).strip()
+    key=compact(text)
+    if mode!="develop" and not key.startswith(("/개선","/기능개선","/웹")):
+        if re.search(r"하지마|하지말|하지않|하지는마|금지|취소|중단|중지|보류|말아줘|안해도|하지못|하지좀마|하지는말|실행하지|푸시하지|푸쉬하지|하지않고|말고|하지말아",key):
+            return "chat",prompt
+        if re.search(r"[?？]|가능하|가능해|해도돼|할수있|어떻게|설명해|알려줘|왜|방법|무슨뜻|되나요|되니$|어디서|하는법",key):
+            return "chat",prompt
+        if re.fullmatch(r"(?:깃허브|깃헙|github|깃허부)(?:푸시|푸쉬|병합)?(?:상태|테스트결과|빌드상태)(?:확인|조회)?(?:해줘|해주세요)?",key):
+            return "github_status",prompt
+        if re.fullmatch(r"(?:깃허브|깃헙|github)연결(?:점검|확인)?(?:해줘|해주세요)?",key):
+            return "github_connect",prompt
+        if re.fullmatch(r"(?:ai|인공지능)?엔진(?:상태|가동률|상태확인|점검)(?:해줘|해주세요)?",key):
+            return "engine_status",prompt
+        if re.fullmatch(r"(?:응|네|그래)?(?:계속|한번더|이어서|다시|추가|그거|그대로){0,6}(?:실행|진행|계속|이어서|한번더)(?:해줘|해주세요|해|하자|부탁해)?",key) and len(history)>=2:
+            prev=history[-2]
+            if prev.get("role")=="user":
+                kind,goal=command(prev["content"],"auto",[])
+                if kind=="develop":return kind,goal
+        if re.fullmatch(r"(?:응|그리고|지금)?(?:pc|피씨)?(?:프로그램)?(?:대용량|대규모|일괄|대량)(?:으로)?(?:기능|소스)?개선(?:작업)?(?:한번더|또|즉시|계속|바로|좀)*(?:시작|실행|진행|해|부탁)?(?:해줘|해봐|해주세요|줘|주세요|해)?",key):
+            return "develop","\n".join(BULK)
+        if re.fullmatch(r"(?:응|그리고)?(?:채팅|챗팅|쳇팅|채팅창|chat|대화|챗|쳇)(?:기능|답변|응답|인식|품질|오류|에러|이|을|좀|더)*(?:개선|고쳐|수정|강화|고도화|업그레이드|향상)(?:좀|해|줘|주세요|부탁해|진행|실행|해봐|해주라|해줄래)*",key):
+            return "develop",CHAT
+        if re.fullmatch(r"(?:기능|소스)개선(?:작업)?(?:계속|더|한번더|또|즉시|추가|좀)*(?:실행|진행|시작|해줘|해주세요|부탁해)*",key):
+            return "develop",DEFAULT
+    return _command(text,mode,history)
+
+def _command(prompt,mode,history):
     if mode=="web":return mode,prompt
     if re.fullmatch(r"(?:그리고|응)?(?:대용량|대규모|대량|일괄)(?:기능|소스)?개선(?:작업)?(?:즉시|계속)?(?:시작|실행|진행|해)(?:해줘|해봐|해주세요|줘|주세요)?",compact(prompt)):
         return "develop","\n".join(BULK)
@@ -25,7 +53,7 @@ def command(prompt,mode,history):
     if re.search(r"[?？]|취소|하지마|하지말|하지않|말아|실행금지|중단|중지|가능해|가능한|할수있|어떻게|왜|설명해|알려줘|예시|실행하지|안해줘|보류|방법|하지는마",value) or len(prompt)>500:
         return ("chat",prompt) if mode=="chat" or re.search("개선|실행|수정|추가",value) else classify(prompt)
     follow=re.fullmatch(r"(?:응|네|그래)?(?:계속|바로|지금|다시|한번더|즉시|그거|그대로)*(?:실행|진행|계속)(?:해줘|해주세요|해|하자|부탁해)?",value)
-    if follow and len(history)>=2:
+    if follow and len(history)>=2 and command(history[-2]["content"],"auto",[])[0]=="develop":
         old=history[-2]
         if old["role"]=="user" and re.search(r"기능\s*개선|채팅\s*개선|/개선|소스\s*개선",old["content"]):
             prior=old["content"]

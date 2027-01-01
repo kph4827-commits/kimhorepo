@@ -343,8 +343,8 @@ class LocalRuntime:
         with provisioning_lock(self.root,progress):
             return self._prepare_locked(progress,offline)
     def _prepare_locked(self,progress,offline):
-        check_capacity(self.root,self.profile)
-        filename,url,size,digest=MODELS[self.profile]
+        check_capacity(self.root,self.active_profile or self.profile)
+        filename,url,size,digest=MODELS[self.active_profile or self.profile]
         archive=self.root/"llama-b13638.zip";model=self.root/filename
         if offline:
             if not valid(archive,ENGINE_SIZE,ENGINE_SHA) or not valid(model,size,digest):
@@ -360,15 +360,24 @@ class LocalRuntime:
         return exe,model
     def start(self,progress,*,offline=False):
         self.stop();self.active_profile=self.profile
-        exe,model=self.prepare(progress,offline=offline)
+        try:exe,model=self.prepare(progress,offline=offline)
+        except (RuntimeError,OSError) as exc:
+            if self.profile=="fast" or "종료 요청" in str(exc):raise
+            name,_,size,digest=MODELS["fast"]
+            if not valid(self.root/name,size,digest):raise
+            progress("선택한 모델 준비 실패 · 저장된 0.6B로 연결",0,1)
+            self.active_profile="fast"
+            exe,model=self.prepare(progress,offline=True)
+            return self._boot(exe,model,progress,*BOOT_LIMITS["fast"])
         try:return self._boot(exe,model,progress,*BOOT_LIMITS[self.profile])
-        except TimeoutError:
-            progress("AI 시작 지연 · 메모리 절약 모드로 재시도",0,1)
+        except (TimeoutError,RuntimeError) as exc:
+            if "DLL" in str(exc) or "종료 요청" in str(exc):raise
+            progress("AI 시작 실패 · 메모리 절약 모드로 재시도",0,1)
             if self.profile!="fast":
                 filename,_,size,digest=MODELS["fast"]
                 fast=self.root/filename
                 if valid(fast,size,digest):
-                    progress("모델 로딩 지연 · 검증된 0.6B로 이번 세션만 전환",0,1)
+                    progress("모델 로딩 실패 · 검증된 0.6B로 이번 세션만 전환",0,1)
                     self.active_profile="fast"
                     return self._boot(exe,fast,progress,4096,180)
             return self._boot(exe,model,progress,2048,240)
@@ -377,7 +386,7 @@ class LocalRuntime:
         with socket.socket() as s:s.bind(("127.0.0.1",0));port=s.getsockname()[1]
         flags=getattr(subprocess,"CREATE_NO_WINDOW",0)
         log_path=self.root/f"engine-start-{os.getpid()}-{context}-{model.stem}.log"
-        args=[str(exe),"-m",str(model),"--alias","local","--host","127.0.0.1","--port",str(port),"-c",str(context),"--parallel","1","-t",str(max(1,min(os.cpu_count() or 4,6))),"--reasoning","off"]
+        args=[str(exe),"-m",str(model),"--alias","local","--host","127.0.0.1","--port",str(port),"-c",str(context),"--parallel","1","-t",str(max(1,min((os.cpu_count() or 4)-1,16))),"--reasoning","off"]
         with log_path.open("wb") as log:
             self.process=external_popen(args,cwd=str(exe.parent),stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,creationflags=flags)
         # Publish the port only once the model is healthy.
@@ -401,6 +410,15 @@ class LocalRuntime:
                 time.sleep(.5)
             raise TimeoutError("AI 모델 시작 제한시간 초과 · 빠른 모델(0.6B)로 변경하거나 다른 AI 창을 종료하세요. 엔진 기록: "+str(log_path))
         except Exception:self.stop();raise
+    def healthy(self,timeout=3):
+        from kimho_pc.inference import NoRedirect
+        if not self.is_alive():return False
+        opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
+        try:
+            with opener.open(f"http://127.0.0.1:{self.port}/health",timeout=timeout) as r:
+                return r.status==200
+        except OSError:return False
+
     def is_alive(self):
         process=self.process
         return self.port is not None and process is not None and process.poll() is None

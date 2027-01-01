@@ -153,6 +153,8 @@ function draw(s){
   $("auto-develop").checked=s.auto_develop;$("auto-develop").disabled=s.busy;
   hide("outbox-link",!s.outbox.length);
   setText("outbox-link","업로드 대기 "+s.outbox.length+"건 보기");
+  $("keep-hot").checked=s.keep_hot;
+  setText("health-note",(s.keep_hot?s.health_note:"자동 점검 꺼짐")+" · 복구 "+s.restarts+"회");
   $("repair").checked=s.repair;$("repair").disabled=s.busy;
   const cap=s.capacity, gb=n=>n==null?"확인 불가":(n/2**30).toFixed(1)+" GiB";
   setText("ram-info","여유 RAM "+gb(cap.large.ram)+" · 여유 디스크 "+gb(cap.large.disk));
@@ -182,7 +184,7 @@ function draw(s){
   setText("apply-rule",s.direct_answers?"기본 답변으로 복원":"이 PC 답변에 적용");
   hide("batch",!s.batch.length);setText("batch",s.batch.join("\n\n"));
 
-  setText("version","v"+s.version);setText("engine",s.engine?(s.profile!=="fast"&&s.active_profile==="fast"?"0.6B 임시 연결":"로컬 AI 연결됨"):"AI 준비 전");$("engine").classList.toggle("ready",s.engine);
+  setText("version","v"+s.version);setText("engine",s.engine?(s.profile!=="fast"&&s.active_profile==="fast"?"0.6B 임시 연결":"로컬 AI 연결됨"):s.warming?"AI 준비 중":"AI 준비 전");$("engine").classList.toggle("ready",s.engine);
   setText("status-text",s.status);$("status-led").classList.toggle("live",s.busy||s.engine);
   hide("progress",!s.busy);
   if(s.progress===null)$("progress").removeAttribute("value");else $("progress").value=s.progress;
@@ -435,6 +437,7 @@ $("backup-all").onclick=async()=>{
   }catch{error("대기 소스 백업 실패 · 파일을 확인하세요.");}
 };
 
+$("keep-hot").onchange=()=>action({action:"keep-hot",enabled:$("keep-hot").checked});
 for(const key of ["auto-sync","auto-launch","repair"]){
   $(key).onchange=async()=>{
     const enabled=$(key).checked;

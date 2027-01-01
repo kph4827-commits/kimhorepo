@@ -34,7 +34,7 @@ class BulkTests(unittest.TestCase):
                 path.write_bytes(b"def shot_at(t):\n    return t\n")
                 return Draft(Research(()),Workspace(repo,"kimho-pc-improve/"+key,"a"*64),("video_engine/storyboard.py",1,2),"def shot_at(t):\n    return max("+str(index)+",t)",True)
             try:
-                with patch.object(app.runtime,"is_alive",return_value=True),patch("kimho_pc.web_app.make_draft",side_effect=make),patch("kimho_pc.outbox.upload") as push:
+                with patch.object(app.runtime,"is_alive",return_value=True),patch.object(app.runtime,"healthy",return_value=True),patch("kimho_pc.web_app.make_draft",side_effect=make),patch("kimho_pc.outbox.upload") as push:
                     app.action(dict(action="chat",mode="develop",prompt="\n".join(items),offline=True))
                     app.worker.join(90)
                     self.assertFalse(app.busy);self.assertIsNone(app.error)
