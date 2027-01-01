@@ -14,6 +14,10 @@ def main():
     with tempfile.TemporaryDirectory() as d:
         root=Path(d);url_file=root/"url.txt";app_root=root/"data"
         env={**os.environ,"KIMHO_WEB_TEST_ROOT":str(app_root),"KIMHO_WEB_TEST_URL_FILE":str(url_file)}
+        models=app_root/"models"
+        for name in ("llama-b13638","llama-b13638.tmp"):
+            folder=models/name;folder.mkdir(parents=True)
+            (folder/"keep").write_text("previous installation")
         process=subprocess.Popen([str(executable),"--web-test"],env=env)
         try:
             until=time.monotonic()+60
@@ -45,7 +49,7 @@ def main():
                 expect(page.locator("#status-text")).to_contain_text("AI 답변 완료",timeout=330000)
                 expect(page.locator("#messages .message.assistant:not(.pending) .message-body").last).to_contain_text(re.compile("[가-힣]"),timeout=10000)
                 expect(page.locator("#engine")).to_contain_text("로컬 AI 연결됨")
-                assert all((next((app_root/"models"/"llama-b13638").rglob("llama-server.exe")).parent/name).is_file() for name in ("msvcp140.dll","vcruntime140.dll","vcruntime140_1.dll"))
+                assert all((next(models.glob("llama-b13638-ready-*/**/llama-server.exe")).parent/name).is_file() for name in ("msvcp140.dll","vcruntime140.dll","vcruntime140_1.dll"))
                 print("Packaged browser real keyboard and first-send Korean chat passed",flush=True)
                 page.screenshot(path="kimho-browser-chat.png")
                 page.locator("#save-chat").click()
@@ -122,6 +126,10 @@ def main():
                 expect(page.locator("#messages .message.assistant .message-body").last).to_contain_text("len")
                 page.locator("#messages .message.assistant").last.get_by_text("핵심 요약").click()
                 assert "세 문장" in page.locator("#prompt").input_value()
+                assert len(list(models.glob("llama-b13638-ready-*")))==1
+                for name in ("llama-b13638","llama-b13638.tmp"):
+                    assert (models/name/"keep").read_text()=="previous installation"
+                print("WinError 183 recovery, preserved existing directories and reused engine after model switch passed",flush=True)
                 print("Verified 4B local model download, switch, Korean coding question and follow-up controls",flush=True)
                 page.locator("#quit").click()
                 browser.close()

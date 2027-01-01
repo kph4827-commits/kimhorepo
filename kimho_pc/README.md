@@ -1,4 +1,4 @@
-# Kimho AI PC 0.2.3
+# Kimho AI PC 0.2.4
 Windows 10/11 x64 portable companion to Kimho AI Local 0.2.0 (Galaxy S24).
 No paid API; local Qwen3-0.6B Q4_K_M with llama.cpp CPU runtime. First start downloads
 ~425 MB from the pinned official repositories, validates SHA-256, and runs inference
@@ -223,3 +223,6 @@ An interrupted cache is preserved and a separate managed bare repository is init
 
 ## 0.2.3 Local checks and ZIP backup
 기능개선 · GitHub → 로컬 저장 점검 checks the outbox with a temporary write and read, the bundled chat source, and the local Git configuration without GitHub access. Open a pending change and choose 소스와 패치 ZIP 저장 to export its edited Python file, change.patch and base.json. Keep the in-app record for retry. A ZIP is a manual backup and does not import automatically.
+
+## 0.2.4 WinError 183
+Close older launchers before upgrading. Existing llama-b13638 and llama-b13638.tmp directories are preserved. The verified ZIP and local CRT are checked against extracted files before reuse. An incomplete engine uses a new sibling directory. Concurrent preparation waits up to 180 seconds. No model deletion or administrator installation required.

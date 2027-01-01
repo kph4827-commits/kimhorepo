@@ -1,5 +1,7 @@
 """Verified first-run Windows CPU model/runtime provisioning. No API key or cloud chat."""
 from __future__ import annotations
+from contextlib import contextmanager
+import tempfile, stat
 import ctypes, hashlib, json, os, shutil, socket, ssl, subprocess, sys, time, urllib.error, urllib.request, zipfile
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
@@ -150,23 +152,90 @@ def download_with_retry(url,target,size,digest,progress):
             if str(exc)!="Download interrupted; retry to resume" or attempt:raise
         time.sleep(.5)
 
-def extract_engine(archive,destination):
-    # Extraction into an empty temporary directory; reject traversal and unbounded expansion.
-    staging=destination.with_name(destination.name+".tmp")
-    shutil.rmtree(staging,ignore_errors=True);staging.mkdir(parents=True)
+@contextmanager
+def provisioning_lock(root,progress):
+    # A file lock is released by the OS even after an interrupted process.
+    with (root/".prepare.lock").open("a+b") as f:
+        if not f.tell():f.write(b"0");f.flush()
+        until=time.monotonic()+180
+        while True:
+            f.seek(0)
+            try:
+                if sys.platform=="win32":
+                    import msvcrt
+                    msvcrt.locking(f.fileno(),msvcrt.LK_NBLCK,1)
+                else:
+                    import fcntl
+                    fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.monotonic()>=until:raise RuntimeError("다른 창에서 AI를 준비 중입니다. 완료 후 다시 시도하세요.")
+                progress("다른 창의 AI 준비 완료 대기",0,1)
+                time.sleep(.4)
+        try:yield
+        finally:
+            f.seek(0)
+            if sys.platform=="win32":msvcrt.locking(f.fileno(),msvcrt.LK_UNLCK,1)
+            else:fcntl.flock(f,fcntl.LOCK_UN)
+
+def expected_engine(z,crt):
+    if sum(x.file_size for x in z.infolist())>512*1024*1024:raise ValueError("Archive too large")
+    files={};servers=[]
+    for item in z.infolist():
+        path=PurePosixPath(item.filename.replace(chr(92),"/"))
+        if path.is_absolute() or ".." in path.parts or ":" in str(path):raise ValueError("Invalid ZIP path")
+        if item.is_dir():continue
+        if path.name=="llama-server.exe":servers.append(path)
+        if path in files:raise ValueError("duplicate ZIP member")
+        with z.open(item) as stream:
+            digest=hashlib.sha256()
+            for chunk in iter(lambda:stream.read(1<<20),b""):digest.update(chunk)
+        files[path]=digest.hexdigest()
+    if len(servers)!=1:raise ValueError("Server not present")
+    server=servers[0]
+    if crt:
+        for name,digest in crt.items():files[server.parent/name]=digest
+    return server,files
+
+def matches_engine(folder,files):
     try:
-        with zipfile.ZipFile(archive) as z:
-            if sum(x.file_size for x in z.infolist())>512*1024*1024:raise ValueError("Archive too large")
+        remaining={Path(p):v for p,v in files.items()}
+        todo=[folder]
+        while todo:
+            path=todo.pop();info=path.lstat()
+            if stat.S_ISLNK(info.st_mode) or getattr(info,"st_file_attributes",0)&0x400:return False
+            if stat.S_ISDIR(info.st_mode):todo.extend(path.iterdir());continue
+            digest=remaining.pop(path.relative_to(folder),None)
+            if not digest or not stat.S_ISREG(info.st_mode) or sha(path)!=digest:return False
+        return not remaining
+    except OSError:return False
+
+def extract_engine(archive,destination,*,bundle=None):
+    # Never remove, rename or write into a pre-existing engine. It may be in use.
+    destination.parent.mkdir(parents=True,exist_ok=True)
+    crt=crt_manifest(bundle) if bundle else {}
+    with zipfile.ZipFile(archive) as z:
+        server,files=expected_engine(z,crt)
+        for folder in [destination,*destination.parent.glob(destination.name+"-ready-*")]:
+            if matches_engine(folder,files):return folder/server
+        try:
+            destination.mkdir()
+            fresh=destination
+        except FileExistsError:
+            fresh=Path(tempfile.mkdtemp(prefix=destination.name+"-ready-",dir=destination.parent))
+        try:
             for item in z.infolist():
-                path=PurePosixPath(item.filename.replace("\\","/"))
-                if path.is_absolute() or ".." in path.parts or ":" in str(path):raise ValueError("Invalid ZIP path")
                 if item.is_dir():continue
-                file=staging.joinpath(*path.parts);file.parent.mkdir(parents=True,exist_ok=True)
-                with z.open(item) as source,file.open("wb") as out:shutil.copyfileobj(source,out)
-        if len(list(staging.rglob("llama-server.exe")))!=1:raise ValueError("Server not present")
-        shutil.rmtree(destination,ignore_errors=True);staging.rename(destination)
-    finally:shutil.rmtree(staging,ignore_errors=True)
-    return next(destination.rglob("llama-server.exe"))
+                path=PurePosixPath(item.filename.replace(chr(92),"/"))
+                file=fresh/path;file.parent.mkdir(parents=True,exist_ok=True)
+                with z.open(item) as source,file.open("xb") as out:shutil.copyfileobj(source,out)
+            exe=fresh/server
+            if bundle:stage_crt(exe.parent,bundle)
+            if not matches_engine(fresh,files):raise RuntimeError("실행 엔진 검증 실패. 기존 파일을 보존했습니다.")
+            return exe
+        except Exception:
+            shutil.rmtree(fresh,ignore_errors=True)
+            raise
 
 # App-local Microsoft redistributable files bundled from Visual Studio's
 # designated Redist directory (not copied from Windows System32).
@@ -178,9 +247,9 @@ BUNDLED_CRT=Path(__file__).resolve().parents[1]/"kimho_crt"
 def bundled_crt():
     return BUNDLED_CRT
 
-def stage_crt(destination,bundle=None):
+def crt_manifest(bundle):
     bundle=Path(bundle) if bundle else bundled_crt()
-    if not bundle.is_dir():return False
+    if not bundle.is_dir():return {}
     manifest=json.loads((bundle/"manifest.json").read_text(encoding="utf-8-sig"))
     if not isinstance(manifest,dict) or not CRT_REQUIRED.issubset(manifest) or not set(manifest).issubset(CRT_ALLOWED):
         raise RuntimeError("번들 C++ 런타임 목록 오류")
@@ -188,6 +257,12 @@ def stage_crt(destination,bundle=None):
         source=bundle/name
         if not source.is_file() or source.is_symlink() or not isinstance(digest,str) or len(digest)!=64 or sha(source)!=digest:
             raise RuntimeError("번들 C++ 런타임 무결성 오류: "+name)
+    return manifest
+
+def stage_crt(destination,bundle=None):
+    bundle=Path(bundle) if bundle else bundled_crt()
+    manifest=crt_manifest(bundle)
+    if not manifest:return False
     for name,digest in manifest.items():
         target=Path(destination)/name
         shutil.copyfile(bundle/name,target)
@@ -231,6 +306,9 @@ class LocalRuntime:
         # An app-local redistributable avoids requiring an administrator install.
         if not bundled_crt().is_dir():require_vc_runtime()
         self.root.mkdir(parents=True,exist_ok=True)
+        with provisioning_lock(self.root,progress):
+            return self._prepare_locked(progress,offline)
+    def _prepare_locked(self,progress,offline):
         filename,url,size,digest=MODELS[self.profile]
         archive=self.root/"llama-b13638.zip";model=self.root/filename
         if offline:
@@ -241,15 +319,15 @@ class LocalRuntime:
         else:
             download_with_retry(ENGINE_URL,archive,ENGINE_SIZE,ENGINE_SHA,lambda n,t:progress("AI 실행 엔진",n,t))
             download_with_retry(url,model,size,digest,lambda n,t:progress("AI 모델",n,t))
-        # Re-extract only from the verified archive on every start.
-        exe=extract_engine(archive,self.root/"llama-b13638")
-        stage_crt(exe.parent)
+        progress("AI 엔진 파일 검증",0,1)
+        exe=extract_engine(archive,self.root/"llama-b13638",bundle=bundled_crt())
+        progress("AI 엔진 파일 검증",1,1)
         return exe,model
     def start(self,progress,*,offline=False):
         self.stop();exe,model=self.prepare(progress,offline=offline)
         with socket.socket() as s:s.bind(("127.0.0.1",0));port=s.getsockname()[1]
         flags=getattr(subprocess,"CREATE_NO_WINDOW",0)
-        log_path=self.root/"engine-start.log"
+        log_path=self.root/f"engine-start-{os.getpid()}.log"
         args=[str(exe),"-m",str(model),"--alias","local","--host","127.0.0.1","--port",str(port),"-c","8192","--parallel","1","-t",str(max(1,min(os.cpu_count() or 4,6))),"--chat-template-kwargs",'{"enable_thinking":false}']
         with log_path.open("wb") as log:
             self.process=external_popen(args,cwd=str(exe.parent),stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,creationflags=flags)
