@@ -28,22 +28,23 @@ def guidance(prompt,style):
         text+=" 같은 기준으로 비교하고 사용자의 조건에 맞는 선택과 그 이유를 먼저 설명하세요."
     return text
 
-def recent(history,budget=8400):
-    # Byte cap handles Korean and symbols. Never split a role pair.
-    pairs=[]
-    for i in range(len(history)-2,max(-1,len(history)-13),-2):
-        if budget<160:break
-        pair=[]
-        for msg,share in zip(history[i:i+2],(min(900,budget//3),min(1750,budget*2//3))):
-            raw=msg["content"].encode()
-            if len(raw)<=share:content=msg["content"]
+def recent(history, budget=8400):
+    pairs = []
+    for i in range(len(history) - 2, max(-1, len(history) - 13), -2):
+        if budget < 160: break
+        pair = []
+        for msg, share in zip(history[i:i+2], (min(900, budget // 3), min(1750, budget * 2 // 3))):
+            raw = msg["content"].encode()
+            if len(raw) <= share:
+                content = msg["content"]
             else:
-                # Preserve corrections and the final error line, including Korean UTF-8.
-                cut=max(0,share-5);front=cut//2
-                content=raw[:front].decode(errors="ignore")+"\n…\n"+raw[-(cut-front):].decode(errors="ignore")
-            pair.append({"role":msg["role"],"content":content})
-            budget-=len(content.encode())
-        if len(pair)==2:pairs.append(pair)
+                cut = max(0, share - 5)
+                front = cut // 2
+                content = raw[:front].decode(errors="ignore") + "\n…\n" + raw[-(front - 1):].decode(errors="ignore")
+            pair.append({"role": msg["role"], "content": content})
+            budget -= len(content.encode())
+        if len(pair) == 2:
+            pairs.append(pair)
     return [msg for pair in reversed(pairs) for msg in pair]
 
 def goals_for(goal):
