@@ -15,6 +15,6 @@ def interpolate_flow(a,b,t):
     ba=cv2.calcOpticalFlowFarneback(gb,ga,*args)
     h,w=ga.shape
     x,y=np.meshgrid(np.arange(w,dtype=np.float32),np.arange(h,dtype=np.float32))
-    wa=cv2.remap(a,x-t*ab[:,:,0],y-t*ab[:,:,1],cv2.INTER_LINEAR,borderMode=cv2.BORDER_REFLECT)
-    wb=cv2.remap(b,x-(1-t)*ba[:,:,0],y-(1-t)*ba[:,:,1],cv2.INTER_LINEAR,borderMode=cv2.BORDER_REFLECT)
+    wa=cv2.remap(a,x-np.clip(t*ab[:,:,0],0,1),y-np.clip(t*ab[:,:,1],0,1),cv2.INTER_LINEAR,borderMode=cv2.BORDER_REFLECT)
+    wb=cv2.remap(b,x-np.clip((1-t)*ba[:,:,0],0,1),y-np.clip((1-t)*ba[:,:,1],0,1),cv2.INTER_LINEAR,borderMode=cv2.BORDER_REFLECT)
     return Image.fromarray(cv2.addWeighted(wa,1-t,wb,t,0))
