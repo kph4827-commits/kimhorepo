@@ -69,10 +69,46 @@ function updateControls(){
   ["failed-goals","batch-preset","local-check","login","local-save","new-chat","save-chat","develop-send","github-connect","github-status","note-save","pair-connect","pair-stop","diagnose","update","quit","approve","discard"].forEach(id=>$(id).disabled=busy);
   document.querySelectorAll(".video-create").forEach(b=>b.disabled=busy);
 }
+function inlineStatus(s){
+  const raw=String(s.status||"준비 중").trim();
+  const match=raw.match(/^(\d+)\/(\d+) · (.+)$/);
+  const stage=match?match[3]:raw;
+  const prefix=match?match[2]+"건 중 "+match[1]+"번째 · ":
+    s.batch_active&&s.remaining?.length?(s.batch.length+s.remaining.length)+"건 중 "+(s.batch.length+1)+"번째 · ":"";
+  const label=stage.replace("공식 문서 및 공개 웹 조사 중","웹 자료 조사 중")
+    .replace("관련 라이브러리 선택 및 공식 API 문서 조회 중","공식 문서 확인 중")
+    .replace("GitHub 수신 또는 로컬 소스 준비 중","소스 준비 중")
+    .replace("로컬 AI 코드 생성 및 검사","코드 작성·검사")
+    .replace("로컬 AI가 답변을 생성 중","답변 작성 중")
+    .replace("소스 검사 통과 · 내 PC에 저장 중","검사 통과 · 저장 중")
+    .replace(/…+$/,"");
+  const pct=Number.isFinite(s.progress)&&!match&&stage.includes("MB")?" · "+s.progress+"%":"";
+  return prefix+label+pct+(s.paused?" · 중지 요청됨":"");
+}
+function progressMessage(){
+  const box=node("article",undefined,"message assistant pending");
+  const line=node("div",undefined,"inline-progress");
+  line.setAttribute("role","status");line.setAttribute("aria-live","polite");line.setAttribute("aria-atomic","true");
+  const text=node("span","준비 중");text.id="live-step";line.append(text);box.append(line);
+  return box;
+}
+function collapsedText(box,label,content){
+  const details=node("details",undefined,"message-details");
+  details.append(node("summary",label),node("div",content,"detail-text"));box.append(details);
+}
 function message(role,text,cls="",question=""){
   const box=node("article",undefined,"message "+(role==="user"?"user":"assistant")+" "+cls);
-  box.append(node("div",role==="user"?"나":cls==="error"?"시스템 오류":cls==="pending"?"Kimho AI · 진행 중":"Kimho AI","message-name"),node("div",text,"message-body"));
-  if(role==="assistant"&&!cls){
+  const report=role==="assistant"&&!cls&&text.startsWith("기능개선 실행 결과 · ");
+  const longList=role==="user"&&(text.length>760||text.split("\n").length>5);
+  const first=report?text.split("\n")[0].replace("기능개선 실행 결과 · ","기능개선 · "):longList?text.split("\n")[0].slice(0,90)+" …":text;
+  box.append(node("div",role==="user"?"나":cls==="error"?"시스템 오류":"Kimho AI","message-name"),node("div",first,"message-body"));
+  if(report){
+    const notice=text.split("\n").filter(x=>/^(내장 핵심|남은 목표|이번 작업만|응답 규칙은)/.test(x));
+    if(notice.length)box.append(node("div",notice.join(" · "),"small"));
+    collapsedText(box,"항목별 결과 보기",text.slice(text.indexOf("\n")+1).trim());
+    const open=node("button","기능개선 열기","mode");open.onclick=()=>goPage("develop");box.append(open);
+  }else if(longList)collapsedText(box,"입력 전체 보기",text);
+  if(role==="assistant"&&!cls&&!report){
     const row=node("div",undefined,"mode-row");
     const copy=node("button","복사","mode");
     copy.onclick=async()=>{try{await navigator.clipboard.writeText(text);copy.textContent="복사 완료";}catch{error("복사 권한을 확인하세요.");}};
@@ -140,13 +176,14 @@ function draw(s){
   if(s.progress===null)$("progress").removeAttribute("value");else $("progress").value=s.progress;
   setText("work-state",s.busy?"실행 중":s.error?"확인 필요":"대기");$("work-state").classList.toggle("live",s.busy);
   setText("activity-text",s.status);
-  if(changed("messages",[s.history,s.pending,s.error])){
+  if(changed("messages",[s.history,s.pending,s.error,s.busy])){
     const container=$("messages"),scroller=$("conversation");
     const nearBottom=scroller.scrollHeight-scroller.scrollTop-scroller.clientHeight<90;
     container.replaceChildren();
-    hide("welcome",s.history.length>0||!!s.pending||!!s.error);
+    hide("welcome",s.history.length>0||s.busy||!!s.pending||!!s.error);
     s.history.forEach((m,i)=>container.append(message(m.role,m.content,"",s.history[i-1]?.role==="user"?s.history[i-1].content:"")));
-    if(s.pending)container.append(message("user",s.pending),message("assistant","요청을 처리하고 있습니다. 상단 진행 상태를 확인하세요.","pending"));
+    if(s.pending&&!s.error)container.append(message("user",s.pending));
+    if(s.busy&&!s.error)container.append(progressMessage());
     if(s.error){
       if(s.error.prompt)container.append(message("user",s.error.prompt));
       const box=message("assistant",s.error.message+(s.error.retry?"\n원래 설정으로 다시 시도할 수 있습니다.":""),"error");
@@ -164,6 +201,11 @@ function draw(s){
       container.append(box);
     }
     if(nearBottom||s.pending||s.error)requestAnimationFrame(()=>scroller.scrollTop=scroller.scrollHeight);
+  }
+  if(s.busy&&$("live-step")){
+    const label=inlineStatus(s);
+    if($("live-step").textContent!==label)setText("live-step",label);
+    $("live-step").title=s.status;
   }
   if(!s.busy&&changed("failure",s.error)&&s.error?.prompt&&!$("prompt").value){$("prompt").value=s.error.prompt;setText("input-count",$("prompt").value.length+"/1000");}
   if(!s.busy)inFlight="";

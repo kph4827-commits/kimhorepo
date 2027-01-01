@@ -29,7 +29,7 @@ from kimho_android.bridge.server import RenderQueue
 from kimho_pc.runtime import MODELS
 from kimho_pc.quality import goals_for,STYLES
 from kimho_pc import outbox,review_cache,batch_state,intent,error_log
-VERSION="0.3.0"
+VERSION="0.3.1"
 WEB_ROOT=Path(__file__).resolve().with_name("web")
 MAX_REQUEST=192*1024
 MODES={"auto","chat","web","develop"}

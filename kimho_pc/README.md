@@ -1,4 +1,4 @@
-# Kimho AI PC 0.3.0
+# Kimho AI PC 0.3.1
 Windows 10/11 x64 portable companion to Kimho AI Local 0.2.0 (Galaxy S24).
 No paid API; local Qwen3-0.6B Q4_K_M with llama.cpp CPU runtime. First start downloads
 ~425 MB from the pinned official repositories, validates SHA-256, and runs inference
@@ -244,3 +244,6 @@ Open 기능개선 · GitHub → 오류 기록 · GitHub. The browser version kee
 
 ## 0.3.0 Bulk improvements
 대용량 기능개선 시작해줘 runs the 14-target plan. 기능개선 · GitHub supports up to 50 unique objectives across 12,000 characters (500 per task) with UTF-8 TXT import. Enter one per line. The app validates the plan, then handles goals sequentially. Invalid goals are listed by number. Individual changes are independent on the same revision during a single run. The combined ZIP groups pending source files and patches by ID, with index.json; it is not a merged executable. Repeated changes may be deduplicated. Automatic development uses fixed public search keywords and model preparation. GitHub error reporting is separately opt-in.
+
+## 0.3.1 In-chat progress
+One inline status line shows the current step and batch item. Download percentages use measured bytes. Long requests and per-goal development details are expandable in the message thread. The short summary and status prompts remain visible. Offline mode skips the web lookup status.

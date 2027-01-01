@@ -15,7 +15,7 @@ class Draft:
     attempts: int=0
 
 def make_draft(app_root,plan:Plan,goal,port,relay,*,search=research,prepare=prepare_workspace,progress=lambda _:None,offline=False,allow_local=False):
-    progress("공식 문서 및 공개 웹 조사 중…")
+    if not offline:progress("공식 문서 및 공개 웹 조사 중…")
     found=Research(()) if offline else search(plan.query,technical=True,document=DOCS.get(plan.relative))
     draft=Draft(found)
     if not found.sources and not allow_local:
