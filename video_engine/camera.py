@@ -2,7 +2,7 @@
 from PIL import Image
 
 def camera_view(image,width,height,zoom=1.0,pan_x=0.5,pan_y=0.5):
-    if min(width,height)<=0 or zoom<1:
+    if not (min(width,height) > 0 and zoom >= 1.0):
         raise ValueError("Invalid camera dimensions or zoom")
     sw,sh=image.size
     ratio=width/height
