@@ -15,7 +15,7 @@ from kimho_android.bridge.server import RenderQueue
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 
-VERSION="0.5.0"
+VERSION="0.5.1"
 ROOT=Path(os.environ.get("LOCALAPPDATA",str(Path.home())))/"KimhoAI"
 BG="#f7fafc";INK="#203543";ACCENT="#286b77";SIDEBG="#eaf2f5";PAPER="#ffffff"
 def setup_ffmpeg(root):
@@ -261,7 +261,7 @@ class Desktop:
             self.inspecting=False;self.inspect_button.configure(state="normal")
             self.last_diagnostics=result or "";self.health_text.configure(state="normal");self.health_text.delete("1.0","end")
             self.health_text.insert("1.0",result or ("진단 오류: "+str(err)));self.health_text.configure(state="disabled")
-        self.run(lambda:inspect_installation(ROOT,None),done)
+        self.run(lambda:inspect_installation(ROOT),done)
     def propose_improvement(self):
         if self.starting or not self.runtime.is_alive():messagebox.showinfo("안내","먼저 PC AI를 시작하고 준비가 완료될 때까지 기다리세요.");return
         if self.sending or self.dev_inference:return
@@ -390,7 +390,7 @@ class Desktop:
         self.send_button.configure(text="답변 대기 중",state="disabled")
         recovered=[False]
         def work():
-            reference,sources=references((),wiki)
+            reference,sources=references(wiki=wiki)
             return self.shared.request({"messages":[{"role":"user","content":prompt}]},self.runtime.port,reference=reference,sources=sources)
         def done(result,err):
             if err:

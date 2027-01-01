@@ -64,10 +64,11 @@
       </nav>
       <div class="panel" id="projects">
        <div class="button-row"><h2>공유 소스</h2><button class="outline" id="refresh-source">지금 동기화</button><span id="source-sha" class="small">온라인 개발 전에 최신 커밋을 읽습니다.</span></div>
-       <div class="button-row"><label><input type="checkbox" id="watch-source"> 20초마다 공유 소스 확인</label><span class="small" id="read-notice"></span></div>
+       <div class="button-row"><label><input type="checkbox" id="watch-source"> 20초마다 자동 수신 · 전송은 별도 설정</label><span class="small" id="read-notice"></span></div>
        <div id="area-buttons"></div>
-       <div class="button-row"><select aria-label="수정할 파일" id="source-file"><option value="">개선 목표로 파일 자동 선택</option></select><button class="primary" id="insert-goal">목표에 추가</button><a id="folder-link" target="_blank" rel="noopener noreferrer" class="outline link-button" href="https://github.com/kph4827-commits/kimhorepo/tree/kimho-pc-sync/live">폴더 열기 ↗</a></div>
+       <div class="button-row"><select aria-label="수정할 파일" id="source-file"><option value="">개선 목표로 파일 자동 선택</option></select><a id="file-link" target="_blank" rel="noopener noreferrer" class="outline link-button" hidden>파일 보기 ↗</a><button class="primary" id="insert-goal">목표에 추가</button><a id="folder-link" target="_blank" rel="noopener noreferrer" class="outline link-button" href="https://github.com/kph4827-commits/kimhorepo/tree/kimho-pc-sync/live">폴더 열기 ↗</a></div>
        <p class="small" id="area-info">폴더와 파일을 고르거나 채팅에서 바로 개선을 요청하세요.</p>
+       <div id="last-changes" hidden><h3 id="change-title"></h3><div class="button-row" id="change-list"></div></div>
        <details><summary>최근 커밋</summary><div id="source-log"></div></details>
       </div>
       <div class="panel" id="sharing"><h2>PC 간 소스 공유</h2>

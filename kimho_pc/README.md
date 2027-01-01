@@ -6,17 +6,11 @@ on 127.0.0.1; allow at least 1 GB disk space. A small model can be inaccurate.
 Download the portable executable from GitHub Releases (prerelease); no app installation required.
 The test executable is unsigned; verify its source and checksum before running.
 
-## Runtime fix and personal knowledge
+## Runtime fix and web lookup
 - Install or repair the official Microsoft Visual C++ x64 Redistributable if the
   engine reports MSVCP140.dll or VCRUNTIME140.dll missing:
   https://aka.ms/vc14/vc_redist.x64.exe . Restart Kimho AI after installation.
   The app checks System32 before starting the AI and offers the official link.
-- Open **지식 · 정보조회**, enter a title and note body, then save. Up to 500
-  explicit notes persist in %LOCALAPPDATA%/KimhoAI/knowledge.sqlite3. PC chat
-  can retrieve matching notes, with actual source labels appended; disable the
-  checkbox for questions without note context. A paired S24 may see resulting
-  shared chat replies, but the notes database is not transferred or synced.
-  Notes are not independently encrypted; use a trusted Windows account.
 - Enter a public search term and select **조회** to request Korean or English
   Wikipedia extracts (Internet, HTTPS, only the entered search term is sent).
   Up to three results include article links and CC BY-SA attribution. **AI로 요약**
@@ -143,7 +137,7 @@ downloaded from their official locations.
 
 ## 0.1.6 chat-first development and GitHub checks
 - In chat enter **기능개선: 영상 품질 개선** (or a specific camera, storyboard,
-  interpolation, knowledge, conversation, UI, diagnostic or test request).
+  interpolation, web lookup, conversation, UI, diagnostic or test request).
   After confirmation the PC retrieves public GitHub/Wikipedia results and a
   fixed official technical documentation page, prepares the real latest
   source in an isolated worktree, then generates a local AI draft.
@@ -196,7 +190,7 @@ downloaded from their official locations.
   source cards, progress and actual errors. Auto mode recognizes the existing
   explicit commands; manual Chat/Web Research/Development modes are available.
   Public searches and initial downloads request consent where needed.
-- The same local knowledge/history SQLite databases, verified models, S24
+- The same local chat history database, verified models, S24
   pairing and MP4 preview are used. Use the Development page to review/approve
   the exact draft, check GitHub credentials with dry-run, and read Actions
   status. No automatic merge, arbitrary code execution or background schedule.
@@ -247,3 +241,10 @@ Open 기능개선 · GitHub → 오류 기록 · GitHub. The browser version kee
 
 ## 0.3.1 In-chat progress
 One inline status line shows the current step and batch item. Download percentages use measured bytes. Long requests and per-goal development details are expandable in the message thread. The short summary and status prompts remain visible. Offline mode skips the web lookup status.
+
+## PC 0.5.1 · GitHub 개발
+기능개선에서 지금 동기화를 누르거나 20초 자동 수신을 선택합니다. 앱 실행 중 유휴 상태에서 kimho-pc-sync/live를 확인합니다. 전송과 새 EXE 실행은 별도 설정입니다. 자동 수신을 꺼도 온라인 개발을 시작하면 최신 소스를 요청합니다. 연결 실패 시 로컬 사본의 기준 커밋을 확인하세요.
+
+예제(examples), Android(kimho_android), 영상 엔진(video_engine), 스크립트(scripts)에서 파일 보기로 소스를 확인하고 목표에 추가한 뒤 문구를 편집하세요. 자동 수정은 areas.py에 등록된 Python 대상에 한정됩니다. Android는 브리지의 status 함수가 대상입니다. 최근 커밋은 첫 번째 부모 대비 네 폴더의 변경 파일을 최대 8개 표시합니다. 나머지는 전체 변경 보기에서 확인하세요.
+
+개인 지식 저장 및 검색을 제거했습니다. 기존 knowledge.sqlite3는 열거나 삭제하지 않습니다. 공개 웹 조회와 대화 기록은 유지합니다.

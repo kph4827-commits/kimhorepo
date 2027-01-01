@@ -142,7 +142,7 @@ function allowedLink(value){
 }
 function draw(s){
   state=s;
-  $("watch-source").checked=s.watch;setText("read-notice",s.read_notice);
+  $("watch-source").checked=s.watch;setText("read-notice",s.reading?"확인 중…":s.read_notice);
   setText("jump-queue","대기 "+s.outbox.length);
   setText("jump-review","검토 "+(s.waiting+Number(Boolean(s.preview))));
   if(changed("catalog",[s.catalog,s.targets]))drawCatalog(s);
@@ -433,12 +433,20 @@ for(const key of ["auto-sync","auto-launch"]){
 const areas={examples:["예제","입력값 검사와 오류 안내 개선"],kimho_android:["Android","영상 작업 상태 조회 오류 처리 개선"],video_engine:["영상 엔진","입력 범위 검증 개선"],scripts:["스크립트","검증 실패 원인 안내 개선"]};
 let chosenArea="";
 const repoURL="https://github.com/kph4827-commits/kimhorepo";
+function showFile(){
+  const path=$("source-file").value, a=$("file-link");
+  a.hidden=!path;
+  if(path)a.href=repoURL+"/blob/"+(state.catalog.sha||"kimho-pc-sync/live")+"/"+path;
+  else a.removeAttribute("href");
+}
+$("source-file").onchange=showFile;
 function chooseArea(key,keep=""){
   chosenArea=key;
   const files=$("source-file");
   const options=(state.catalog.available||state.targets).filter(x=>x.startsWith(key+"/"));
   files.replaceChildren(...options.map(path=>new Option(path,path)));
   if(options.includes(keep))files.value=keep;
+  showFile();
   $("insert-goal").disabled=!options.length;
   $("folder-link").href=repoURL+"/tree/"+(state.catalog.sha||"kimho-pc-sync/live")+"/"+key;
   setText("area-info",key+" · 수정 가능 "+options.length+"개"+(key==="kimho_android"?" · Python 브리지의 영상 작업 상태 함수만 수정합니다. Kotlin 파일은 폴더에서 확인하세요.":" · 목표를 추가한 뒤 필요한 내용을 편집하세요."));
@@ -455,6 +463,21 @@ function drawCatalog(s){
   if(chosenArea)chooseArea(chosenArea,$("source-file").value);
   else $("insert-goal").disabled=true;
   if(s.catalog.sha)setText("source-sha","수신 · "+s.catalog.sha.slice(0,12));
+  const list=$("change-list");list.replaceChildren();
+  const changes=s.catalog.changed||[];
+  $("last-changes").hidden=!changes.length;
+  setText("change-title","최근 커밋에서 바뀐 파일 "+(s.catalog.changed_count||0)+"개");
+  for(const path of changes.slice(0,8)){
+    if(s.catalog.available?.includes(path)){
+      const pick=node("button",path,"outline");
+      pick.onclick=()=>{chooseArea(path.split("/")[0],path);$("insert-goal").focus();};
+      list.append(pick);
+    }else list.append(node("small",path));
+  }
+  if(changes.length){
+    const a=node("a","전체 변경 보기 ↗");a.target="_blank";a.rel="noopener noreferrer";
+    a.href=repoURL+"/commit/"+s.catalog.sha;list.append(a);
+  }
   const log=$("source-log");log.replaceChildren();
   for(const row of s.catalog.history||[]){
     const a=node("a",row.slice(0,9)+"  "+row.slice(65));a.target="_blank";a.rel="noopener noreferrer";

@@ -16,7 +16,7 @@ class QualityTests(unittest.TestCase):
         self.assertIn("세 문장",guidance("안녕","short"))
     def test_scope(self):
         self.assertEqual(len(goals_for("스토리 시간 검증\n채팅 답변 개선")),2)
-        self.assertEqual(len(goals_for("채팅;영상;스토리;화면;지식;검색")),6)
+        self.assertEqual(len(goals_for("채팅;영상;스토리;화면;위키;검색")),6)
         self.assertEqual(len(goals_for("채팅;채팅")),1)
         self.assertEqual(len(goals_for(";".join("영상 "+str(i) for i in range(10)))),10)
         self.assertEqual(len(goals_for(";".join("영상 "+str(i) for i in range(50)))),50)

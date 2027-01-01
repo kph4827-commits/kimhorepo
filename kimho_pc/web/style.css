@@ -32,3 +32,7 @@ select{font:inherit;font-size:12px;border:1px solid var(--line);color:var(--prim
 #source-file{max-width:100%;flex:1;min-width:min(100%,215px);padding:9px}
 #source-log a{display:block;overflow-wrap:anywhere;color:var(--primary-dark);font-size:13px;padding:6px}
 @media(max-width:760px){#area-buttons{grid-template-columns:repeat(2,minmax(0,1fr))}}
+#projects [hidden]{display:none}
+#change-list>*{max-width:100%;overflow-wrap:anywhere;white-space:normal}
+#change-list a{color:var(--accent,#076459)}
+#source-file{min-width:0;max-width:100%}

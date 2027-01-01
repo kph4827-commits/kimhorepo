@@ -40,3 +40,37 @@ class AreaTests(unittest.TestCase):
                 self.assertTrue(app.state()["watch"]);self.assertFalse(app.state()["auto_sync"])
                 self.assertEqual(p.read_bytes(),b"old")
             finally:app.close()
+
+    def test_changed_paths_only_in_project(self):
+        with TemporaryDirectory() as d:
+            p=Path(d);git(p,"init","--object-format=sha256",".")
+            def commit():
+                git(p,"add",".")
+                git(p,"-c","user.name=Test","-c","user.email=t@example.invalid","commit","-m","sample")
+                return team.describe(p,git(p,"rev-parse","HEAD"))
+            (p/"other").write_text("1")
+            self.assertEqual(commit()["changed"],[])
+            (p/"scripts").mkdir()
+            (p/"other").write_text("2")
+            (p/"scripts/verify_mp4.py").write_text("pass")
+            self.assertEqual(commit()["changed"],["scripts/verify_mp4.py"])
+
+    def test_source_watch(self):
+        from unittest.mock import patch
+        import time
+        with TemporaryDirectory() as d:
+            app=BrowserApp(d)
+            try:
+                app.action(dict(action="watch-source",enabled=True))
+                with patch.object(team,"managed_repo",return_value=d),patch.object(team,"tip",side_effect=["a","a",RuntimeError()]),patch.object(team,"catalog",return_value={"sha":"a"}) as read:
+                    for expected in ("새 소스","변경 없음","연결 실패"):
+                        app.next_read=0
+                        app.tick_sources()
+                        for _ in range(200):
+                            if not app.reading:break
+                            time.sleep(.01)
+                        self.assertIn(expected,app.read_notice)
+                        self.assertEqual(app.catalog["sha"],"a")
+                    read.assert_called_once()
+                self.assertFalse(app.sync_flag.exists())
+            finally:app.close()

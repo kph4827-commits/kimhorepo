@@ -6,37 +6,12 @@ from pathlib import Path
 from urllib.parse import urlsplit, parse_qs
 from unittest.mock import Mock, patch
 
-from kimho_pc.knowledge import KnowledgeStore, lookup_wikipedia, references, NoRedirect, MAX_RESPONSE
+from kimho_pc.knowledge import lookup_wikipedia, references, NoRedirect, MAX_RESPONSE
 from kimho_pc.runtime import missing_vc_runtime, VC_DLLS, VC_REDIST_URL
 from kimho_pc.shared import SharedChat
 from kimho_pc.diagnostics import inspect_installation
 
 class KnowledgeTest(unittest.TestCase):
-    def test_persistent_search_delete_and_deduplicate(self):
-        with tempfile.TemporaryDirectory() as d:
-            path = Path(d)/"knowledge.sqlite3"
-            store = KnowledgeStore(path)
-            note = store.add("삼성전자 주제", "사용자가 저장한 자료")
-            self.assertEqual(store.add("삼성전자 주제", "사용자가 저장한 자료"), note)
-            store.add("Java", "Spring Boot 개발")
-            reopened = KnowledgeStore(path)
-            self.assertEqual(reopened.search("삼성전자에 대해")[0].id, note)
-            self.assertEqual(reopened.search("JAVA")[0].title, "Java")
-            self.assertEqual(reopened.search("해당없는내용"), [])
-            self.assertTrue(reopened.delete(note))
-            self.assertFalse(reopened.delete(note))
-            self.assertEqual(reopened.search("삼성전자"), [])
-
-    def test_caps_and_sql_literals(self):
-        with tempfile.TemporaryDirectory() as d:
-            store = KnowledgeStore(Path(d)/"notes.sqlite3")
-            with self.assertRaises(ValueError): store.add("", "test")
-            with self.assertRaises(ValueError): store.add("test", "a"*1601)
-            store.add("SQL", "'); DROP TABLE notes; --")
-            with patch("kimho_pc.knowledge.MAX_NOTES", 1):
-                with self.assertRaises(ValueError): store.add("extra", "too many")
-            self.assertEqual(store.list()[0].body, "'); DROP TABLE notes; --")
-
     def test_wiki_request_and_sources(self):
         def opener(req, timeout):
             u = urlsplit(req.full_url)
@@ -74,12 +49,11 @@ class KnowledgeTest(unittest.TestCase):
     def test_local_diagnostics(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d)
-            store = KnowledgeStore(path/"knowledge.sqlite3")
-            store.add("테스트", "내용")
-            outcome = inspect_installation(path, store, runtime_check=lambda:["MSVCP140.dll"], verify=lambda *_:False)
+            outcome = inspect_installation(path, runtime_check=lambda:["MSVCP140.dll"], verify=lambda *_:False)
             self.assertIn("MSVCP140.dll 누락", outcome)
             self.assertIn("최초 다운로드 필요", outcome)
-            self.assertIn("정상 · 1개", outcome)
+            self.assertNotIn("지식 DB", outcome)
+            self.assertFalse((path/"knowledge.sqlite3").exists())
 
     def test_runtime_preflight(self):
         with tempfile.TemporaryDirectory() as d:

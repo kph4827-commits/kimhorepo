@@ -53,10 +53,10 @@ class BatchTests(unittest.TestCase):
         row.update(state="sent",sha="a"*64);outbox.persist(folder,row)
         self.assertEqual(outbox.sent_history(self.root)[0]["sha"],row["sha"])
         self.assertFalse(outbox.pending(self.root))
-    def test_echo_and_notes(self):
+    def test_echo_and_web_sources(self):
         same="테스트 답변 A "*10
         relay=Mock(side_effect=[{"choices":[{"message":{"content":x}}]} for x in (same,"새 설명")])
         chat=SharedChat(relay);chat.append_tool_exchange("앞 질문",same.strip())
-        chat.request(dict(messages=[dict(role="user",content="예시도 보여줘")]),1,reference="메모",sources=["내 지식: 참고"])
+        chat.request(dict(messages=[dict(role="user",content="예시도 보여줘")]),1,reference="웹 자료",sources=["위키백과: 참고"])
         self.assertIn("새 설명",chat.snapshot()[-1]["content"])
         self.assertIn("최신 질문",relay.call_args.args[0]["messages"][-1]["content"])

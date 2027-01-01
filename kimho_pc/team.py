@@ -31,7 +31,11 @@ def describe(repo,base):
     if not SHA.fullmatch(base):raise ValueError("잘못된 커밋")
     paths=set(git(repo,"ls-tree","-r","--name-only",base,"--",*SECTIONS).splitlines())
     history=git(repo,"log","-5","--format=%H %s",base).splitlines()
-    return dict(sha=base,counts={k:sum(p.startswith(k+"/") for p in paths) for k in SECTIONS},
+    # Compare the actual checked-out revision with its first parent.
+    changed=[]
+    if len(history)>1:
+        changed=git(repo,"diff","--no-renames","--name-only",base+"^",base,"--",*SECTIONS).splitlines()
+    return dict(sha=base,changed=changed[:100],changed_count=len(changed),counts={k:sum(p.startswith(k+"/") for p in paths) for k in SECTIONS},
                 available=[p for p in TARGETS if p in paths],
                 history=[x[:165] for x in history if SHA.fullmatch(x[:64])])
 

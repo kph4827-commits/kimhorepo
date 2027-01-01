@@ -29,7 +29,7 @@ from kimho_pc.runtime import MODELS
 from kimho_pc.quality import goals_for,STYLES
 from kimho_pc import outbox,review_cache,batch_state,intent,error_log
 from kimho_pc import team,handoff,areas
-VERSION="0.5.0"
+VERSION="0.5.1"
 WEB_ROOT=Path(__file__).resolve().with_name("web")
 MAX_REQUEST=192*1024
 MODES={"auto","chat","web","develop"}
@@ -118,7 +118,7 @@ class BrowserApp:
                 if item.get("state")=="failed" and item.get("id") not in self.reported_videos:
                     self.reported_videos.add(item.get("id"))
                     self.journal.capture("video",RuntimeError(item.get("error","")))
-            return {"watch":self.watch_flag.exists(),"read_notice":self.read_notice,"catalog":self.catalog,"targets":list(areas.TARGETS),"team":self.team_status,"auto_sync":self.sync_flag.exists(),"auto_launch":self.boot_flag.exists(),"bulk":intent.BULK,"journal":self.journal.state(),"auto_develop":self.auto_develop,"direct_answers":self.shared.direct_answers,"sent":list(self.sent),"remaining":list(self.remaining),"batch_active":self.batch_active,"paused":self.pause_requested,
+            return {"reading":self.reading,"watch":self.watch_flag.exists(),"read_notice":self.read_notice,"catalog":self.catalog,"targets":list(areas.TARGETS),"team":self.team_status,"auto_sync":self.sync_flag.exists(),"auto_launch":self.boot_flag.exists(),"bulk":intent.BULK,"journal":self.journal.state(),"auto_develop":self.auto_develop,"direct_answers":self.shared.direct_answers,"sent":list(self.sent),"remaining":list(self.remaining),"batch_active":self.batch_active,"paused":self.pause_requested,
                     "batch_offline":self.batch_offline,"batch_warning":self.batch_warning,"failed_goals":list(self.failed_goals),"outbox":self.saved_changes,"version":VERSION,"profile":self.profile,"batch":list(self.batch),"waiting":len(self.queue),"busy":self.busy,"status":self.status,"progress":self.progress,
                     "pending":self.pending,"error":self.error,"engine":self.runtime.is_alive(),
                     "history":self.shared.snapshot(),"sources":list(self.sources),
@@ -378,10 +378,15 @@ class BrowserApp:
         def watch():
             try:
                 head=team.tip(team.managed_repo(self.root,create=True))
-                if self.catalog.get("sha")!=head:self.catalog=team.catalog(self.root)
-                self.read_notice=time.strftime("%H:%M:%S")+" 확인"
+                previous=self.catalog.get("sha")
+                incoming=team.catalog(self.root) if previous!=head else None
+                with self.lock:
+                    if self.quit.is_set() or not self.watch_flag.exists() or self.busy or self.catalog.get("sha")!=previous:return
+                    if incoming is not None:self.catalog=incoming
+                    self.read_notice=time.strftime("%H:%M:%S")+(" 새 소스 수신" if incoming else " 변경 없음")
                 self.saved_changes=outbox.pending(self.root);self.sent=outbox.sent_history(self.root)
-            except Exception:self.read_notice="연결 실패 · 마지막 수신본 유지"
+            except Exception:
+                if self.watch_flag.exists():self.read_notice="연결 실패 · 마지막 수신본 유지"
             finally:self.reading=False
         threading.Thread(target=watch,daemon=True).start()
 
@@ -575,7 +580,7 @@ class BrowserApp:
             return
         if action=="diagnose":
             def work():
-                result=inspect_installation(self.root,None)
+                result=inspect_installation(self.root)
                 with self.lock:self.diagnostic=result
                 self.set_status("로컬 환경 점검 완료")
             self.run("로컬 설치 상태 검사 중…",work);return

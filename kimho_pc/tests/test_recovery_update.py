@@ -6,7 +6,6 @@ import unittest
 import urllib.error
 from pathlib import Path
 from unittest.mock import Mock, patch
-from kimho_pc.knowledge import KnowledgeStore
 from kimho_pc.runtime import LocalRuntime, download_with_retry, download
 from kimho_pc.updates import latest_release, download_release, RELEASES_API, Release, REPO
 from kimho_pc.shared import SharedChat
@@ -71,15 +70,6 @@ class RecoveryUpdateTests(unittest.TestCase):
             rt.process.poll.return_value=None;self.assertTrue(rt.is_alive())
             rt.process.poll.return_value=1;self.assertFalse(rt.is_alive())
             rt.stop();self.assertIsNone(rt.port);self.assertFalse(rt.is_alive())
-    def test_latest_correction_wins_and_old_note_preserved(self):
-        with tempfile.TemporaryDirectory() as d:
-            store=KnowledgeStore(Path(d)/"notes.db")
-            old=store.add("삼성전자","예전 정보")
-            new=store.add("삼성전자","정정된 정보")
-            store.add("무관한 정보","커피")
-            found=store.search("삼성전자에 대해 알려주세요")
-            self.assertEqual([n.id for n in found],[new])
-            self.assertIn(old,[n.id for n in store.list()])
     def test_bounded_two_exchange_context(self):
         relay=Mock(return_value={"choices":[{"message":{"content":"답변"}}]})
         chat=SharedChat(relay)
