@@ -119,6 +119,14 @@ function draw(s){
     !s.batch_active&&remaining.length?(s.preview?"기존 수정안 검토 후 이어서 실행할 수 있습니다.":"재개 시 소스를 새로 준비합니다. "+(s.batch_offline?"로컬 전용":"웹 조사 사용")):"",
     s.batch_warning].filter(Boolean).join("\n"));
   hide("failed-goals",!failed.length||!!remaining.length);
+  hide("chat-review",!s.preview);
+  const quality=s.preview?.goal==="채팅 답변 품질 향상";
+  setText("chat-file",s.preview?"검토 대기 · "+s.preview.file:"");
+  setText("rule-text",quality?(s.direct_answers?"핵심 답변 규칙 적용 중 · 소스 승인은 별도입니다.":"가능하다는 말 대신 핵심 답과 확인 방법을 먼저 제시하도록 설정할 수 있습니다."):"변경된 코드를 확인한 뒤 저장하세요.");
+  hide("apply-rule",!quality);
+  $("apply-rule").disabled=s.busy;$("direct-answers").disabled=s.busy;
+  $("direct-answers").checked=s.direct_answers;
+  setText("apply-rule",s.direct_answers?"기본 답변으로 복원":"이 PC 답변에 적용");
   hide("batch",!s.batch.length);setText("batch",s.batch.join("\n\n"));
 
   setText("version","v"+s.version);setText("engine",s.engine?"로컬 AI 연결됨":"AI 준비 전");$("engine").classList.toggle("ready",s.engine);
@@ -320,3 +328,7 @@ $("local-check").onclick=()=>action({action:"local-check"});
 $("pause-batch").onclick=()=>action({action:"pause-batch"});
 $("clear-batch").onclick=()=>{if(confirm("남은 목표와 실패 목록만 지울까요? 수정안과 업로드 대기 항목은 유지됩니다."))action({action:"clear-batch",confirmed:true});};
 $("resume-batch").onclick=()=>{if(state?.remaining.length)action({action:"chat",prompt:state.remaining.join("\n"),mode:"develop",offline:state.batch_offline});};
+
+$("chat-open-review").onclick=()=>goPage("develop");
+$("apply-rule").onclick=()=>action({action:"direct-answers",enabled:!state.direct_answers});
+$("direct-answers").onchange=()=>action({action:"direct-answers",enabled:$("direct-answers").checked});

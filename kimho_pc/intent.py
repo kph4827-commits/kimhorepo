@@ -1,0 +1,46 @@
+"""Explicit Korean improvement commands, independent of model generation."""
+import re
+from kimho_pc.research import classify,plan_for
+
+CHAT="채팅 답변 품질 향상"
+DEFAULT=CHAT+"\n대화 맥락에서 마지막 정정 우선 반영\n웹검색 결과 중복 제거"
+def compact(value):
+    return re.sub(r"\s+","",value.casefold()).rstrip(".!~ㅋㅎ")
+def command(prompt,mode,history):
+    if mode in ("web","develop"):return mode,prompt
+    value=compact(prompt)
+    if value.startswith(("/개선","/기능개선","기능개선:","기능개선：","소스개선:")):
+        kind,goal=classify(prompt)
+        return kind,goal or DEFAULT
+    if re.search(r"[?？]|취소|하지마|하지말|하지않|말아|실행금지|중단|중지|가능해|가능한|할수있|어떻게|왜|설명해|알려줘|예시|실행하지|안해줘|보류|방법|하지는마",value) or len(prompt)>500:
+        return ("chat",prompt) if mode=="chat" or re.search("개선|실행|수정|추가",value) else classify(prompt)
+    follow=re.fullmatch(r"(?:응|네|그래)?(?:계속|바로|지금|다시|한번더|즉시|그거|그대로)*(?:실행|진행|계속)(?:해줘|해주세요|해|하자|부탁해)?",value)
+    if follow and len(history)>=2:
+        old=history[-2]
+        if old["role"]=="user" and re.search(r"기능\s*개선|채팅\s*개선|/개선|소스\s*개선",old["content"]):
+            prior=old["content"]
+            if not re.search(r"하지\s*마|취소|중지|중단",prior):
+                return "develop",target(prior)
+    if re.match(r"^(?:응)?(?:실행|진행)해줘",value) and re.search("기능|개선|최신기능",value):
+        return "develop",DEFAULT
+    if re.search(r"개선|고도화|업그레이드|최적화|보완|강화",value) and re.search(r"기능|채팅|답변|대화|응대|웹검색|웹브라우징|영상|깃허브|github|스토리|카메라|소스|모션|오류",value):
+        if re.search(r"(?:해줘|해주세요|해봐|해줄래|부탁해|부탁드려요|실행|진행|시작|적용|계속|하자|해라|해보자|해주라|해주세요|해주세용|개선|고도화|업그레이드|최적화)(?:좀|해|해줘|해주세요|해봐)?$",value):
+            return "develop",target(prompt)
+    return ("chat",prompt) if mode=="chat" else classify(prompt)
+
+def target(prompt):
+    value=compact(prompt)
+    if re.fullmatch(r"(?:응)?(?:채팅|대화|chat|쳇팅|채팅창)(?:기능)?(?:좀)?(?:개선|고도화|업그레이드|강화)(?:좀)?(?:해줘|해주세요|해봐|해|진행|실행|부탁해)?",value):return CHAT
+    try:plan_for(prompt)
+    except ValueError:return DEFAULT
+    return prompt
+
+LIVE_RULE="가능하다는 대답만 하지 말고 첫 문장에 질문의 핵심 답을 쓰세요. 해결 요청은 지금 할 일과 확인 방법을 구체적으로 제시하세요. 도구가 실행되지 않았으면 완료라고 하지 마세요."
+
+def quality_patch(work,target):
+    from kimho_pc.devtools import selection,read_source
+    rel,first,last=target
+    old=selection(read_source(work,rel),first,last)
+    if rel!="kimho_pc/quality.py" or not old.startswith("def guidance(") or old.count("    return text")!=1 or LIVE_RULE in old:
+        return None
+    return old.replace("    return text","    text += "+repr(" "+LIVE_RULE)+"\n    return text")

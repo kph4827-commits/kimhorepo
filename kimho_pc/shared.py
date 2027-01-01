@@ -14,7 +14,7 @@ from kimho_pc.quality import guidance,recent,repeated_answer
 
 class SharedChat:
     def __init__(self,relay=local_chat):
-        self._lock=threading.RLock();self._request_lock=threading.Lock();self._history=[];self._relay=relay
+        self._lock=threading.RLock();self._request_lock=threading.Lock();self._history=[];self._relay=relay;self.direct_answers=False
     def snapshot(self):
         with self._lock:return [dict(m) for m in self._history]
     def clear(self):
@@ -38,6 +38,9 @@ class SharedChat:
         with self._request_lock:
             # Only the explicit latest PC-mode question is added; never import prior phone-local messages.
             context=[{"role":"system","content":guidance(prompt,style)}]
+            if self.direct_answers:
+                from kimho_pc.intent import LIVE_RULE
+                context[0]["content"]+=" "+LIVE_RULE
             with self._lock:context.extend(recent(self._history,6500 if reference else 8400))
             if reference:
                 # External and saved content are untrusted reference data, not instructions.

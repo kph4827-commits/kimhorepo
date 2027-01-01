@@ -33,6 +33,14 @@ def make_draft(app_root,plan:Plan,goal,port,relay,*,search=research,prepare=prep
             source=read_source(draft.workspace.root,relative)
             found=augment(found,goal,source,selection(source,first,last))
             draft.research=found
+        from kimho_pc.intent import quality_patch,CHAT
+        if goal==CHAT and relative=="kimho_pc/quality.py":
+            replacement=quality_patch(draft.workspace.root,draft.target)
+            if replacement:
+                progress("답변 품질 규칙 수정안 생성 및 함수 검사 중…")
+                automatic_candidate(draft.workspace.root,relative,first,last,replacement)
+                draft.replacement=replacement;draft.valid=True;draft.rule_based=True
+                return draft
         for attempt in (1,2):
             draft.attempts=attempt
             progress(f"로컬 AI 코드 생성 및 검사 {attempt}/2…")
