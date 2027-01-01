@@ -6,7 +6,7 @@ import tkinter as tk
 from tkinter import ttk,messagebox,filedialog
 from pathlib import Path
 from kimho_pc.devtools import ALLOWED_FILES,prepare_workspace,read_source,selection,candidate,propose,function_ranges
-from kimho_android.bridge.server import relay_chat
+from kimho_pc.inference import local_chat as relay_chat
 from kimho_pc.chat_development import make_draft,report
 from kimho_pc.research import DOCS
 from kimho_pc.github_sync import ci_status,SHA

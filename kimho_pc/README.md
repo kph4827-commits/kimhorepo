@@ -1,4 +1,4 @@
-# Kimho AI PC 0.1.6
+# Kimho AI PC 0.1.7
 Windows 10/11 x64 portable companion to Kimho AI Local 0.2.0 (Galaxy S24).
 No paid API; local Qwen3-0.6B Q4_K_M with llama.cpp CPU runtime. First start downloads
 ~425 MB from the pinned official repositories, validates SHA-256, and runs inference
@@ -165,3 +165,23 @@ downloaded from their official locations.
   commands. No private chat transcript or source is sent to the docs/search
   APIs in development mode. No unattended self-installation, automatic merge,
   model weight training, or scheduling.
+
+
+## 0.1.7 chat repair
+- The chat composer and Send control have fixed grid rows; the transcript
+  shrinks instead of hiding the composer on small or scaled desktops.
+- First Send prepares the engine automatically, shows the question while
+  waiting, and dispatches the actual request when ready. A canceled or failed
+  request keeps the input editable and shows the actual error in the chat.
+  Progress is determinate for downloads and indeterminate for model start or
+  inference. Empty/reasoning-only AI responses retry with bounded context.
+- Production EXE contains app-local Microsoft Visual Studio x64 redistributable
+  CRT DLLs from the official Redist directory, with per-file SHA-256 checks,
+  copied only into Kimho's verified engine folder. No system DLL writes or
+  admin install. Standard Windows 10/11 x64 UCRT still required. The official
+  Microsoft central installer remains available if needed. App-local runtime
+  updates are provided by future Kimho releases.
+- The packaged UI test checks the input, progress bar and send control at
+  smaller sizes, enters a Tk keystroke and verifies actual first-send Korean
+  completion in the transcript using the real local model. Web research and
+  GitHub development still use the existing approval-based isolated workflow.

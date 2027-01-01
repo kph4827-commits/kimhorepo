@@ -3,7 +3,7 @@ from __future__ import annotations
 import os, sys, queue, threading, time, socket, shutil, tempfile, subprocess, webbrowser
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from kimho_pc.runtime import LocalRuntime, missing_vc_runtime, VC_REDIST_URL, sha
+from kimho_pc.runtime import LocalRuntime, missing_vc_runtime, VC_REDIST_URL, sha, bundled_crt, MODEL_SIZE, ENGINE_SIZE
 from kimho_pc.updates import latest_release, download_release
 from kimho_pc.conversations import ConversationStore
 from kimho_pc.developer_ui import DeveloperPanel
@@ -15,7 +15,7 @@ from kimho_android.bridge.server import RenderQueue
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 
-VERSION="0.1.6"
+VERSION="0.1.7"
 ROOT=Path(os.environ.get("LOCALAPPDATA",str(Path.home())))/"KimhoAI"
 BG="#f7fafc";INK="#203543";ACCENT="#286b77";SIDEBG="#eaf2f5";PAPER="#ffffff"
 def setup_ffmpeg(root):
@@ -56,11 +56,15 @@ class Desktop:
         self.ui=ui;ROOT.mkdir(parents=True,exist_ok=True);self.runtime=LocalRuntime(ROOT/"models")
         self.shared=SharedChat();self.bridge=PairingBridge();self.events=queue.Queue();self.render=RenderQueue(ROOT/"renders")
         self.knowledge=KnowledgeStore(ROOT/"knowledge.sqlite3");self.wiki_results=[];self.wiki_busy=False;self.inspecting=False;self.updating=False;self.recovery_used=False;self.auto_recover=tk.BooleanVar(value=True);self.last_diagnostics="";self.use_notes=tk.BooleanVar(value=True)
-        self.starting=False;self.sending=False;self.dev_inference=False;self.pairing=False;self.conversations=ConversationStore(ROOT/"conversations.sqlite3");self.last_history=None;self.last_jobs=None
-        self.status=tk.StringVar(value="AI 준비 필요 · 최초 1회 무료 모델 다운로드")
+        self.starting=False;self.sending=False;self.pending_chat=None;self.failed_chat=None;self.ready_action=None;self.ready_error=None;self.dev_inference=False;self.pairing=False;self.conversations=ConversationStore(ROOT/"conversations.sqlite3");self.last_history=None;self.last_jobs=None
+        self.status=tk.StringVar(value="질문을 입력하세요 · 첫 전송 시 AI 자동 준비")
         self.link=tk.StringVar(value="연결 전");self.url=tk.StringVar();self.pin=tk.StringVar();self.pair_key=tk.StringVar();self.peer=tk.StringVar();self.firewall_status=tk.StringVar(value="방화벽: 외부 연결 닫힘")
         ips=local_ips();self.host=tk.StringVar(value=ips[0] if ips else "")
-        ui.title("Kimho AI PC "+VERSION);ui.geometry("1100x760");ui.minsize(900,660);ui.configure(bg=BG)
+        ui.title("Kimho AI PC "+VERSION)
+        width=max(640,min(1100,ui.winfo_screenwidth()-60));height=max(460,min(760,ui.winfo_screenheight()-100))
+        ui.geometry(f"{width}x{height}");ui.minsize(min(720,width),min(480,height));ui.configure(bg=BG)
+        try:ui.iconbitmap(str(Path(__file__).with_name("kimho.ico")))
+        except tk.TclError:pass
         style=ttk.Style(ui);style.theme_use("clam")
         style.configure(".",font=("맑은 고딕",10),background=BG,foreground=INK)
         style.configure("TButton",padding=(10,7),background="#edf3f6",borderwidth=0)
@@ -73,7 +77,7 @@ class Desktop:
         style.map("Side.TButton",background=[("active","#d8e8ee")])
         style.configure("PageTitle.TLabel",font=("맑은 고딕",16,"bold"),foreground=INK)
         shell=ttk.Frame(ui);shell.pack(fill="both",expand=True)
-        sidebar=ttk.Frame(shell,width=190,padding=(13,18),style="Side.TFrame");sidebar.pack(side="left",fill="y");sidebar.pack_propagate(False)
+        sidebar=ttk.Frame(shell,width=160,padding=(13,18),style="Side.TFrame");sidebar.pack(side="left",fill="y");sidebar.pack_propagate(False)
         ttk.Label(sidebar,text="KIMHO AI",font=("맑은 고딕",19,"bold"),style="Side.TLabel").pack(anchor="w",padx=8)
         ttk.Label(sidebar,text="나만의 PC AI",style="Side.TLabel").pack(anchor="w",padx=8,pady=(2,20))
         ttk.Button(sidebar,text="＋ 새 대화",style="Primary.TButton",command=self.new_chat).pack(fill="x",pady=(0,12))
@@ -105,14 +109,15 @@ class Desktop:
         self.refresh_saved()
         self.open_page(chat)
         # Chat-first layout. Separate colors and spacing for user and assistant.
-        top=ttk.Frame(chat);top.pack(fill="x",pady=(0,7))
-        ttk.Label(top,text="PC · 연결된 S24 공유 대화",foreground="#52727d").pack(side="left")
+        chat.columnconfigure(0,weight=1);chat.rowconfigure(1,weight=1)
+        top=ttk.Frame(chat);top.grid(row=0,column=0,sticky="ew",pady=(0,7))
+        ttk.Label(top,text="AI 대화",foreground="#52727d").pack(side="left")
         ttk.Button(top,text="대화 저장",command=self.save_chat).pack(side="right")
         ttk.Button(top,text="TXT 저장",command=self.export_chat).pack(side="right",padx=5)
         ttk.Button(top,text="＋ 웹검색",command=lambda:self.command_prefix("웹검색: ")).pack(side="right",padx=3)
         ttk.Button(top,text="＋ 기능개선",command=lambda:self.command_prefix("기능개선: ")).pack(side="right",padx=3)
-        transcript_frame=ttk.Frame(chat);transcript_frame.pack(fill="both",expand=True)
-        self.transcript=tk.Text(transcript_frame,wrap="word",state="disabled",background=PAPER,foreground=INK,relief="flat",padx=24,pady=16,font=("맑은 고딕",11),spacing1=2,spacing3=5)
+        transcript_frame=ttk.Frame(chat);transcript_frame.grid(row=1,column=0,sticky="nsew")
+        self.transcript=tk.Text(transcript_frame,height=1,width=1,wrap="word",state="disabled",background=PAPER,foreground=INK,relief="flat",padx=24,pady=16,font=("맑은 고딕",11),spacing1=2,spacing3=5)
         self.transcript.pack(side="left",fill="both",expand=True)
         scroll=ttk.Scrollbar(transcript_frame,command=self.transcript.yview);scroll.pack(side="right",fill="y");self.transcript.configure(yscrollcommand=scroll.set)
         self.transcript.tag_config("user_name",foreground="#235d71",font=("맑은 고딕",10,"bold"),spacing1=10)
@@ -120,15 +125,16 @@ class Desktop:
         self.transcript.tag_config("user_body",background="#eaf4f8",lmargin1=12,lmargin2=12,rmargin=12,spacing1=6,spacing3=8)
         self.transcript.tag_config("ai_body",lmargin1=12,lmargin2=12,rmargin=12,spacing1=4,spacing3=8)
         self.transcript.tag_config("welcome",justify="center",font=("맑은 고딕",16,"bold"),foreground="#355e70",spacing1=35)
-        self.draft=tk.Text(chat,height=3,wrap="word",background=PAPER,foreground=INK,relief="solid",borderwidth=1,highlightthickness=1,highlightbackground="#d2e1e7",highlightcolor=ACCENT,font=("맑은 고딕",11),padx=12,pady=9);self.draft.pack(fill="x",pady=(10,5))
-        buttons=ttk.Frame(chat);buttons.pack(fill="x")
+        self.draft=tk.Text(chat,height=3,width=1,wrap="word",state="normal",background=PAPER,foreground=INK,relief="solid",borderwidth=1,highlightthickness=1,highlightbackground="#d2e1e7",highlightcolor=ACCENT,font=("맑은 고딕",11),padx=12,pady=9);self.draft.grid(row=2,column=0,sticky="ew",pady=(10,5))
+        buttons=ttk.Frame(chat);buttons.grid(row=3,column=0,sticky="ew")
         self.send_button=ttk.Button(buttons,text="보내기",style="Primary.TButton",command=self.send);self.send_button.pack(side="right")
         ttk.Checkbutton(buttons,text="저장 지식 참고",variable=self.use_notes).pack(side="left")
         ttk.Button(buttons,text="답변 정정",command=self.correct_answer).pack(side="left",padx=5)
-        ttk.Label(buttons,text="Enter 전송 · Shift+Enter 줄바꿈",foreground="#52727d").pack(side="right",padx=8)
+        ttk.Label(buttons,text="Enter 전송",foreground="#52727d").pack(side="right",padx=4)
         self.draft.bind("<Return>",self.enter_send)
         self.draft.bind("<Shift-Return>",lambda _:None)
         self.draft.bind("<Control-Return>",self.enter_send)
+        self.ui.after(100,self.draft.focus_set)
         self.build_knowledge(knowledge);self.build_improve(improve)
         self.dev_panel=DeveloperPanel(self,develop,ROOT)
         ttk.Label(pair,text="갤럭시 S24와 같은 Wi-Fi에서 연결",font=("맑은 고딕",15,"bold")).pack(anchor="w",pady=(0,8))
@@ -166,6 +172,7 @@ class Desktop:
         page.tkraise()
         self.page_title.set(self.page_names[page])
         for p,button in self.nav.items():button.configure(style="Selected.Side.TButton" if p is page else "Side.TButton")
+        if page is self.chat_tab and hasattr(self,"draft"):self.draft.focus_set()
     def enter_send(self,event):
         if event.state & 1:return None
         self.send();return "break"
@@ -176,6 +183,7 @@ class Desktop:
     def new_chat(self):
         if self.sending or self.dev_inference:return
         if self.shared.snapshot() and not messagebox.askyesno("새 대화","현재 공유 대화를 비웁니다. 필요하면 먼저 대화 저장을 선택하세요."):return
+        self.pending_chat=None;self.failed_chat=None
         self.run(self.shared.clear,lambda _,err:self.status.set(err or "새 대화 시작"))
         self.open_page(self.chat_tab)
     def save_chat(self):
@@ -343,26 +351,46 @@ class Desktop:
         self.open_page(self.chat_tab)
     def start_ai(self):
         if self.starting or self.sending or self.pairing or self.runtime.is_alive():return
-        missing=missing_vc_runtime()
-        if missing:
-            self.status.set("C++ 런타임 누락: "+", ".join(missing))
+        self.ensure_ai()
+    def ensure_ai(self,on_ready=None,on_error=None):
+        if self.runtime.is_alive():
+            if on_ready:on_ready()
+            return
+        if self.starting:
+            if on_ready:self.ready_action=on_ready;self.ready_error=on_error
+            return
+        if not bundled_crt().is_dir() and missing_vc_runtime():
+            reason="Windows C++ 런타임 누락. 공식 설치 후 다시 보내기를 누르세요."
+            self.status.set(reason)
+            if on_error:on_error(reason)
             self.install_runtime();return
-        if not messagebox.askokcancel("PC AI 준비","처음 시작할 때 공식 무료 엔진 및 모델 약 425MB를 내려받습니다. 이후 로컬에서 작동합니다. 계속할까요?"):return
+        files=((self.runtime.root/"llama-b13638.zip",ENGINE_SIZE),(self.runtime.root/"qwen3-06b-q4km.gguf",MODEL_SIZE))
+        try:cached=all(path.is_file() and path.stat().st_size==size for path,size in files)
+        except OSError:cached=False
+        if not cached and not messagebox.askokcancel("최초 AI 준비","무료 AI 모델과 엔진 약 425MB를 공식 사이트에서 다운로드합니다. 질문 내용은 PC 밖으로 전송하지 않습니다. 준비되면 질문을 자동 처리합니다. 계속할까요?"):
+            if on_error:on_error("AI 준비가 취소되었습니다. 다시 보내기를 누르세요.")
+            return
         self.recovery_used=False
-        self.launch_ai(offline=False)
-    def launch_ai(self,offline=False):
+        self.launch_ai(offline=False,on_ready=on_ready,on_error=on_error)
+    def launch_ai(self,offline=False,on_ready=None,on_error=None):
+        self.ready_action=on_ready;self.ready_error=on_error
         self.starting=True;self.start_button.configure(text="AI 복구 중" if offline else "AI 준비 중",state="disabled")
+        self.status.set("AI 엔진 준비 중 · 준비되면 질문을 자동 처리합니다");self.bar.configure(mode="indeterminate");self.bar.start(15)
         last=[0.0]
         def progress(name,n,total):
             now=time.monotonic()
             if now-last[0]<.15 and n!=total:return
             last[0]=now;self.events.put(("progress",name,n,total))
         def done(port,err):
-            self.starting=False
-            if err:self.status.set("AI 준비/복구 실패: "+err);self.start_button.configure(text="PC AI 시작 / 모델 준비",state="normal")
-            else:self.status.set("PC AI 복구 완료 · 오프라인 대화 가능 (S24는 다시 연결)" if offline else "PC AI 준비 완료 · 오프라인 대화 가능");self.start_button.configure(text="PC AI 실행 중",state="disabled");self.bar["value"]=100
+            self.starting=False;self.bar.stop();self.bar.configure(mode="determinate")
+            ready=self.ready_action;failure=self.ready_error;self.ready_action=None;self.ready_error=None
+            if err:
+                self.status.set("AI 준비/복구 실패: "+err);self.start_button.configure(text="PC AI 다시 시작",state="normal")
+                if failure:failure(err)
+            else:
+                self.status.set("PC AI 준비 완료 · 로컬 대화 가능");self.start_button.configure(text="PC AI 실행 중",state="disabled");self.bar["value"]=100
+                if ready:ready()
         def start():
-            # Old phone bridge is not rebound automatically on a new ephemeral port.
             self.bridge.stop()
             return self.runtime.start(progress,offline=offline)
         self.url.set("");self.pin.set("");self.link.set("연결 전")
@@ -383,7 +411,7 @@ class Desktop:
             return found
         def done(result,err):
             self.sending=False;self.send_button.configure(state="normal")
-            if err:self.status.set("웹 조회 오류: "+str(err));return
+            if err:self.show_chat_error(prompt,"웹 조회 오류: "+str(err));return
             if self.draft.get("1.0","end").strip()==prompt:self.draft.delete("1.0","end")
             self.status.set("웹 조회 완료 · 출처는 대화에 표시됨" if result.sources else "웹 자료 없음 또는 조회 제한")
         self.run(work,done)
@@ -398,23 +426,40 @@ class Desktop:
         if mode=="develop":
             try:plan=plan_for(goal)
             except ValueError as exc:messagebox.showinfo("개선 대상",str(exc));return
-            self.dev_panel.start_from_chat(prompt,goal,plan);return
-        if self.starting or not self.runtime.is_alive():messagebox.showinfo("안내","먼저 PC AI를 시작하고 준비가 완료될 때까지 기다리세요.");return
+            self.ensure_ai(lambda:self.dev_panel.start_from_chat(prompt,goal,plan),lambda reason:self.show_chat_error(prompt,reason));return
         self.send_prompt(prompt)
+    def show_chat_error(self,prompt,reason):
+        self.pending_chat=None;self.failed_chat=(prompt,str(reason)[:1200]);self.sending=False
+        self.send_button.configure(text="다시 보내기",state="normal")
+        self.status.set("응답하지 못했습니다 · 대화창에서 원인을 확인하세요");self.bar.stop();self.bar.configure(mode="determinate")
     def send_prompt(self,prompt,wiki=(),local_notes=True):
+        if self.sending or self.dev_inference:return
         use_notes=local_notes and self.use_notes.get()
-        self.sending=True;self.send_button.configure(state="disabled");self.status.set("AI 응답 생성 중")
+        self.sending=True;self.failed_chat=None;self.pending_chat=(prompt,"AI 준비 중…")
+        self.send_button.configure(text="답변 대기 중",state="disabled")
+        recovered=[False]
         def work():
-            notes=self.knowledge.search(prompt) if use_notes and not wiki else []
+            try:notes=self.knowledge.search(prompt) if use_notes and not wiki else []
+            except Exception:notes=[]  # corrupted optional knowledge cannot block chat
             reference,sources=references(notes,wiki)
             return self.shared.request({"messages":[{"role":"user","content":prompt}]},self.runtime.port,reference=reference,sources=sources)
         def done(result,err):
-            self.sending=False;self.send_button.configure(state="normal")
-            if err:self.status.set("응답 오류: "+err)
-            else:
-                if self.draft.get("1.0","end").strip()==prompt:self.draft.delete("1.0","end")
-                self.status.set("PC AI 준비 완료")
-        self.run(work,done)
+            if err:
+                if not self.runtime.is_alive() and not recovered[0]:
+                    recovered[0]=True;self.pending_chat=(prompt,"AI 연결 끊김 · 검증된 엔진으로 복구 중…")
+                    self.launch_ai(offline=True,on_ready=submit,on_error=lambda reason:self.show_chat_error(prompt,reason))
+                else:self.show_chat_error(prompt,err)
+                return
+            self.pending_chat=None;self.failed_chat=None;self.sending=False
+            self.bar.stop();self.bar.configure(mode="determinate",value=100)
+            self.send_button.configure(text="보내기",state="normal")
+            if self.draft.get("1.0","end").strip()==prompt:self.draft.delete("1.0","end")
+            self.status.set("AI 답변 완료")
+        def submit():
+            self.pending_chat=(prompt,"로컬 AI가 답변을 생성하고 있습니다…")
+            self.status.set("AI 응답 생성 중 · 느린 PC에서는 시간이 걸릴 수 있습니다");self.bar.configure(mode="indeterminate");self.bar.start(15)
+            self.run(work,done)
+        self.ensure_ai(submit,lambda reason:self.show_chat_error(prompt,reason))
     def clear(self):
         if messagebox.askyesno("대화 삭제","PC 공유 세션을 지울까요? 휴대폰에 저장된 기록은 삭제되지 않습니다."):
             self.run(self.shared.clear,lambda _,err:self.status.set(err or "PC 공유 세션 삭제 완료"))
@@ -463,7 +508,8 @@ class Desktop:
             try:event=self.events.get_nowait()
             except queue.Empty:break
             if event[0]=="progress":
-                _,name,n,total=event;self.status.set(f"{name} 확인 · {n/1e6:.1f}/{total/1e6:.1f} MB");self.bar["value"]=100*n/total
+                _,name,n,total=event;self.bar.stop();self.bar.configure(mode="determinate");self.status.set(f"{name} 확인 · {n/1e6:.1f}/{total/1e6:.1f} MB");self.bar["value"]=100*n/total
+                if name=="AI 모델" and n==total:self.bar.configure(mode="indeterminate");self.bar.start(15);self.status.set("모델 다운로드 완료 · AI 엔진 시작 중…")
             else:event[0](event[1],event[2])
         if not self.starting and not self.sending and not self.dev_inference and not self.pairing and self.runtime.port is not None and not self.runtime.is_alive():
             if self.auto_recover.get() and not self.recovery_used:
@@ -474,14 +520,19 @@ class Desktop:
                 self.start_button.configure(text="PC AI 다시 시작",state="normal")
                 self.status.set("AI 엔진이 중단되었습니다. 다시 시작하세요.")
                 self.stop_pair()
-        hist=self.shared.snapshot()
-        if hist!=self.last_history:
-            self.last_history=hist;self.transcript.configure(state="normal");self.transcript.delete("1.0","end")
-            if not hist:self.transcript.insert("end","무엇을 도와드릴까요?\n",("welcome",));self.transcript.insert("end","PC AI를 시작하고 질문하세요.\n웹검색: 검색어   ·   기능개선: 개선할 기능\n/github 연결   ·   /github 상태\n")
+        hist=self.shared.snapshot();view=(hist,self.pending_chat,self.failed_chat)
+        if view!=self.last_history:
+            self.last_history=view;self.transcript.configure(state="normal");self.transcript.delete("1.0","end")
+            if not hist:self.transcript.insert("end","무엇을 도와드릴까요?\n",("welcome",));self.transcript.insert("end","질문을 보내면 AI가 자동 준비됩니다.\n웹검색: 검색어   ·   기능개선: 개선할 기능\n/github 연결   ·   /github 상태\n")
             for msg in hist:
                 is_user=msg["role"]=="user"
                 self.transcript.insert("end",("나" if is_user else "Kimho AI")+"\n",("user_name" if is_user else "ai_name",))
                 self.transcript.insert("end",msg["content"]+"\n\n",("user_body" if is_user else "ai_body",))
+            if self.pending_chat or self.failed_chat:
+                question,detail=self.pending_chat or self.failed_chat
+                self.transcript.insert("end","나\n",("user_name",));self.transcript.insert("end",question+"\n\n",("user_body",))
+                self.transcript.insert("end",("시스템 오류" if self.failed_chat else "Kimho AI · 진행 중")+"\n",("ai_name",))
+                self.transcript.insert("end",detail+"\n"+("입력 내용은 유지됩니다. 다시 보내기를 누르세요.\n" if self.failed_chat else ""),("ai_body",))
             self.transcript.configure(state="disabled");self.transcript.see("end")
         jobs=self.render.snapshot()
         if jobs!=self.last_jobs:
@@ -552,21 +603,35 @@ def self_test_ui():
     global ROOT
     with tempfile.TemporaryDirectory() as d:
         ROOT=Path(d)
-        window=tk.Tk();window.withdraw()
+        window=tk.Tk()
         desktop=Desktop(window)
         try:
             for page in desktop.page_names:
                 desktop.open_page(page);window.update_idletasks()
                 assert desktop.page_title.get()==desktop.page_names[page]
-            desktop.open_page(desktop.chat_tab);window.update_idletasks()
+            desktop.open_page(desktop.chat_tab)
+            for size in ("900x660","760x500"):
+                window.geometry(size);window.update()
+                assert desktop.draft.winfo_ismapped() and desktop.draft.winfo_height()>=40, "Chat input clipped"
+                assert desktop.send_button.winfo_ismapped() and desktop.send_button.winfo_height()>15, "Send button clipped"
+                assert desktop.bar.winfo_ismapped() and desktop.bar.winfo_height()>5, "Progress bar clipped"
+            desktop.draft.focus_force();window.update()
+            desktop.draft.event_generate("<KeyPress>",keysym="a");desktop.draft.event_generate("<KeyRelease>",keysym="a");window.update()
+            assert desktop.draft.get("1.0","end-1c")=="a", "Tk keyboard input not received"
+            desktop.draft.delete("1.0","end")
+            print("Packaged visible chat composer keyboard and send controls passed",flush=True)
             assert desktop.dev_panel.workspace is None
             print("Packaged desktop UI navigation self-test passed",flush=True)
         finally:desktop.close()
 
 def self_test_ai():
     """Exercise real, verified first-run provisioning and local server health."""
+    global ROOT
+    import re,urllib.request
+    from unittest.mock import patch
+    from kimho_pc.inference import local_chat as relay_chat
     with tempfile.TemporaryDirectory() as d:
-        runtime=LocalRuntime(Path(d)/"models")
+        ROOT=Path(d);window=tk.Tk();desktop=Desktop(window);runtime=desktop.runtime
         last={}
         def progress(name,n,total):
             pct=n*100//total
@@ -575,20 +640,33 @@ def self_test_ai():
                 print(f"{name}: {pct}% ({n}/{total})",flush=True)
                 last[name]=bucket
         try:
-            print("Starting verified HTTPS downloads and local runtime",flush=True)
-            port=runtime.start(progress)
-            import json,urllib.request
+            # Exactly the shipped chat composer and Send callback. Do not call
+            # the server health endpoint directly as a substitute for UI chat.
+            prompt="안녕하세요. 한국어로 안녕하세요라고 짧게 답해 주세요."
+            desktop.draft.insert("1.0",prompt)
+            with patch.object(messagebox,"askokcancel",return_value=True):
+                desktop.send_button.invoke()
+                deadline=time.monotonic()+300
+                while desktop.sending and time.monotonic()<deadline:
+                    window.update();time.sleep(.03)
+                window.update()
+            if desktop.failed_chat:raise RuntimeError("First-send UI chat failed: "+str(desktop.failed_chat))
+            if desktop.sending:raise RuntimeError("First-send UI chat timed out")
+            history=desktop.shared.snapshot()
+            if len(history)!=2 or history[0]["content"]!=prompt or not re.search(r"[가-힣]",history[1]["content"]):
+                raise RuntimeError("Actual Korean assistant answer missing")
+            transcript=desktop.transcript.get("1.0","end")
+            if prompt not in transcript or history[1]["content"] not in transcript:raise RuntimeError("AI answer not displayed in actual chat transcript")
+            if not runtime.is_alive():raise RuntimeError("Local AI not running")
+            from kimho_pc.runtime import CRT_REQUIRED
+            engine=next((runtime.root/"llama-b13638").rglob("llama-server.exe")).parent
+            assert all((engine/name).is_file() for name in CRT_REQUIRED),"App-local CRT not staged"
+            print("Packaged app-local C++ runtime verification passed",flush=True)
+            print("Packaged actual first-send Korean chat UI self-test passed",flush=True)
+            port=runtime.port
             opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
-            req=urllib.request.Request(f"http://127.0.0.1:{port}/v1/chat/completions",
-                data=json.dumps({"model":"local","messages":[{"role":"user","content":"Reply with OK."}],"max_tokens":16,"stream":False}).encode(),
-                headers={"Content-Type":"application/json"})
-            with opener.open(req,timeout=60) as response:
-                result=json.load(response)
-            if not isinstance(result.get("choices"),list) or not result["choices"]:
-                raise RuntimeError("Local model did not return a completion")
             # Actual local model generates a bounded source replacement with research context.
             from kimho_pc.devtools import propose,candidate
-            from kimho_android.bridge.server import relay_chat
             fixture=Path(d)/"draft-fixture";source=fixture/"video_engine"/"camera.py"
             source.parent.mkdir(parents=True);source.write_text("def camera_view():\n    return 1\n",encoding="utf-8")
             raw=propose(fixture,"video_engine/camera.py",1,2,
@@ -627,7 +705,7 @@ def self_test_ai():
             print("Packaged offline recovery self-test passed",flush=True)
             print("Packaged HTTPS provisioning and local AI self-test passed",flush=True)
         finally:
-            runtime.stop()
+            runtime.stop();desktop.bridge.stop();desktop.render.close();window.destroy()
 
 def self_test_main():
     # PyInstaller --windowed programs have no console streams. Capture diagnostics

@@ -1,6 +1,6 @@
 """Verified first-run Windows CPU model/runtime provisioning. No API key or cloud chat."""
 from __future__ import annotations
-import ctypes, hashlib, os, shutil, socket, ssl, subprocess, time, urllib.error, urllib.request, zipfile
+import ctypes, hashlib, json, os, shutil, socket, ssl, subprocess, sys, time, urllib.error, urllib.request, zipfile
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 
@@ -108,7 +108,7 @@ def download(url,target,size,digest,progress):
         if valid(part,size,digest):os.replace(part,target);progress(size,size);return
         part.unlink(missing_ok=True);offset=0
     if shutil.disk_usage(target.parent).free<size-offset+64*1024*1024:raise OSError("디스크 여유 공간 부족")
-    headers={"User-Agent":"KimhoAI-PC/0.1.5","Accept-Encoding":"identity"}
+    headers={"User-Agent":"KimhoAI-PC/0.1.7","Accept-Encoding":"identity"}
     if offset:headers["Range"]=f"bytes={offset}-"
     with open_download(urllib.request.Request(url,headers=headers),timeout=45) as response:
         if response.status==200:
@@ -168,12 +168,63 @@ def extract_engine(archive,destination):
     finally:shutil.rmtree(staging,ignore_errors=True)
     return next(destination.rglob("llama-server.exe"))
 
+# App-local Microsoft redistributable files bundled from Visual Studio's
+# designated Redist directory (not copied from Windows System32).
+CRT_ALLOWED={"msvcp140.dll","msvcp140_1.dll","msvcp140_2.dll","msvcp140_atomic_wait.dll","msvcp140_codecvt_ids.dll","vcruntime140.dll","vcruntime140_1.dll","vcruntime140_threads.dll","concrt140.dll"}
+CRT_REQUIRED={name.lower() for name in VC_DLLS}
+
+BUNDLED_CRT=Path(__file__).resolve().parents[1]/"kimho_crt"
+
+def bundled_crt():
+    return BUNDLED_CRT
+
+def stage_crt(destination,bundle=None):
+    bundle=Path(bundle) if bundle else bundled_crt()
+    if not bundle.is_dir():return False
+    manifest=json.loads((bundle/"manifest.json").read_text(encoding="utf-8-sig"))
+    if not isinstance(manifest,dict) or not CRT_REQUIRED.issubset(manifest) or not set(manifest).issubset(CRT_ALLOWED):
+        raise RuntimeError("번들 C++ 런타임 목록 오류")
+    for name,digest in manifest.items():
+        source=bundle/name
+        if not source.is_file() or source.is_symlink() or not isinstance(digest,str) or len(digest)!=64 or sha(source)!=digest:
+            raise RuntimeError("번들 C++ 런타임 무결성 오류: "+name)
+    for name,digest in manifest.items():
+        target=Path(destination)/name
+        shutil.copyfile(bundle/name,target)
+        if sha(target)!=digest:raise RuntimeError("C++ 런타임 복사 오류")
+    return True
+
+def clean_child_env():
+    env=os.environ.copy()
+    base=getattr(sys,"_MEIPASS",None)
+    if base:
+        root=os.path.normcase(os.path.abspath(base))
+        paths=[]
+        for entry in env.get("PATH","").split(os.pathsep):
+            if not entry:continue
+            value=os.path.normcase(os.path.abspath(entry))
+            if value!=root and not value.startswith(root+os.sep):paths.append(entry)
+        env["PATH"]=os.pathsep.join(paths)
+    return env
+
+def external_popen(command,**kwargs):
+    # PyInstaller sets DLL directory for its own process; external binaries
+    # must use their own app-local or standard Windows libraries instead.
+    base=getattr(sys,"_MEIPASS",None)
+    if os.name=="nt" and base:
+        kernel=ctypes.windll.kernel32
+        if not kernel.SetDllDirectoryW(None):raise OSError("Windows DLL 검색 경로 초기화 실패")
+        try:return subprocess.Popen(command,env=clean_child_env(),**kwargs)
+        finally:kernel.SetDllDirectoryW(str(base))
+    return subprocess.Popen(command,env=clean_child_env(),**kwargs)
+
 class LocalRuntime:
     def __init__(self,root):
         self.root=Path(root);self.process=None;self.port=None
     def prepare(self,progress,*,offline=False):
         if os.name!="nt":raise RuntimeError("This portable runtime targets Windows 64-bit.")
-        require_vc_runtime()
+        # An app-local redistributable avoids requiring an administrator install.
+        if not bundled_crt().is_dir():require_vc_runtime()
         self.root.mkdir(parents=True,exist_ok=True)
         archive=self.root/"llama-b13638.zip";model=self.root/"qwen3-06b-q4km.gguf"
         if offline:
@@ -186,28 +237,31 @@ class LocalRuntime:
             download_with_retry(MODEL_URL,model,MODEL_SIZE,MODEL_SHA,lambda n,t:progress("AI 모델",n,t))
         # Re-extract only from the verified archive on every start.
         exe=extract_engine(archive,self.root/"llama-b13638")
+        stage_crt(exe.parent)
         return exe,model
     def start(self,progress,*,offline=False):
         self.stop();exe,model=self.prepare(progress,offline=offline)
         with socket.socket() as s:s.bind(("127.0.0.1",0));port=s.getsockname()[1]
         flags=getattr(subprocess,"CREATE_NO_WINDOW",0)
-        self.process=subprocess.Popen([str(exe),"-m",str(model),"--alias","local","--host","127.0.0.1","--port",str(port),"-c","4096","-t",str(max(2,min(os.cpu_count() or 4,6)))],
-            cwd=str(exe.parent),stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,creationflags=flags)
+        log_path=self.root/"engine-start.log"
+        args=[str(exe),"-m",str(model),"--alias","local","--host","127.0.0.1","--port",str(port),"-c","4096","-t",str(max(1,min(os.cpu_count() or 4,6))),"--chat-template-kwargs",'{"enable_thinking":false}']
+        with log_path.open("wb") as log:
+            self.process=external_popen(args,cwd=str(exe.parent),stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,creationflags=flags)
         # Publish the port only once the model is healthy.
         try:
             opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
-            for _ in range(120):
+            for _ in range(180):
                 exit_code=self.process.poll()
                 if exit_code is not None:
                     if exit_code & 0xffffffff == 0xC0000135:
                         raise RuntimeError("Windows DLL 누락: Visual C++ x64 설치/복구 후 다시 시작하세요: "+VC_REDIST_URL)
-                    raise RuntimeError(f"llama-server terminated ({exit_code}); check PC CPU/runtime compatibility")
+                    raise RuntimeError(f"AI 엔진 종료 (0x{exit_code & 0xffffffff:08X}). CPU/메모리 또는 실행 엔진 호환성 점검 필요. 엔진 기록: {log_path}")
                 try:
                     with opener.open(f"http://127.0.0.1:{port}/health",timeout=1) as r:
                         if r.status==200:self.port=port;return port
                 except OSError:pass
                 time.sleep(.5)
-            raise RuntimeError("AI model startup timed out")
+            raise RuntimeError("AI 모델 시작 제한시간 초과. 엔진 기록: "+str(log_path))
         except Exception:self.stop();raise
     def is_alive(self):
         process=self.process

@@ -6,11 +6,12 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes,serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
-from kimho_android.bridge.server import DeviceAuth,Gateway,relay_chat
+from kimho_android.bridge.server import DeviceAuth,Gateway
+from kimho_pc.inference import local_chat,ChatError,answer_text
 from kimho_android.bridge.firewall import IngressPolicy,private_ipv4
 
 class SharedChat:
-    def __init__(self,relay=relay_chat):
+    def __init__(self,relay=local_chat):
         self._lock=threading.RLock();self._request_lock=threading.Lock();self._history=[];self._relay=relay
     def snapshot(self):
         with self._lock:return [dict(m) for m in self._history]
@@ -53,11 +54,15 @@ class SharedChat:
                 prompt_content = prompt + "\n\n[참고 자료 시작]\n" + reference[:850] + "\n[참고 자료 끝]\n질문에 답하고 자료만으로 확실하지 않으면 표시하세요."
             else:prompt_content=prompt
             context.append({"role":"user","content":prompt_content+"\n/no_think"})
-            reply=self._relay({"messages":context},port)
-            answer=reply["choices"][0]["message"]["content"]
-            import re
-            answer=re.sub(r"(?is)<think>.*?</think>","",answer).strip()
-            if not answer or "<think>" in answer.lower():raise RuntimeError("Incomplete model response")
+            # If the model produces no final answer or an overlong context, try
+            # once with a fresh minimal context. Never add a failed exchange.
+            try:
+                reply=self._relay({"messages":context},port)
+                answer=answer_text(reply["choices"][0]["message"]["content"])
+            except ChatError:
+                minimal=[context[0],context[-1]]
+                reply=self._relay({"messages":minimal},port)
+                answer=answer_text(reply["choices"][0]["message"]["content"])
             if reference and sources:
                 answer += "\n\n참고 자료 (자동 첨부):\n" + "\n".join(str(x)[:300] for x in sources[:4])
             with self._lock:self._history.extend([{"role":"user","content":prompt},{"role":"assistant","content":answer[:16000]}]);self._history=self._history[-20:]

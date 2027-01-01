@@ -47,10 +47,38 @@ jobs:
       - name: Verify public GitHub development worktree (read only)
         timeout-minutes: 4
         run: python -c "import tempfile; from pathlib import Path; from kimho_pc.devtools import prepare_workspace, read_source; d=tempfile.TemporaryDirectory(); w=prepare_workspace(Path(d.name)); assert w.branch.startswith('kimho-pc-improve/') and read_source(w.root,'kimho_pc/knowledge.py'); print('Live GitHub isolated worktree passed'); d.cleanup()"
+      - name: Stage official application-local x64 C++ redistributables
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio/Installer/vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw "Visual Studio C++ installation not found" }
+          $dirs = Get-ChildItem (Join-Path $vs "VC/Redist/MSVC") -Directory | Sort-Object { [version]$_.Name } -Descending
+          $crt = $null
+          foreach ($dir in $dirs) {
+            $candidate = Join-Path $dir.FullName "x64/Microsoft.VC143.CRT"
+            if (Test-Path $candidate) { $crt=$candidate; break }
+          }
+          if (-not $crt) { throw "Official Visual Studio x64 CRT redist directory missing" }
+          $dest = New-Item -ItemType Directory -Path "kimho_crt" -Force
+          $names = @("msvcp140.dll","msvcp140_1.dll","msvcp140_2.dll","msvcp140_atomic_wait.dll","msvcp140_codecvt_ids.dll","vcruntime140.dll","vcruntime140_1.dll","vcruntime140_threads.dll","concrt140.dll")
+          $manifest = @{}
+          foreach ($name in $names) {
+            $src = Join-Path $crt $name
+            if (Test-Path $src) {
+              Copy-Item $src (Join-Path $dest.FullName $name)
+              $manifest[$name] = (Get-FileHash $src -Algorithm SHA256).Hash.ToLowerInvariant()
+            }
+          }
+          foreach ($name in @("msvcp140.dll","vcruntime140.dll","vcruntime140_1.dll")) {
+            if (-not $manifest.ContainsKey($name)) { throw "Missing redistributable $name" }
+          }
+          $manifest | ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $dest.FullName "manifest.json")
+          Write-Output "Official app-local x64 CRT staging passed"
       - name: Windows executable build
         shell: pwsh
         run: |
-          python -m PyInstaller --noconfirm --clean --onefile --windowed --name Kimho_AI_PC --paths . --collect-submodules video_engine --collect-all imageio_ffmpeg --collect-all truststore --collect-data certifi kimho_pc/desktop.py
+          python -m PyInstaller --noconfirm --clean --onefile --windowed --name Kimho_AI_PC --paths . --collect-submodules video_engine --collect-all imageio_ffmpeg --collect-all truststore --collect-data certifi --icon kimho_pc/kimho.ico --add-data "kimho_pc/kimho.ico;kimho_pc" --add-data "kimho_crt;kimho_crt" kimho_pc/desktop.py
       - name: Verify packaged MP4 renderer
         shell: pwsh
         run: |
@@ -88,6 +116,7 @@ jobs:
           }
           if (-not (Test-Path $env:KIMHO_SELF_TEST_LOG)) { throw "missing UI self-test log" }
           if (-not (Select-String -Path $env:KIMHO_SELF_TEST_LOG -SimpleMatch "Packaged desktop UI navigation self-test passed" -Quiet)) { throw "UI navigation not verified" }
+          if (-not (Select-String -Path $env:KIMHO_SELF_TEST_LOG -SimpleMatch "Packaged visible chat composer keyboard and send controls passed" -Quiet)) { throw "Chat composer keyboard and send controls not verified" }
       - name: Verify packaged HTTPS model download and local AI
         timeout-minutes: 11
         shell: pwsh
@@ -107,6 +136,8 @@ jobs:
           }
           if (-not (Test-Path $env:KIMHO_SELF_TEST_LOG)) { throw "missing AI self-test log" }
           if (-not (Select-String -Path $env:KIMHO_SELF_TEST_LOG -SimpleMatch "Packaged HTTPS provisioning and local AI self-test passed" -Quiet)) { throw "AI self-test completion not verified" }
+          if (-not (Select-String -Path $env:KIMHO_SELF_TEST_LOG -SimpleMatch "Packaged actual first-send Korean chat UI self-test passed" -Quiet)) { throw "Real Korean UI chat not verified" }
+          if (-not (Select-String -Path $env:KIMHO_SELF_TEST_LOG -SimpleMatch "Packaged app-local C++ runtime verification passed" -Quiet)) { throw "App-local CRT not verified" }
           if (-not (Select-String -Path $env:KIMHO_SELF_TEST_LOG -SimpleMatch "Packaged offline recovery self-test passed" -Quiet)) { throw "Offline AI recovery not verified" }
           if (-not (Select-String -Path $env:KIMHO_SELF_TEST_LOG -SimpleMatch "Packaged local research-aware draft safety self-test passed" -Quiet)) { throw "Local research-aware draft not verified" }
           if (-not (Select-String -Path $env:KIMHO_SELF_TEST_LOG -SimpleMatch "Packaged live research GitHub and local AI draft self-test passed" -Quiet)) { throw "Integrated research-to-draft not verified" }
@@ -117,8 +148,8 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  publish-v016:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/mobile/kimho-ai-s24-20261227' && github.event.head_commit.message == 'Kimho AI PC 0.1.6 end-to-end research and GitHub validation'
+  publish-v017:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/mobile/kimho-ai-s24-20261227' && github.event.head_commit.message == 'Kimho AI PC 0.1.7 repair actual desktop chat input and runtime'
     needs: windows-x64
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -139,6 +170,6 @@ jobs:
           cd release
           test -s Kimho_AI_PC.exe
           sha256sum Kimho_AI_PC.exe > SHA256SUMS.txt
-          printf 'Kimho AI PC v0.1.6 Windows x64 prerelease.\n\n- Chat-driven public GitHub, Wikipedia and official documentation lookup, live source retrieval, validated local AI drafts with one retry, GitHub dry-run connection checks and exact commit CI results. Approved changes only are committed and pushed to dedicated branches.\n- Retains offline recovery, verified updates, knowledge retrieval, Wikipedia lookup, S24 pairing and video preview. No paid API, automatic merge or model training.\n- Uses the existing S24 pairing and video preview. No schedule changes.\n- Install/repair Microsoft Visual C++ x64 when requested: https://aka.ms/vc14/vc_redist.x64.exe .\n- Unsigned test executable. Verify SHA256SUMS.txt. Not tested on the end user physical PC.\n\nSource: %s\nWindows build: %s/%s/actions/runs/%s\n' "$GITHUB_SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" > release-notes.md
-          gh release create kimho-ai-pc-v0.1.6 Kimho_AI_PC.exe SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Kimho AI PC v0.1.6 (Windows x64)" --notes-file release-notes.md --prerelease
-          gh release view kimho-ai-pc-v0.1.6 --repo "$GITHUB_REPOSITORY" --json url,assets
+          printf 'Kimho AI PC v0.1.7 Windows x64 prerelease.\n\n- Fixed chat composer visibility at smaller window sizes, first-send automatic AI startup, real Korean chat UI response check, app-local official C++ runtime, visible progress and response errors. Chat-driven GitHub and documentation research, local code improvements and exact CI status are retained.\n- Retains offline recovery, verified updates, knowledge retrieval, Wikipedia lookup, S24 pairing and video preview. No paid API, automatic merge or model training.\n- Uses the existing S24 pairing and video preview. No schedule changes.\n- Install/repair Microsoft Visual C++ x64 when requested: https://aka.ms/vc14/vc_redist.x64.exe .\n- Unsigned test executable. Verify SHA256SUMS.txt. Not tested on the end user physical PC.\n\nSource: %s\nWindows build: %s/%s/actions/runs/%s\n' "$GITHUB_SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" > release-notes.md
+          gh release create kimho-ai-pc-v0.1.7 Kimho_AI_PC.exe SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Kimho AI PC v0.1.7 (Windows x64)" --notes-file release-notes.md --prerelease
+          gh release view kimho-ai-pc-v0.1.7 --repo "$GITHUB_REPOSITORY" --json url,assets

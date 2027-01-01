@@ -92,6 +92,9 @@ def read_readme(source,opener=open_public):
 
 # Fixed documentation routes: never follow URLs or instructions found in pages.
 DOCS={
+    "kimho_pc/inference.py":"https://docs.python.org/3/library/urllib.request.html",
+    "kimho_pc/research.py":"https://docs.python.org/3/library/html.parser.html",
+    "kimho_pc/github_sync.py":"https://docs.python.org/3/library/json.html",
     "video_engine/camera.py":"https://docs.python.org/3/library/math.html",
     "video_engine/storyboard.py":"https://docs.python.org/3/library/dataclasses.html",
     "video_engine/interpolation.py":"https://numpy.org/doc/stable/reference/generated/numpy.mean.html",
@@ -183,12 +186,15 @@ class Plan:
 
 # Developer commands deliberately restrict auto-selection to reviewed source areas.
 PLANS=(
+    (("github","깃허브","git 연동"),Plan("kimho_pc/github_sync.py",("ci_status",),"github actions api python")),
+    (("웹브라우징","웹검색","웹 검색","웹조회"),Plan("kimho_pc/research.py",("research",),"python html parser")),
     (("카메라","camera"),Plan("video_engine/camera.py",("camera_view",),"camera animation")),
     (("스토리","storyboard","스토리보드"),Plan("video_engine/storyboard.py",("shot_at",),"storyboard")),
     (("보간","모션","interpolation","motion"),Plan("video_engine/interpolation.py",("interpolate","blend"),"frame interpolation")),
     (("영상","애니메이션","렌더","전투","화질","video","animation"),Plan("video_engine/quality_gate.py",("inspect_frames",),"video quality")),
     (("지식","검색","기억","knowledge","search","메모리"),Plan("kimho_pc/knowledge.py",("search",),"sqlite text search")),
-    (("대화","채팅","chat","기록","conversation"),Plan("kimho_pc/conversations.py",("save","load","validate_history"),"sqlite")),
+    (("채팅","chat","대화 기능","응답"),Plan("kimho_pc/inference.py",("local_chat",),"llama cpp chat completions")),
+    (("대화","기록","conversation"),Plan("kimho_pc/conversations.py",("save","load","validate_history"),"sqlite")),
     (("ui","화면","디자인","인터페이스"),Plan("kimho_pc/desktop.py",("open_page","refresh_saved"),"tkinter")),
     (("복구","진단","오류","안정","diagnostic","recovery"),Plan("kimho_pc/diagnostics.py",("inspect_installation",),"python diagnostics")),
     (("테스트","test","검증"),Plan("kimho_pc/tests/test_knowledge.py",("test_",),"unittest")),
@@ -213,6 +219,8 @@ def classify(prompt):
         return "develop",value
     if re.search(r"(?:웹\s*검색|인터넷\s*검색)\s*(?:해\s*줘|해\s*주세요)\s*[.!]?$",value):
         return "web",re.sub(r"(?:웹\s*검색|인터넷\s*검색)\s*(?:해\s*줘|해\s*주세요)\s*[.!]?$","",value).strip()
+    natural=re.fullmatch(r"(?:웹|인터넷)에서\s+(.+?)\s*(?:검색|찾아)(?:해\s*)?(?:줘|주세요)[.!]?",value)
+    if natural:return "web",natural.group(1).strip()
     return "chat",value
 
 def pick_target(root,plan):
@@ -222,4 +230,4 @@ def pick_target(root,plan):
     for wanted in plan.preferred:
         for name,first,last in ranges:
             if wanted==name.split(" · ",1)[0] or (wanted.endswith("_") and name.startswith(wanted)):return plan.relative,first,last
-    return plan.relative,ranges[0][1],ranges[0][2]
+    raise ValueError("개선할 지정 함수가 현재 소스에서 확인되지 않았습니다. 소스 개발 메뉴에서 범위를 선택하세요.")

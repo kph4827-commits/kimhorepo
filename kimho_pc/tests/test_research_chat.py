@@ -42,7 +42,7 @@ class ResearchChatTests(unittest.TestCase):
         self.assertEqual(classify("기능개선: 카메라 안정화")[0],"develop")
         self.assertEqual(classify("기능개선할수있도록했지?")[0],"chat")
         self.assertEqual(plan_for("카메라 안정화").relative,"video_engine/camera.py")
-        self.assertEqual(plan_for("채팅 기능").relative,"kimho_pc/conversations.py")
+        self.assertEqual(plan_for("채팅 기능").relative,"kimho_pc/inference.py")
         with self.assertRaises(ValueError):plan_for("모호한 요청")
     def test_partial_and_no_results(self):
         source=Source("owner/example","desc","https://github.com/owner/example","GitHub","MIT")
