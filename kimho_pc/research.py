@@ -192,7 +192,7 @@ PLANS=(
     (("웹브라우징","웹검색","웹 검색","웹조회"),Plan("kimho_pc/research.py",("research",),"python html parser")),
     (("카메라","camera"),Plan("video_engine/camera.py",("camera_view",),"camera animation")),
     (("스토리","storyboard","스토리보드"),Plan("video_engine/storyboard.py",("shot_at",),"storyboard")),
-    (("보간","모션","interpolation","motion"),Plan("video_engine/interpolation.py",("interpolate","blend"),"frame interpolation")),
+    (("보간","모션","interpolation","motion"),Plan("video_engine/interpolation.py",("interpolate_flow","interpolate","blend"),"frame interpolation")),
     (("영상","애니메이션","렌더","전투","화질","video","animation"),Plan("video_engine/quality_gate.py",("inspect_frames",),"video quality")),
     (("지식","검색","기억","knowledge","search","메모리"),Plan("kimho_pc/knowledge.py",("search",),"sqlite text search")),
     (("채팅","chat","대화 기능","응답"),Plan("kimho_pc/inference.py",("local_chat",),"llama cpp chat completions")),
@@ -204,6 +204,9 @@ PLANS=(
 
 def plan_for(goal):
     norm=goal.casefold()
+    # A research instruction is often a method, not the requested edit target.
+    focus=re.sub(r"웹\s*(?:브라우징|검색|조회)(?:을|을 통해|해서|하여)?", " ", norm)
+    if re.search(r"영상|보간|모션|스토리|카메라|채팅|답변|깃허브|지식",focus):norm=focus
     if re.search("답변|말투|응대|대화 맥락|채팅 품질",norm):
         return Plan("kimho_pc/quality.py",("recent",) if "맥락" in norm else ("guidance",),"conversational ai python")
 

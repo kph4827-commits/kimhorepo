@@ -16,7 +16,10 @@ class QualityTests(unittest.TestCase):
         self.assertIn("세 문장",guidance("안녕","short"))
     def test_scope(self):
         self.assertEqual(len(goals_for("스토리 시간 검증\n채팅 답변 개선")),2)
-        with self.assertRaises(ValueError):goals_for("채팅;영상;스토리;화면;지식;검색")
+        self.assertEqual(len(goals_for("채팅;영상;스토리;화면;지식;검색")),6)
+        self.assertEqual(len(goals_for("채팅;채팅")),1)
+        self.assertEqual(len(goals_for(";".join("영상 "+str(i) for i in range(10)))),10)
+        with self.assertRaises(ValueError):goals_for(";".join("영상 "+str(i) for i in range(11)))
     def test_batch(self):
         with tempfile.TemporaryDirectory() as tmp:
             app=BrowserApp(tmp);app.runtime.is_alive=Mock(return_value=True)

@@ -10,7 +10,7 @@ from kimho_android.bridge.server import DeviceAuth,Gateway
 from kimho_pc.inference import local_chat,ChatError,answer_text
 from kimho_android.bridge.firewall import IngressPolicy,private_ipv4
 
-from kimho_pc.quality import guidance,recent
+from kimho_pc.quality import guidance,recent,repeated_answer
 
 class SharedChat:
     def __init__(self,relay=local_chat):
@@ -54,6 +54,14 @@ class SharedChat:
                 minimal=[context[0],context[-1]]
                 reply=self._relay({"messages":minimal},port)
                 answer=answer_text(reply["choices"][0]["message"]["content"])
+            if repeated_answer(answer):
+                retry=[dict(m) for m in context[-3:] if m["role"]!="system"]
+                if retry[0]["role"]=="assistant":retry=retry[1:]
+                retry.insert(0,dict(role="system",content=context[0]["content"]+" 중복 문장을 빼고 핵심만 간결하게 한 번 설명하세요."))
+                try:
+                    alternative=answer_text(self._relay({"messages":retry},port)["choices"][0]["message"]["content"])
+                    if not repeated_answer(alternative):answer=alternative
+                except (ChatError,KeyError,IndexError,TypeError):pass
             if reference and sources:
                 answer += "\n\n참고 자료 (자동 첨부):\n" + "\n".join(str(x)[:300] for x in sources[:4])
             with self._lock:self._history.extend([{"role":"user","content":prompt},{"role":"assistant","content":answer[:16000]}]);self._history=self._history[-20:]

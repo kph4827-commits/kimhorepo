@@ -16,6 +16,12 @@ def guidance(prompt,style):
         text+=" Git 설치, 원격 읽기, 로컬 저장소, 쓰기 권한을 따로 판단하세요. ls-remote 성공만으로 쓰기 권한을 단정하지 마세요. 기존 폴더 삭제를 권하지 마세요."
     if re.search("코드|개발|함수|파이썬|자바|python|java",prompt,re.I):
         text+=" 개발 질문에는 실행 가능한 짧은 예제와 테스트 방법을 제시하세요."
+    if re.search(r"winerror\s*183|llama-b13638",prompt,re.I):
+        text+=" 엔진 폴더 충돌과 Git 문제를 구별하세요. 이전 Kimho AI 창을 종료하고 최신 버전에서 재시도하도록 안내하세요. 모델 삭제를 권하지 마세요."
+    if re.search("계속|이어서|그거|아까|요거|앞에서",prompt):
+        text+=" 바로 앞 대화의 대상과 조건을 이어받아 이미 설명한 내용은 반복하지 말고 다음 단계로 진행하세요."
+    if re.search("비교|차이|장단점",prompt):
+        text+=" 같은 기준으로 비교하고 사용자의 조건에 맞는 선택과 그 이유를 먼저 설명하세요."
     return text
 
 def recent(history,budget=8400):
@@ -25,7 +31,12 @@ def recent(history,budget=8400):
         if budget<160:break
         pair=[]
         for msg,share in zip(history[i:i+2],(min(900,budget//3),min(1750,budget*2//3))):
-            content=msg["content"].encode()[:share].decode(errors="ignore")
+            raw=msg["content"].encode()
+            if len(raw)<=share:content=msg["content"]
+            else:
+                # Preserve corrections and the final error line, including Korean UTF-8.
+                cut=max(0,share-5);front=cut//2
+                content=raw[:front].decode(errors="ignore")+"\n…\n"+raw[-(cut-front):].decode(errors="ignore")
             pair.append({"role":msg["role"],"content":content})
             budget-=len(content.encode())
         if len(pair)==2:pairs.append(pair)
@@ -33,5 +44,12 @@ def recent(history,budget=8400):
 
 def goals_for(goal):
     parts=[s.strip(" •-") for s in re.split(r"[;；\n]+|(?<=\s)\d+[.)]\s+",goal) if s.strip(" •-")]
-    if not parts or len(parts)>5:raise ValueError("개선 목표를 줄마다 하나씩 최대 5개 입력하세요.")
+    parts=list(dict.fromkeys(re.sub(r"^\d+[.)]\s*", "", part).strip() for part in parts))
+    if not parts or len(parts)>10:raise ValueError("개선 목표를 줄마다 하나씩 최대 10개 입력하세요.")
     return [(s,plan_for(s)) for s in parts]
+
+def repeated_answer(answer):
+    if "```" in answer:return False
+    lines=[s.strip() for s in answer.splitlines() if len(s.strip())>=12]
+    if len(lines)>=3 and len(set(lines))*2<len(lines):return True
+    return bool(re.search(r"(.{20,160}?)\s*(?:\1\s*){2,}",answer[:5000]))

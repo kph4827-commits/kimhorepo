@@ -188,3 +188,23 @@ def backup(root,ident):
         z.writestr("change.patch",row["diff"])
         z.writestr("base.json",json.dumps({key:row.get(key) for key in ("id","base","file","sha","source")},ensure_ascii=False,indent=2))
     return data.getvalue()
+
+class BatchSource:
+    """Pin a batch to its first revision, using separate worktrees per task."""
+    def __init__(self,offline):
+        self.offline=offline
+        self.first=None
+    def __call__(self,root):
+        if self.first is None:
+            self.first=prepare(root,self.offline)
+            return self.first
+        label=getattr(self.first,"source","GitHub")
+        if label=="EXE 내장 소스":
+            w=from_seed(root)
+        else:
+            repo=managed_repo(root)
+            if not repo:raise ValueError("저장소 변경 감지 · 로컬 소스만 사용하여 다시 시도하세요.")
+            w=workspace_from_base(repo,Path(root)/"dev-worktrees",self.first.base)
+        if w.base!=self.first.base:raise ValueError("일괄 작업 기준 커밋 불일치")
+        w.source=label
+        return w

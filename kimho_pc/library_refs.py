@@ -5,6 +5,8 @@ from kimho_pc.research import Source,Research,Paragraphs,MAX_HTML,StopRedirect,p
 
 # module, official page, API, task keywords, locally authored usage pattern
 CATALOG=[
+ ("cv2","dc/d6b/group__video__track","calcOpticalFlowFarneback","광류 모션 opticalflow","cv2.calcOpticalFlowFarneback(prev, next_frame, flow, *params)"),
+ ("cv2","da/d54/group__imgproc__transform","remap","워핑 경계값 재매핑","cv2.remap(src, map_x, map_y, interpolation)"),
  ("numpy","numpy.clip","clip","범위 제한 클리핑 오버플로 픽셀","np.clip(values, low, high)"),
  ("numpy","numpy.interp","interp","보간 모션 interpolation","np.interp(x, xp, fp)"),
  ("numpy","numpy.isfinite","isfinite","nan 무한 유효","np.isfinite(values).all()"),
@@ -27,6 +29,7 @@ CATALOG=[
 ]
 def url_for(item):
     mod,page=item[:2]
+    if mod=="cv2":return "https://docs.opencv.org/4.13.0/"+page+".html"
     if mod=="numpy":return "https://numpy.org/doc/stable/reference/generated/"+page+".html"
     if mod=="PIL":return "https://pillow.readthedocs.io/en/stable/reference/"+page+".html"
     return "https://docs.python.org/3/library/"+page+".html"
@@ -51,8 +54,16 @@ class Sections(Paragraphs):
         super().__init__();self.section="";self.entries=[]
     def handle_starttag(self,tag,attrs):
         if tag=="dt" and not self.blocked:self.section=dict(attrs).get("id") or ""
+        if tag=="div" and "memitem" in (dict(attrs).get("class") or "").split():self.section=""
+        if tag=="td" and "memname" in (dict(attrs).get("class") or "").split():self.in_name=True
         super().handle_starttag(tag,attrs)
+    def handle_data(self,data):
+        if getattr(self,"in_name",False):
+            symbol=re.search(r"cv::(calcOpticalFlowFarneback|remap)\b",data)
+            if symbol:self.section="cv2."+symbol.group(1)
+        super().handle_data(data)
     def handle_endtag(self,tag):
+        if tag=="td":self.in_name=False
         super().handle_endtag(tag)
         if self.rows:
             self.entries.append((self.section,self.rows.pop()))
@@ -74,8 +85,8 @@ def lookup(item,reader=fetch):
     if not rows:rows=[("",text) for _,text in parser.entries if re.search(r"\b"+api+r"\b",text,re.I)]
     if not rows:raise ValueError("API section unavailable")
     key,body=rows[0]
-    if re.fullmatch(r"[a-zA-Z0-9_.]+",key):url+="#"+key
-    return Source(page if mod=="numpy" else page+"."+api,pattern+" · "+clean(body,175),url,"라이브러리 API",{"numpy":"BSD-3-Clause","PIL":"Pillow (HPND)"}.get(mod,"PSF"))
+    if mod!="cv2" and re.fullmatch(r"[a-zA-Z0-9_.]+",key):url+="#"+key
+    return Source(page if mod=="numpy" else ("cv2" if mod=="cv2" else page)+"."+api,pattern+" · "+clean(body,175),url,"라이브러리 API",{"cv2":"Apache-2.0","numpy":"BSD-3-Clause","PIL":"Pillow (HPND)"}.get(mod,"PSF"))
 
 def augment(found,goal,source,selected,reader=fetch):
     refs=[];errors=list(found.errors)

@@ -1,4 +1,4 @@
-# Kimho AI PC 0.2.4
+# Kimho AI PC 0.2.5
 Windows 10/11 x64 portable companion to Kimho AI Local 0.2.0 (Galaxy S24).
 No paid API; local Qwen3-0.6B Q4_K_M with llama.cpp CPU runtime. First start downloads
 ~425 MB from the pinned official repositories, validates SHA-256, and runs inference
@@ -226,3 +226,6 @@ An interrupted cache is preserved and a separate managed bare repository is init
 
 ## 0.2.4 WinError 183
 Close older launchers before upgrading. Existing llama-b13638 and llama-b13638.tmp directories are preserved. The verified ZIP and local CRT are checked against extracted files before reuse. An incomplete engine uses a new sibling directory. Concurrent preparation waits up to 180 seconds. No model deletion or administrator installation required.
+
+## 0.2.5 Batch review and chat reliability
+Enter up to 10 separate goals (500 characters total) or load the 8 recommended goals. Each edit is independent on the same base commit. Failed items can be loaded back into the goals field. Finish pending reviews before starting a new batch. Local draft records under reviews include goals and proposed replacement code. Recovery checks original content and scope, issues new approval IDs and never publishes without a new approval. Files changed outside the app may need manual review. Chat preserves the end of long messages, retries repeated prose once and offers a manual retry using the same settings with fresh consent. The documentation catalog includes OpenCV 4.13.0 remap and Farneback references.

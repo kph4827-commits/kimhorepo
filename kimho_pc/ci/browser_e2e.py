@@ -67,6 +67,8 @@ def main():
                 expect(page.locator(".source-card").first).to_be_visible(timeout=10000)
                 print("Packaged browser public web research and local notes passed",flush=True)
                 page.locator('button[data-page="develop"]').click()
+                page.locator("#batch-preset").click()
+                assert len(page.locator("#goal").input_value().splitlines())==8
                 page.locator("#goal").fill("스토리 시간 검증: Keep the same function signature and original logic. Improve the ValueError message 'Negative time' to 'Time must be nonnegative'. Return only the whole function.")
                 broken=app_root/"dev-repository.git";broken.mkdir(exist_ok=True)
                 (broken/"keep").write_text("preserved")
@@ -75,8 +77,11 @@ def main():
                 expect(page.locator("#status-text")).to_contain_text("수정안 검토 필요",timeout=240000)
                 page.locator('button[data-page="develop"]').click()
                 expect(page.locator("#batch")).to_contain_text("EXE 내장 소스")
+                expect(page.locator("#batch")).to_contain_text("재시작 시 복원 가능")
+                assert len(list((app_root/"reviews").glob("*.json")))==1
                 page.locator("#local-save").click()
                 expect(page.locator("#outbox summary")).to_have_count(1,timeout=30000)
+                assert not list((app_root/"reviews").glob("*.json"))
                 assert len(list((app_root/"outbox").glob("*/change.patch")))==1
                 page.locator("#local-check").click()
                 expect(page.locator("#github-result")).to_contain_text("로컬 저장 가능 · 업로드 대기 1건",timeout=30000)

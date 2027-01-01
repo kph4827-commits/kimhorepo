@@ -64,7 +64,7 @@ function updateControls(){
   $("send").textContent=state?.busy?"처리 중…":"보내기 ↑";
   $("start-ai").disabled=busy || !!state?.engine;
   $("start-ai").textContent=state?.engine?"AI 준비 완료":"AI 준비";
-  ["local-check","login","local-save","new-chat","save-chat","develop-send","github-connect","github-status","note-save","pair-connect","pair-stop","diagnose","update","quit","approve","discard"].forEach(id=>$(id).disabled=busy);
+  ["failed-goals","batch-preset","local-check","login","local-save","new-chat","save-chat","develop-send","github-connect","github-status","note-save","pair-connect","pair-stop","diagnose","update","quit","approve","discard"].forEach(id=>$(id).disabled=busy);
   document.querySelectorAll(".video-create").forEach(b=>b.disabled=busy);
 }
 function message(role,text,cls=""){
@@ -97,6 +97,7 @@ function allowedLink(value){
 function draw(s){
   state=s;
   $("profile").value=s.profile;$("profile").disabled=s.busy;
+  hide("failed-goals",!s.failed_goals?.length);
   hide("batch",!s.batch.length);setText("batch",s.batch.join("\n\n"));
 
   setText("version","v"+s.version);setText("engine",s.engine?"로컬 AI 연결됨":"AI 준비 전");$("engine").classList.toggle("ready",s.engine);
@@ -112,10 +113,25 @@ function draw(s){
     hide("welcome",s.history.length>0||!!s.pending||!!s.error);
     s.history.forEach(m=>container.append(message(m.role,m.content)));
     if(s.pending)container.append(message("user",s.pending),message("assistant","요청을 처리하고 있습니다. 상단 진행 상태를 확인하세요.","pending"));
-    if(s.error){if(s.error.prompt)container.append(message("user",s.error.prompt));container.append(message("assistant",s.error.message+"\n입력 내용을 유지했습니다. 다시 시도할 수 있습니다.","error"));}
+    if(s.error){
+      if(s.error.prompt)container.append(message("user",s.error.prompt));
+      const box=message("assistant",s.error.message+(s.error.retry?"\n원래 설정으로 다시 시도할 수 있습니다.":""),"error");
+      if(s.error.retry){
+        const retry=node("button","같은 설정으로 다시 시도","outline");
+        retry.onclick=async()=>{
+          if(state?.busy)return;
+          const {prompt}=s.error.retry;
+          if(await action({...s.error.retry}) && $("prompt").value===prompt && !state?.error){
+            $("prompt").value="";$("prompt").dispatchEvent(new Event("input"));
+          }
+        };
+        box.append(retry);
+      }
+      container.append(box);
+    }
     if(nearBottom||s.pending||s.error)requestAnimationFrame(()=>scroller.scrollTop=scroller.scrollHeight);
   }
-  if(changed("failure",s.error)&&s.error?.prompt&&!$("prompt").value&&!s.busy){$("prompt").value=s.error.prompt;setText("input-count",$("prompt").value.length+"/1000");}
+  if(!s.busy&&changed("failure",s.error)&&s.error?.prompt&&!$("prompt").value){$("prompt").value=s.error.prompt;setText("input-count",$("prompt").value.length+"/1000");}
   if(!s.busy)inFlight="";
   if(changed("sources",s.sources)){
     $("source-list").replaceChildren();
@@ -262,4 +278,10 @@ $("offline").onchange=()=>setText("develop-send",$("offline").checked?"로컬 �
 $("login").onclick=()=>{if(confirm("Git Credential Manager의 로그인 창을 허용하고 푸시 모의 검사를 실행합니다. 앱에 비밀번호를 입력하지 마세요."))action({action:"login",confirmed:true});};
 $("local-save").onclick=()=>{if(state.preview&&confirm("검토한 변경을 로컬에 보관할까요? 원격에는 전송하지 않습니다."))action({action:"publish",approval:state.preview.id,confirmed:true,local:true});};
 
+function fillGoals(items){
+  if($("goal").value.trim()&&!confirm("현재 입력한 목표를 교체할까요?"))return;
+  $("goal").value=items.join("\n");$("goal").rows=Math.max(3,items.length);$("goal").focus();
+}
+$("batch-preset").onclick=()=>fillGoals(["채팅 답변에서 핵심 결론 먼저 제시","대화 맥락에서 정정 내용 우선 반영","웹검색 자료 중복 줄이기","지식 검색 정확도 향상","GitHub 상태 오류 안내 구체화","스토리 시간 검증 개선","영상 보간 경계값 처리","카메라 좌표 유효성 검사"]);
+$("failed-goals").onclick=()=>fillGoals(state.failed_goals);
 $("local-check").onclick=()=>action({action:"local-check"});
