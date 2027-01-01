@@ -74,6 +74,17 @@ def main():
                 page.locator("#local-save").click()
                 expect(page.locator("#outbox summary")).to_have_count(1,timeout=30000)
                 assert len(list((app_root/"outbox").glob("*/change.patch")))==1
+                page.locator("#local-check").click()
+                expect(page.locator("#github-result")).to_contain_text("로컬 저장 가능 · 업로드 대기 1건",timeout=30000)
+                expect(page.locator("#github-result")).to_contain_text("내장 채팅 소스 확인")
+                page.locator("#outbox summary").click()
+                with page.expect_download(timeout=30000) as download:
+                    page.get_by_text("소스와 패치 ZIP 저장",exact=True).click()
+                import zipfile
+                with zipfile.ZipFile(download.value.path()) as z:
+                    assert set(z.namelist())=={"video_engine/storyboard.py","base.json","change.patch"}
+                    assert b"shot_at" in z.read("change.patch")
+                print("Packaged local diagnostics and backup passed",flush=True)
                 print("Packaged offline source, AI draft and durable outbox passed",flush=True)
                 page.locator("#offline").uncheck()
                 expect(page.locator("#develop-send")).to_be_enabled()

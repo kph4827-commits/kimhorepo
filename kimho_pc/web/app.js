@@ -64,7 +64,7 @@ function updateControls(){
   $("send").textContent=state?.busy?"처리 중…":"보내기 ↑";
   $("start-ai").disabled=busy || !!state?.engine;
   $("start-ai").textContent=state?.engine?"AI 준비 완료":"AI 준비";
-  ["login","local-save","new-chat","save-chat","develop-send","github-connect","github-status","note-save","pair-connect","pair-stop","diagnose","update","quit","approve","discard"].forEach(id=>$(id).disabled=busy);
+  ["local-check","login","local-save","new-chat","save-chat","develop-send","github-connect","github-status","note-save","pair-connect","pair-stop","diagnose","update","quit","approve","discard"].forEach(id=>$(id).disabled=busy);
   document.querySelectorAll(".video-create").forEach(b=>b.disabled=busy);
 }
 function message(role,text,cls=""){
@@ -141,7 +141,15 @@ function draw(s){
       if(item.reason)card.append(node("p",item.reason));
       const btn=node("button","이 변경 GitHub에 올리기","primary");
       btn.onclick=()=>{if(confirm("검토한 변경을 GitHub 공개 전용 브랜치에 업로드할까요?"))action({action:"sync",id:item.id,diff:item.diff,confirmed:true});};
-      card.append(btn);list.append(card);
+      const backup=node("button","소스와 패치 ZIP 저장","outline");
+      backup.onclick=async()=>{
+        try {
+          const res=await fetch("/api/backup/"+encodeURIComponent(item.id),{headers:{Authorization:"Bearer "+token},cache:"no-store",credentials:"omit",redirect:"error"});
+          if(!res.ok)throw new Error();
+          const a=node("a");a.href=URL.createObjectURL(await res.blob());a.download="Kimho_"+item.id+".zip";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),15000);
+        }catch(e){error("백업을 만들 수 없습니다. 저장 파일을 확인하세요.");}
+      };
+      card.append(backup,btn);list.append(card);
     }
   }
   setText("github-result",s.github+(s.last_sync?"\n최근 동기화 커밋: "+s.last_sync:""));
@@ -253,3 +261,5 @@ $("profile").onchange=async()=>{
 $("offline").onchange=()=>setText("develop-send",$("offline").checked?"로컬 소스로 개선안 생성":"웹 조사 및 개선안 생성");
 $("login").onclick=()=>{if(confirm("Git Credential Manager의 로그인 창을 허용하고 푸시 모의 검사를 실행합니다. 앱에 비밀번호를 입력하지 마세요."))action({action:"login",confirmed:true});};
 $("local-save").onclick=()=>{if(state.preview&&confirm("검토한 변경을 로컬에 보관할까요? 원격에는 전송하지 않습니다."))action({action:"publish",approval:state.preview.id,confirmed:true,local:true});};
+
+$("local-check").onclick=()=>action({action:"local-check"});

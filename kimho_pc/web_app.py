@@ -29,7 +29,7 @@ from kimho_android.bridge.server import RenderQueue
 from kimho_pc.runtime import MODELS
 from kimho_pc.quality import goals_for,STYLES
 from kimho_pc import outbox
-VERSION="0.2.2"
+VERSION="0.2.3"
 WEB_ROOT=Path(__file__).resolve().with_name("web")
 MAX_REQUEST=32*1024
 MODES={"auto","chat","web","develop"}
@@ -213,9 +213,9 @@ class BrowserApp:
 
     def connect_github(self,prompt,login=False):
         self.set_status("Git Credential Manager 로그인 대기…" if login else "GitHub 연결 점검 중…")
-        lines=[];stage="Git 설치"
+        lines=outbox.local_check(self.root);stage="Git 설치"
         try:
-            lines.append(outbox.git(self.root,"--version"))
+            if not outbox.git_exe():raise RuntimeError("Git 미설치")
             stage="원격 소스 수신"
             w=prepare_workspace(self.root,interactive=login)
             if outbox.managed_repo(self.root).name.startswith("dev-recovered-"):lines.append("기존 폴더 보존 · 복구 저장소 사용 중")
@@ -276,6 +276,14 @@ class BrowserApp:
         if action=="chat":
             self.chat(body.get("prompt"),body.get("mode","auto"),body.get("consent"),body.get("download"),body.get("use_notes",True) is True,body.get("style","normal"),body.get("offline") is True)
             return
+        if action=="local-check":
+            def check():
+                result=outbox.local_check(self.root)
+                with self.lock:
+                    self.saved_changes=outbox.pending(self.root)
+                    self.github="\n".join(result+["원격 권한은 연결 확인에서 검사하세요."])
+                self.set_status("로컬 저장 점검 완료")
+            self.run("로컬 저장 점검 중…",check);return
         if action=="login":
             if body.get("confirmed") is not True:raise RequestError("로그인 승인 필요")
             self.run("GitHub 로그인 준비 중…",lambda:self.connect_github("GitHub 로그인",True));return
@@ -417,6 +425,8 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authorized():self.json(403,{"error":"로컬 브라우저 세션 인증 필요"});return
         try:
             if path=="/api/state":self.json(200,self.server.app.state())
+            elif re.fullmatch(r"/api/backup/[0-9]{8}-[0-9a-f]{8}",path):
+                self.response(200,outbox.backup(self.server.app.root,path.rsplit("/",1)[-1]),"application/zip")
             elif re.fullmatch(r"/api/video/[a-f0-9-]{1,64}",path):
                 self.response(200,self.server.app.render.video(path.rsplit("/",1)[-1]),"video/mp4")
             else:self.json(404,{"error":"경로 없음"})

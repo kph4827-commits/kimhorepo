@@ -146,3 +146,45 @@ def upload(root,ident,expected):
     if "".join(difflib.unified_diff(before.splitlines(True),after.splitlines(True),fromfile="a/"+row["file"],tofile="b/"+row["file"]))!=expected:raise ValueError("승인한 패치와 커밋 불일치")
     url=w.push();row["state"]="sent";persist(folder,row)
     return w.committed,url
+
+def local_check(root):
+    root=Path(root);folder=root/"outbox"
+    lines=[]
+    try:
+        folder.mkdir(exist_ok=True)
+        with tempfile.TemporaryFile(dir=folder) as f:
+            f.write(b"kimho");f.flush();f.seek(0)
+            if f.read()!=b"kimho":raise OSError()
+        lines.append("로컬 저장 가능 · 업로드 대기 "+str(len(pending(root)))+"건")
+    except OSError:lines.append("저장 실패 · 디스크 공간과 폴더 쓰기 권한을 확인하세요.")
+    try:
+        with zipfile.ZipFile(SEED) as z:
+            src=z.read("files/kimho_pc/quality.py")
+            if not src:raise ValueError()
+            lines.append("내장 채팅 소스 확인 · "+z.read("base").decode("ascii")[:12])
+    except (KeyError,OSError,ValueError,zipfile.BadZipFile):lines.append("내장 소스 미확인 · 배포 EXE를 확인하세요.")
+    if not git_exe():return lines+["Git 미설치 · 패치로 보관 가능"]
+    try:
+        lines.append(git(root,"--version",timeout=8))
+        repo=managed_repo(root)
+        if repo:lines.append("로컬 Git 저장소 확인 · "+repo.name)
+        elif (root/"dev-repository.git").exists():lines.append("저장소 손상 또는 설정 오류 · 연결 확인 시 별도 저장소로 복구")
+        else:lines.append("첫 연결 전 · 연결 확인 시 저장소 생성")
+        try:
+            for name in ("GIT_AUTHOR_IDENT","GIT_COMMITTER_IDENT"):git(repo or root,"var",name,timeout=8)
+            lines.append("Git 작성자 확인 완료")
+        except RuntimeError:lines.append("Git 이름과 이메일 설정 필요 · 패치로 보관 가능")
+    except (ValueError,RuntimeError,OSError) as exc:lines.append(diagnose(exc))
+    return lines
+
+def backup(root,ident):
+    import io
+    folder=path_for(root,ident)
+    row=next((r for r in pending(root) if r["id"]==ident),None)
+    if not row or row["file"] not in ALLOWED_FILES:raise ValueError("대기 항목을 찾지 못했습니다.")
+    data=io.BytesIO()
+    with zipfile.ZipFile(data,"w",zipfile.ZIP_DEFLATED) as z:
+        z.writestr(row["file"],read_source(folder,row["file"]))
+        z.writestr("change.patch",row["diff"])
+        z.writestr("base.json",json.dumps({key:row.get(key) for key in ("id","base","file","sha","source")},ensure_ascii=False,indent=2))
+    return data.getvalue()

@@ -33,6 +33,7 @@ class WebTests(unittest.TestCase):
     def request(self,path,body=None,auth=True,origin=None,host=None):
         headers={}
         if auth:headers["Authorization"]="Bearer "+self.server.token
+        if origin:headers["Origin"]=origin
         if body is not None:
             headers.update({"Content-Type":"application/json","Origin":origin or self.server.origin})
         if host:headers["Host"]=host
@@ -44,6 +45,29 @@ class WebTests(unittest.TestCase):
         until=time.monotonic()+5
         while self.app.busy and time.monotonic()<until:time.sleep(.02)
         self.assertFalse(self.app.busy)
+    def test_local_check_and_private_backup(self):
+        import zipfile
+        root=self.app.root
+        with patch("kimho_pc.outbox.git_exe",return_value=None):
+            self.assertEqual(self.request("/api/action",{"action":"local-check"})[0],200)
+            self.wait_done()
+            self.assertIn("로컬 저장 가능",self.app.github)
+            self.assertIn("미설치",self.app.github)
+        ident="20270101-12345678";folder=root/"outbox"/ident
+        (folder/"kimho_pc").mkdir(parents=True)
+        (folder/"kimho_pc/quality.py").write_text("example")
+        (folder/"private.txt").write_text("secret")
+        (folder/"record.json").write_text(json.dumps(dict(id=ident,file="kimho_pc/quality.py",diff="diff",state="patch",base="a"*64)))
+        url="/api/backup/"+ident
+        self.assertEqual(self.request(url,auth=False)[0],403)
+        self.assertEqual(self.request(url,origin="https://attacker.invalid")[0],403)
+        code,raw=self.request(url)
+        self.assertEqual(code,200)
+        with zipfile.ZipFile(io.BytesIO(raw)) as z:
+            self.assertEqual(set(z.namelist()),{"base.json","change.patch","kimho_pc/quality.py"})
+            self.assertEqual(z.read("change.patch"),b"diff")
+        self.assertEqual(self.request("/api/backup/../private.txt")[0],404)
+
     def test_local_auth_origin_host_and_assets(self):
         self.assertEqual(self.server.server_address[0],"127.0.0.1")
         self.assertEqual(self.request("/",auth=False)[0],200)

@@ -23,7 +23,7 @@
     </nav>
     <div class="saved-head"><h2>저장한 대화</h2><button id="save-chat" class="icon-button" title="현재 대화 저장">＋</button></div>
     <div id="saved-list" class="saved-list"></div>
-    <div class="sidebar-footer"><span class="dot"></span> <span id="local-label">이 PC 전용</span><small id="version">v0.2.2</small></div>
+    <div class="sidebar-footer"><span class="dot"></span> <span id="local-label">이 PC 전용</span><small id="version">v0.2.3</small></div>
     <button class="quiet wide" id="quit">프로그램 종료</button>
   </aside>
   <main>
@@ -62,7 +62,7 @@
       <div class="page-heading"><div><h1>기능개선</h1><p>공개 기술 자료를 조사하고 검토할 수 있는 수정안을 만듭니다.</p></div><a href="https://github.com/kph4827-commits/kimhorepo" target="_blank" rel="noopener noreferrer" class="outline link-button">GitHub 저장소 ↗</a></div>
       <div class="panel"><h2>개선 목표</h2><p class="small">목표와 현재 코드를 분석해 관련 라이브러리의 공식 문서를 최대 2건 참조합니다. 자동 설치 없이 수정안을 만듭니다.</p><textarea id="goal" maxlength="500" rows="3" placeholder="한 줄에 하나씩 최대 5개 · 예) 채팅 답변 품질 향상"></textarea><label><input type="checkbox" id="offline"> 로컬 소스만 사용 (웹 조사 및 GitHub 수신 생략)</label><button class="primary" id="develop-send">웹 조사 및 개선안 생성</button></div>
       <div class="panel"><h2>검토할 변경</h2><p id="preview-empty">아직 수정안이 없습니다. 목표를 한 줄에 하나씩 최대 5개 입력하세요.</p><pre id="batch" class="result hidden"></pre><div id="preview" class="hidden"><div class="field-label" id="preview-file"></div><pre id="diff" class="diff"></pre><p class="small">문법과 변경 범위 검사만 통과했습니다. 코드의 실제 동작과 안전성을 확인한 후 승인하세요. 자동 병합하지 않습니다.</p><div class="button-row"><button class="outline" id="local-save">승인 · 로컬에만 저장</button><button class="primary" id="approve">승인 · 커밋 및 푸시</button><button class="outline" id="discard">수정안 폐기</button></div></div></div>
-      <div class="panel"><h2>업로드 대기</h2><div id="outbox"></div><p class="small">내 PC의 %LOCALAPPDATA%\KimhoAI\outbox에 수정 소스와 패치를 보관합니다. Git과 작성자 정보가 있으면 전용 브랜치에도 커밋합니다.</p></div>
+      <div class="panel"><h2>업로드 대기</h2><button id="local-check" class="outline">로컬 저장 점검</button><p class="small">인터넷 없이 저장 폴더와 내장 소스를 확인합니다. 결과는 아래 GitHub 연결 및 검증에 표시됩니다.</p><div id="outbox"></div><p class="small">내 PC의 %LOCALAPPDATA%\KimhoAI\outbox에 수정 소스와 패치를 보관합니다. Git과 작성자 정보가 있으면 전용 브랜치에도 커밋합니다.</p></div>
       <div class="panel"><h2>GitHub 연결 및 검증</h2><div class="button-row"><button class="primary" id="login">GitHub 로그인</button><button class="outline" id="github-connect">연결 확인</button><button class="outline" id="github-status">CI 테스트 조회</button></div><pre id="github-result" class="result">연결 전</pre><p class="small">Git for Windows와 GitHub 쓰기 권한이 필요합니다. 토큰을 앱에 입력하지 않습니다. <a href="https://git-scm.com/download/win" target="_blank" rel="noopener noreferrer">Git 설치 ↗</a></p></div>
     </section>
     <section id="page-knowledge" class="page content-page">
