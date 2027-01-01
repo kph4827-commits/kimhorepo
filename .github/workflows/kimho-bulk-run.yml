@@ -1,0 +1,52 @@
+name: Kimho PC 14 task run
+on:
+  push:
+    branches: ['mobile/kimho-ai-s24-20261227']
+    paths: ['.github/workflows/kimho-bulk-run.yml', 'batch_check/run.py', 'batch_check/check_push.py']
+permissions:
+  contents: read
+jobs:
+  windows:
+    if: github.event.head_commit.message == 'Run Kimho PC 14 tasks and verify the reviewed chat rule'
+    strategy:
+      fail-fast: false
+      matrix:
+        task: [run, check_push]
+    runs-on: windows-2022
+    timeout-minutes: 55
+    permissions:
+      contents: write
+    steps:
+      - name: Get pinned app and harness
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/$env:GITHUB_REPOSITORY.git"
+          git -c protocol.version=2 fetch --depth=1 --no-tags origin "$env:GITHUB_REF"
+          if ((git rev-parse FETCH_HEAD) -ne $env:GITHUB_SHA) { throw 'Source mismatch' }
+          git checkout FETCH_HEAD -- batch_check
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          curl.exe -fsSL --retry 3 "https://github.com/kph4827-commits/kimhorepo/releases/download/kimho-ai-pc-v0.3.0/Kimho_AI_PC.exe" -o Kimho_AI_PC.exe
+          if ((Get-FileHash Kimho_AI_PC.exe).Hash -ne 'b20b315126800bb659aa3f2727893e7f04022f4fee2942d3940750fb47d5f300') { throw 'Unexpected binary' }
+      - name: Verify PC commit and isolated remote branch
+        if: matrix.task == 'check_push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PYTHONUTF8: '1'
+        run: |
+          gh auth setup-git --hostname github.com
+          python batch_check/check_push.py
+      - name: Run real 14-goal batch in the released Windows EXE
+        if: matrix.task == 'run'
+        env:
+          PYTHONUTF8: '1'
+        run: python batch_check/run.py
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.task == 'run'
+        with:
+          name: Kimho-PC-14-drafts
+          path: batch-result/
+          retention-days: 14
+          if-no-files-found: warn
