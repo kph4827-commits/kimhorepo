@@ -28,8 +28,8 @@ from kimho_android.bridge.server import RenderQueue
 
 from kimho_pc.runtime import MODELS
 from kimho_pc.quality import goals_for,STYLES
-from kimho_pc import outbox,review_cache
-VERSION="0.2.5"
+from kimho_pc import outbox,review_cache,batch_state
+VERSION="0.2.6"
 WEB_ROOT=Path(__file__).resolve().with_name("web")
 MAX_REQUEST=32*1024
 MODES={"auto","chat","web","develop"}
@@ -48,7 +48,9 @@ class BrowserApp:
         self.lock=threading.RLock();self.busy=False;self.status="질문을 보내면 AI가 자동 준비됩니다."
         self.progress=None;self.pending=None;self.error=None;self.sources=[];self.preview=None
         self.workspace=None;self.edit=None;self.approval=None;self.last_sync=None;self.github="연결 전"
-        self.failed_goals=[];self.saved_changes=outbox.pending(self.root);self.queue=[];self.batch=[];self.profile="fast"
+        self.remaining,self.failed_goals,self.batch_offline=batch_state.load(self.root)
+        self.batch_active=False;self.pause_requested=False;self.batch_warning=""
+        self.sent=outbox.sent_history(self.root);self.saved_changes=outbox.pending(self.root);self.queue=[];self.batch=[];self.profile="fast"
         try:
             saved=(self.root/"model-profile.txt").read_text(encoding="ascii").strip()
             if saved in MODELS:self.profile=saved
@@ -67,6 +69,17 @@ class BrowserApp:
             self.status=f"미승인 수정안 {len(self.queue)}건 복원 · 기능개선 메뉴에서 검토하세요."
             self.activate(self.queue.pop(0))
         if skipped:self.status+=f" 원본 변경 또는 손상으로 {skipped}건 복원 보류."
+
+        recovered={x[2] for x in self.queue}
+        if self.preview:recovered.add(self.preview["goal"])
+        self.remaining=[g for g in self.remaining if g not in recovered]
+        if self.remaining:self.status+=f" 미완료 목표 {len(self.remaining)}건 · 기능개선에서 이어서 실행 가능"
+
+    def save_batch(self):
+        try:
+            batch_state.write(self.root,self.remaining,self.failed_goals,self.batch_offline)
+            self.batch_warning=""
+        except OSError:self.batch_warning="진행 내역 저장 실패 · 디스크와 폴더 권한을 확인하세요."
 
     def set_status(self,text,progress=None):
         with self.lock:self.status=text;self.progress=progress
@@ -92,7 +105,8 @@ class BrowserApp:
 
     def state(self):
         with self.lock:
-            return {"failed_goals":list(self.failed_goals),"outbox":self.saved_changes,"version":VERSION,"profile":self.profile,"batch":list(self.batch),"waiting":len(self.queue),"busy":self.busy,"status":self.status,"progress":self.progress,
+            return {"sent":list(self.sent),"remaining":list(self.remaining),"batch_active":self.batch_active,"paused":self.pause_requested,
+                    "batch_offline":self.batch_offline,"batch_warning":self.batch_warning,"failed_goals":list(self.failed_goals),"outbox":self.saved_changes,"version":VERSION,"profile":self.profile,"batch":list(self.batch),"waiting":len(self.queue),"busy":self.busy,"status":self.status,"progress":self.progress,
                     "pending":self.pending,"error":self.error,"engine":self.runtime.is_alive(),
                     "history":self.shared.snapshot(),"sources":list(self.sources),
                     "preview":dict(self.preview) if self.preview else None,
@@ -112,7 +126,7 @@ class BrowserApp:
                         self.error={"prompt":prompt,"retry":retry,"message":str(exc)[:1200] or type(exc).__name__}
                         self.status="작업에 실패했습니다. 표시된 원인을 확인하세요."
                 finally:
-                    with self.lock:self.busy=False;self.pending=None;self.progress=None
+                    with self.lock:self.busy=False;self.pending=None;self.progress=None;self.batch_active=False;self.pause_requested=False
             self.worker=threading.Thread(target=worker,daemon=True);self.worker.start()
 
     def add_exchange(self,prompt,answer):
@@ -138,6 +152,7 @@ class BrowserApp:
             plans=goals_for(goal)
             if len(goal)>500:raise RequestError("개선 목표는 500자까지 입력할 수 있습니다.")
             with self.lock:
+                if self.remaining and not self.busy and [x[0] for x in plans]!=self.remaining:raise RequestError("남은 목표를 이어서 실행하거나 기능개선에서 목록을 비우세요.",409)
                 if self.approval is not None:raise RequestError("기존 수정안을 먼저 승인 또는 폐기하세요.",409)
         if detected=="web" and not 1<=len(goal)<=200:raise RequestError("공개 검색어는 1~200자입니다.")
         def work():
@@ -156,18 +171,27 @@ class BrowserApp:
                 else:self.add_exchange(prompt,answer)
                 self.set_status("공개 웹 조회 완료")
             elif detected=="develop":
-                port=self.ensure_runtime()
                 results=[]
-                with self.lock:self.batch=[];self.failed_goals=[]
+                with self.lock:
+                    self.batch=[];self.batch_active=True
+                    if not self.remaining:self.failed_goals=[]
+                    self.remaining=[x[0] for x in plans]
+                    self.batch_offline=offline
+                    self.save_batch()
+                port=self.ensure_runtime()
                 # Fetch one consistent upstream snapshot for the entire batch.
                 source_batch=outbox.BatchSource(offline)
                 for index,(task,plan) in enumerate(plans,1):
+                    with self.lock:
+                        if self.pause_requested:break
                     def progress(label):self.set_status(f"{index}/{len(plans)} · {label}")
                     try:
                         draft=make_draft(self.root,plan,task,port,local_chat,progress=progress,offline=offline,allow_local=True,prepare=source_batch)
                         with self.lock:
                             self.sources.extend(asdict(x) for x in draft.research.sources)
                             if draft.workspace and not self.approval:self.workspace=draft.workspace
+                        if draft.workspace and getattr(draft.workspace,"notice",""):
+                            self.github=draft.workspace.notice+" · "+draft.workspace.source+" 사용 중"
                         refs=[s.title for s in draft.research.sources if s.kind=="라이브러리 API"]
                         libraries="로컬 전용" if offline else "참고 API · "+(", ".join(refs) or "문서 미확인")
                         if not draft.valid:raise ValueError(draft.error or "검증 실패")
@@ -187,11 +211,13 @@ class BrowserApp:
                         with self.lock:self.failed_goals.append(task)
                         result=f"{index}. {task}\n개선안 생성 실패 · {str(exc)[:350]}"
                     results.append(result)
-                    with self.lock:self.batch=list(results)
+                    with self.lock:
+                        self.batch=list(results);self.remaining.pop(0);self.save_batch()
                 summary="\n\n".join(results)
+                if self.remaining:summary+=f"\n남은 목표 {len(self.remaining)}건 · 검토 후 기능개선에서 이어서 실행하세요."
                 if self.approval:summary+="\n\n기능개선 · GitHub에서 변경을 순서대로 검토하세요. 각 수정안은 별도 브랜치로 관리됩니다."
                 self.add_exchange(prompt,summary)
-                self.set_status("수정안 검토 필요 · 승인 전 미적용" if self.approval else "수정안 생성 실패 · 원본 변경 없음")
+                self.set_status("일시중지 · 남은 목표 "+str(len(self.remaining))+"건" if self.remaining else "수정안 검토 필요 · 승인 전 미적용" if self.approval else "수정안 생성 실패 · 원본 변경 없음")
             elif detected=="github_connect":
                 self.connect_github(prompt)
             elif detected=="github_status":
@@ -267,9 +293,11 @@ class BrowserApp:
             self.add_exchange("GitHub 동기화",self.github)
             self.set_status("GitHub 업로드 완료 · CI 결과를 확인하세요.")
         except Exception as exc:
+            outbox.note_failure(self.root,ident,outbox.diagnose(exc))
             self.github="로컬 저장 유지 · "+outbox.diagnose(exc)
             self.set_status(self.github)
-        finally:self.saved_changes=outbox.pending(self.root)
+        finally:
+            self.saved_changes=outbox.pending(self.root);self.sent=outbox.sent_history(self.root)
 
     def publish(self,approval,local=False):
         if not self.approval or not isinstance(approval,str) or not hmac.compare_digest(approval,self.approval):raise RequestError("현재 수정안 승인 정보가 일치하지 않습니다.",409)
@@ -292,6 +320,15 @@ class BrowserApp:
         action=body.get("action")
         if action=="chat":
             self.chat(body.get("prompt"),body.get("mode","auto"),body.get("consent"),body.get("download"),body.get("use_notes",True) is True,body.get("style","normal"),body.get("offline") is True)
+            return
+        if action=="pause-batch":
+            if not self.batch_active:raise RequestError("진행 중인 개선 작업이 없습니다.",409)
+            self.pause_requested=True;return
+        if action=="clear-batch":
+            if self.busy or body.get("confirmed") is not True:raise RequestError("목록 삭제 확인 필요",409)
+            batch_state.write(self.root,[],[],False)
+            self.failed_goals=[];self.remaining=[];self.batch_warning=""
+            self.status="미완료 목록만 비웠습니다. 검토 중인 수정안과 로컬 저장본은 유지됩니다."
             return
         if action=="local-check":
             def check():

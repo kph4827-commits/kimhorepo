@@ -9,6 +9,8 @@ SEED=Path(__file__).resolve().parents[1]/"source-seed.zip"
 
 def diagnose(exc):
     msg=str(exc).lower()
+    if isinstance(exc,ValueError) and any(k in msg for k in ("변경","패치","커밋 범위","일치하지")):
+        return "승인 내용과 저장 파일을 확인하세요. 변경 감지로 업로드를 중단했습니다."
     if not git_exe():return "Git 미설치 · Git for Windows 설치 후 다시 연결하세요."
     if "not a git repository" in msg:return "Git 저장소 인식 실패 · 로컬 소스를 유지합니다. 연결 확인으로 새 작업 저장소를 준비하세요."
     if any(x in msg for x in ("403","denied","permission","access rights")):return "접근 거부 · kimhorepo 쓰기 권한과 로그인 계정을 확인하세요."
@@ -52,24 +54,27 @@ def extract_seed(root,seed,use_git):
     w=Workspace(target,branch,base);w.source="EXE 내장 소스";return w
 
 def prepare(root,offline=False):
+    notice=""
     if not offline and git_exe():
         try:return prepare_workspace(root)
-        except Exception:pass
-    repo=managed_repo(root) if git_exe() else None
+        except Exception as exc:notice=diagnose(exc)
+    try:repo=managed_repo(root) if git_exe() else None
+    except (RuntimeError,OSError,ValueError) as exc:
+        repo=None;notice=diagnose(exc)
     if repo:
         try:
             base=git(repo,"rev-parse","--verify","FETCH_HEAD^{commit}")
             w=workspace_from_base(repo,Path(root)/"dev-worktrees",base)
-            w.source="마지막 수신 소스";return w
+            w.source="마지막 수신 소스";w.notice=notice;return w
         except Exception:pass
-    return from_seed(root)
+    w=from_seed(root);w.notice=notice;return w
 
 def path_for(root,ident):
     if not isinstance(ident,str) or not re.fullmatch(r"[0-9]{8}-[0-9a-f]{8}",ident):raise ValueError("저장 ID 오류")
     return Path(root)/"outbox"/ident
 
 def persist(folder,record):
-    tmp=folder/"record.tmp"
+    tmp=folder/("record-"+uuid.uuid4().hex+".tmp")
     tmp.write_text(json.dumps(record,ensure_ascii=False),encoding="utf8")
     os.replace(tmp,folder/"record.json")
 
@@ -78,15 +83,18 @@ def pending(root):
     for f in sorted((Path(root)/"outbox").glob("*/record.json"),reverse=True):
         try:
             item=json.loads(f.read_text(encoding="utf8"))
-            if item["state"]!="sent":rows.append(item)
-        except (ValueError,OSError,KeyError):continue
+            if item["state"] in ("patch","commit") and item["id"]==f.parent.name and item["file"] in ALLOWED_FILES and isinstance(item["diff"],str):rows.append(item)
+        except (ValueError,OSError,KeyError,TypeError):continue
     return rows
 
 def save(root,w,edit):
     w_id=w.branch.split("/")[-1];folder=path_for(root,w_id)
     folder.mkdir(parents=True,exist_ok=True)
     if not BRANCH_RE.fullmatch(w.branch) or edit.relative not in ALLOWED_FILES:raise ValueError("저장 대상 오류")
-    if read_source(w.root,edit.relative) == edit.result:raise ValueError("변경 없음")
+    import hashlib
+    original=read_source(w.root,edit.relative)
+    if hashlib.sha256(original.encode()).hexdigest()!=edit.base_digest:raise ValueError("검토 후 원본이 변경되어 저장을 중단했습니다.")
+    if original==edit.result:raise ValueError("변경 없음")
     (folder/"change.patch").write_bytes(edit.diff.encode())
     path=folder/edit.relative;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(edit.result.encode())
     row=dict(id=w_id,branch=w.branch,base=w.base,file=edit.relative,sha=None,state="patch",diff=edit.diff,source=getattr(w,"source","GitHub"))
@@ -144,7 +152,8 @@ def upload(root,ident,expected):
     from kimho_pc.devtools import git_blob
     before,after=[git_blob(w.root,x,row["file"]) for x in (w.base,w.committed)]
     if "".join(difflib.unified_diff(before.splitlines(True),after.splitlines(True),fromfile="a/"+row["file"],tofile="b/"+row["file"]))!=expected:raise ValueError("승인한 패치와 커밋 불일치")
-    url=w.push();row["state"]="sent";persist(folder,row)
+    url=w.push();row["state"]="sent";row["sent_at"]=datetime.now(timezone.utc).isoformat();row["url"]=url
+    persist(folder,row)
     return w.committed,url
 
 def local_check(root):
@@ -206,5 +215,25 @@ class BatchSource:
             if not repo:raise ValueError("저장소 변경 감지 · 로컬 소스만 사용하여 다시 시도하세요.")
             w=workspace_from_base(repo,Path(root)/"dev-worktrees",self.first.base)
         if w.base!=self.first.base:raise ValueError("일괄 작업 기준 커밋 불일치")
-        w.source=label
+        w.source=label;w.notice=getattr(self.first,"notice","")
         return w
+
+def note_failure(root,ident,reason):
+    try:
+        folder=path_for(root,ident)
+        row=json.loads((folder/"record.json").read_text(encoding="utf8"))
+        if row["state"] in ("patch","commit"):
+            row["reason"]=reason
+            row["attempts"]=int(row.get("attempts",0))+1
+            persist(folder,row)
+    except (ValueError,OSError,KeyError,TypeError):pass
+
+def sent_history(root):
+    result=[]
+    for path in (Path(root)/"outbox").glob("*/record.json"):
+        try:
+            row=json.loads(path.read_text(encoding="utf8"))
+            if row["state"]!="sent" or not re.fullmatch(r"[a-f0-9]{64}",row["sha"]) or row["file"] not in ALLOWED_FILES:continue
+            result.append(dict(sha=row["sha"],file=row["file"],date=row.get("sent_at") or datetime.fromtimestamp(path.stat().st_mtime,timezone.utc).isoformat()))
+        except (ValueError,OSError,KeyError,TypeError):continue
+    return sorted(result,key=lambda x:str(x["date"]),reverse=True)[:10]
