@@ -53,7 +53,9 @@ jobs:
           $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio/Installer/vswhere.exe"
           $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           if (-not $vs) { throw "Visual Studio C++ installation not found" }
-          $dirs = Get-ChildItem (Join-Path $vs "VC/Redist/MSVC") -Directory | Sort-Object { [version]$_.Name } -Descending
+          $allDirs = Get-ChildItem (Join-Path $vs "VC/Redist/MSVC") -Directory
+          $dirs = @($allDirs | Where-Object { $_.Name -match '^\d+\.\d+\.\d+(\.\d+)?$' } | Sort-Object { [version]$_.Name } -Descending)
+          $dirs += @($allDirs | Where-Object { $_.Name -eq "v143" })
           $crt = $null
           foreach ($dir in $dirs) {
             $candidate = Join-Path $dir.FullName "x64/Microsoft.VC143.CRT"
