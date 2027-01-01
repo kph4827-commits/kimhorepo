@@ -10,7 +10,7 @@ def inspect_installation(root, *, runtime_check=missing_vc_runtime, verify=valid
     root = Path(root)
     lines = []
     missing = runtime_check()
-    lines.append("Windows C++: " + (", ".join(missing)+" 누락 (공식 런타임 설치 필요)" if missing else "필수 DLL 확인 완료"))
+    lines.append("Windows C++: " + (", ".join(missing) if missing else "필수 DLL 확인 완료"))
     models = root/"models"
     for label, filename, size, digest in (
         ("실행 엔진", "llama-b13638.zip", ENGINE_SIZE, ENGINE_SHA),
@@ -26,9 +26,9 @@ def inspect_installation(root, *, runtime_check=missing_vc_runtime, verify=valid
         import imageio_ffmpeg
         source=Path(imageio_ffmpeg.get_ffmpeg_exe())
         cached=root/"tools"/"ffmpeg.exe"
-        ffmpeg_ok=cached.is_file() and not cached.is_symlink() and cached.stat().st_size==source.stat().st_size and sha(cached)==sha(source)
+        ffmpeg_ok=cached.is_file() and not cached.is_symlink() and cached.stat().st_size == source.stat().st_size and sha(cached) == sha(source)
         lines.append("영상 FFmpeg: "+("번들 SHA-256 일치" if ffmpeg_ok else "다음 앱 실행 시 검증된 사본으로 복구"))
-    except (ImportError,OSError,RuntimeError):
+    except (ImportError, OSError, RuntimeError):
         lines.append("영상 FFmpeg: 검사 불가")
     lines.append(f"저장 공간: {shutil.disk_usage(root).free/1024**3:.1f} GiB 사용 가능")
     lines.append("AI 시작 시 검증된 엔진을 다시 압축 해제합니다. 불일치 모델은 공식 경로에서 다시 확인합니다.")
