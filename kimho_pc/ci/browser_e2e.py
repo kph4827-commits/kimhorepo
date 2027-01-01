@@ -64,6 +64,8 @@ def main():
                 print("Packaged browser public web research and local notes passed",flush=True)
                 page.locator('button[data-page="develop"]').click()
                 page.locator("#goal").fill("스토리 시간 검증: Keep the same function signature and original logic. Improve the ValueError message 'Negative time' to 'Time must be nonnegative'. Return only the whole function.")
+                broken=app_root/"dev-repository.git";broken.mkdir(exist_ok=True)
+                (broken/"keep").write_text("preserved")
                 page.locator("#offline").check()
                 page.locator("#develop-send").click()
                 expect(page.locator("#status-text")).to_contain_text("수정안 검토 필요",timeout=240000)
@@ -81,6 +83,7 @@ def main():
                 expect(page.locator("#diff")).to_be_visible()
                 expect(page.locator("#diff")).to_contain_text("shot_at")
                 expect(page.locator("#batch")).to_contain_text("math.isfinite")
+                assert (broken/"keep").read_text()=="preserved" and list(app_root.glob("dev-recovered-*.git/HEAD"))
                 expect(page.locator("#approve")).to_be_enabled()
                 page.screenshot(path="kimho-browser-review.png")
                 # Never publish generated test code to the user's repo.

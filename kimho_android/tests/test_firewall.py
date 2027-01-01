@@ -78,7 +78,7 @@ def raw_request(s,raw,source="127.0.0.1"):
     with socket.create_connection(("127.0.0.1",s.server_port),timeout=3,source_address=(source,0)) as sock:
         try:
             sock.sendall(raw);return sock.recv(4096)
-        except (ConnectionResetError,BrokenPipeError):return b""
+        except (ConnectionResetError,ConnectionAbortedError,BrokenPipeError):return b""
 
 class LiveFirewallTests(unittest.TestCase):
     def test_unregistered_tcp_peer_blocked_before_tls_and_signed_peer_works(self):
@@ -189,3 +189,4 @@ class LiveFirewallTests(unittest.TestCase):
             self.assertEqual(calls,[1])
 
 if __name__=="__main__":unittest.main()
+

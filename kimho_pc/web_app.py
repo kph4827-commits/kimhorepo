@@ -29,7 +29,7 @@ from kimho_android.bridge.server import RenderQueue
 from kimho_pc.runtime import MODELS
 from kimho_pc.quality import goals_for,STYLES
 from kimho_pc import outbox
-VERSION="0.2.1"
+VERSION="0.2.2"
 WEB_ROOT=Path(__file__).resolve().with_name("web")
 MAX_REQUEST=32*1024
 MODES={"auto","chat","web","develop"}
@@ -217,7 +217,8 @@ class BrowserApp:
         try:
             lines.append(outbox.git(self.root,"--version"))
             stage="원격 소스 수신"
-            w=prepare_workspace(self.root)
+            w=prepare_workspace(self.root,interactive=login)
+            if outbox.managed_repo(self.root).name.startswith("dev-recovered-"):lines.append("기존 폴더 보존 · 복구 저장소 사용 중")
             lines.append("소스 수신 성공 · "+w.base[:12])
             if not self.approval:self.workspace=w
             try:

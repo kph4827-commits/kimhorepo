@@ -3,13 +3,14 @@ import json,os,re,shutil,tempfile,uuid,zipfile
 from pathlib import Path
 from datetime import datetime,timezone
 from kimho_pc.devtools import (Workspace,BRANCH_RE,ORIGIN,ALLOWED_FILES,git,git_exe,
-    approved_origin,workspace_from_base,prepare_workspace,automatic_candidate,candidate,read_source)
+    managed_repo,workspace_from_base,prepare_workspace,automatic_candidate,candidate,read_source)
 
 SEED=Path(__file__).resolve().parents[1]/"source-seed.zip"
 
 def diagnose(exc):
     msg=str(exc).lower()
     if not git_exe():return "Git 미설치 · Git for Windows 설치 후 다시 연결하세요."
+    if "not a git repository" in msg:return "Git 저장소 인식 실패 · 로컬 소스를 유지합니다. 연결 확인으로 새 작업 저장소를 준비하세요."
     if any(x in msg for x in ("403","denied","permission","access rights")):return "접근 거부 · kimhorepo 쓰기 권한과 로그인 계정을 확인하세요."
     if any(x in msg for x in ("authentication","401","username","credential","terminal prompts","cancelled")):return "인증 필요 · GitHub 로그인 버튼에서 Git Credential Manager로 로그인하세요."
     if any(x in msg for x in ("resolve host","connect","timed out","timeout","시간이 초과","ssl","certificate")):return "네트워크 오류 · 인터넷, 프록시, 인증서 설정을 확인하세요."
@@ -19,6 +20,15 @@ def diagnose(exc):
     return "Git 작업 실패 · Git 버전, origin 설정 및 작업 폴더 상태를 확인하세요."
 
 def from_seed(root,seed=None):
+    if git_exe():
+        try:return extract_seed(root,seed,True)
+        except (RuntimeError,ValueError,OSError) as exc:
+            w=extract_seed(root,seed,False)
+            w.reason=diagnose(exc)
+            return w
+    return extract_seed(root,seed,False)
+
+def extract_seed(root,seed,use_git):
     root=Path(root);seed=seed or SEED
     suffix=datetime.now(timezone.utc).strftime("%Y%m%d")+"-"+uuid.uuid4().hex[:8]
     branch="kimho-pc-improve/"+suffix
@@ -27,7 +37,7 @@ def from_seed(root,seed=None):
     with zipfile.ZipFile(seed) as z:
         base=z.read("base").decode().strip()
         if not re.fullmatch("[a-f0-9]{64}",base):raise ValueError("번들 기준 커밋 오류")
-        if git_exe():
+        if use_git:
             git(target,"init","--object-format=sha256",".")
             git(target,"remote","add","origin",ORIGIN)
             for name in z.namelist():
@@ -45,8 +55,8 @@ def prepare(root,offline=False):
     if not offline and git_exe():
         try:return prepare_workspace(root)
         except Exception:pass
-    repo=Path(root)/"dev-repository.git"
-    if git_exe() and repo.exists():
+    repo=managed_repo(root) if git_exe() else None
+    if repo:
         try:
             base=git(repo,"rev-parse","--verify","FETCH_HEAD^{commit}")
             w=workspace_from_base(repo,Path(root)/"dev-worktrees",base)
@@ -80,6 +90,7 @@ def save(root,w,edit):
     (folder/"change.patch").write_bytes(edit.diff.encode())
     path=folder/edit.relative;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(edit.result.encode())
     row=dict(id=w_id,branch=w.branch,base=w.base,file=edit.relative,sha=None,state="patch",diff=edit.diff,source=getattr(w,"source","GitHub"))
+    if getattr(w,"reason",None):row["reason"]=w.reason
     persist(folder,row)
     if git_exe() and (w.root/".git").exists():
         try:
@@ -92,13 +103,27 @@ def upload(root,ident,expected):
     folder=path_for(root,ident);row=json.loads((folder/"record.json").read_text(encoding="utf8"))
     if row["state"]=="sent" or row["branch"]!="kimho-pc-improve/"+ident or row["file"] not in ALLOWED_FILES or not expected or expected!=row["diff"]:raise ValueError("저장된 변경과 승인한 차이가 다릅니다.")
     if not git_exe():raise RuntimeError("Git for Windows 설치 후 다시 시도하세요.")
+    if row["state"]=="commit":
+        work=row.get("work",ident)
+        path_for(root,work)
+        current=Path(root)/"dev-worktrees"/work
+        missing=not (current/".git").exists()
+        if not missing:
+            try:git(current,"rev-parse","--git-dir")
+            except RuntimeError as exc:
+                if "not a git repository" not in str(exc).lower():raise
+                missing=True
+        if missing:
+            row["state"]="patch"
+            row["sha"]=None
+            persist(folder,row)
     if row["state"]=="patch":
         # Reconstruct exactly the recorded base, never apply blindly to a moved branch.
         w=prepare_workspace(root)
         if w.base!=row["base"]:
             if not re.fullmatch("[0-9a-f]{64}",row["base"]):raise ValueError("기준 커밋 오류")
             git(w.root,"fetch","--no-tags","origin",row["base"],timeout=120)
-            w=workspace_from_base(Path(root)/"dev-repository.git",Path(root)/"dev-worktrees",row["base"])
+            w=workspace_from_base(managed_repo(root),Path(root)/"dev-worktrees",row["base"])
         rel=row["file"]
         if (folder/"change.patch").read_bytes()!=expected.encode():raise ValueError("저장한 패치가 변경되었습니다.")
         import difflib,hashlib,ast

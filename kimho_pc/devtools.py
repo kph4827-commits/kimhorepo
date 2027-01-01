@@ -223,7 +223,28 @@ def workspace_from_base(repo,worktrees,base):
     git(repo,"worktree","add","-b",branch,str(target),base,timeout=120)
     return Workspace(target,branch,base)
 
-def prepare_workspace(app_root,existing=None):
+def managed_repo(root,create=False):
+    # Preserve old caches and linked worktrees, even when initialization was interrupted.
+    root=Path(root).resolve()
+    candidates=[root/"dev-repository.git",*sorted(root.glob("dev-recovered-*.git"),reverse=True)]
+    for repo in candidates:
+        if not repo.is_dir() or repo.is_symlink() or not (repo/"HEAD").is_file():continue
+        try:
+            if git(repo,"rev-parse","--is-bare-repository")!="true":continue
+            if Path(git(repo,"rev-parse","--absolute-git-dir")).resolve()!=repo:continue
+            if git(repo,"rev-parse","--show-object-format")!="sha256":continue
+            approved_origin(repo)
+            return repo
+        except (ValueError,RuntimeError,OSError):continue
+    if not create:return None
+    repo=candidates[0]
+    if repo.exists() or repo.is_symlink():repo=root/("dev-recovered-"+uuid.uuid4().hex+".git")
+    repo.mkdir()
+    git(repo,"init","--bare","--object-format=sha256",".")
+    git(repo,"remote","add","origin",ORIGIN)
+    return repo
+
+def prepare_workspace(app_root,existing=None,*,interactive=False):
     """Fetch known upstream and branch in a separate worktree, never modify user's checkout."""
     app_root=Path(app_root).resolve();app_root.mkdir(parents=True,exist_ok=True)
     if existing:
@@ -231,13 +252,8 @@ def prepare_workspace(app_root,existing=None):
         top=git(repo,"rev-parse","--show-toplevel")
         if Path(top).resolve()!=repo:raise ValueError("Git 저장소 루트 폴더를 선택하세요.")
     else:
-        repo=app_root/"dev-repository.git"
-        if not repo.exists():
-            repo.mkdir()
-            git(repo,"init","--bare","--object-format=sha256",".")
-            git(repo,"remote","add","origin",ORIGIN)
-        if git(repo,"rev-parse","--is-bare-repository")!="true":raise ValueError("관리 저장소 형식이 잘못되었습니다.")
+        repo=managed_repo(app_root,create=True)
     approved_origin(repo)
-    git(repo,"fetch","--no-tags",*(("--depth=1",) if not existing else ()),"origin",BASE_REF,timeout=180)
+    git(repo,"fetch","--no-tags",*(("--depth=1",) if not existing else ()),"origin",BASE_REF,timeout=180,interactive=interactive)
     base=git(repo,"rev-parse","FETCH_HEAD")
     return workspace_from_base(repo,app_root/"dev-worktrees",base)
