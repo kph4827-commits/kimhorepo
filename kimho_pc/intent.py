@@ -55,5 +55,8 @@ def quality_patch(work,target):
     if rel!="kimho_pc/quality.py" or not old.startswith("def guidance(") or old.count("    return text")!=1:
         return None
     if LIVE_RULE in old:
-        return old.replace("    text += "+repr(" "+LIVE_RULE)+"\n    return text","    return text + "+repr(" "+LIVE_RULE))
+        if MERGE_RULE in old:return None
+        return old.replace("    return text","    if re.search('병합|푸시|push|merge',prompt,re.I):\n        text += "+repr(" "+MERGE_RULE)+"\n    return text")
     return old.replace("    return text","    text += "+repr(" "+LIVE_RULE)+"\n    return text")
+
+MERGE_RULE="로컬 저장, 원격 전송, 테스트 통과를 구분하고 확인된 단계와 실패한 파일을 먼저 알려 주세요."

@@ -19,7 +19,7 @@ class CommandTests(unittest.TestCase):
         with TemporaryDirectory() as d:
             root=Path(d);key="20270101-abc12345"
             work=root/"dev-worktrees"/key;work.mkdir(parents=True);(work/"kimho_pc").mkdir()
-            p=work/"kimho_pc/quality.py";original=Path(__file__).parents[1].joinpath("quality.py").read_bytes()
+            p=work/"kimho_pc/quality.py";original=b"def guidance(prompt,style):\n    text = str(prompt) + style\n    return text\n"
             p.write_bytes(original);ws=Workspace(work,"kimho-pc-improve/"+key,"1"*64)
             app=BrowserApp(root);app.action(dict(action='auto-develop',enabled=False))
             with patch("kimho_pc.outbox.prepare",return_value=ws),patch.object(app,"ensure_runtime",side_effect=AssertionError("unexpected model")):

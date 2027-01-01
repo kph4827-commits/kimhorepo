@@ -118,9 +118,10 @@ def save(root,w,edit,*,automatic=False):
     original=read_source(w.root,edit.relative)
     if hashlib.sha256(original.encode()).hexdigest()!=edit.base_digest:raise ValueError("검토 후 원본이 변경되어 저장을 중단했습니다.")
     if original==edit.result:raise ValueError("변경 없음")
+    (folder/"original.txt").write_bytes(original.encode())
     (folder/"change.patch").write_bytes(edit.diff.encode())
     path=folder/edit.relative;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(edit.result.encode())
-    row=dict(id=w_id,automatic=automatic,branch=w.branch,base=w.base,file=edit.relative,sha=None,state="patch",diff=edit.diff,source=getattr(w,"source","GitHub"))
+    row=dict(id=w_id,original_sha256=edit.base_digest,automatic=automatic,branch=w.branch,base=w.base,file=edit.relative,sha=None,state="patch",diff=edit.diff,source=getattr(w,"source","GitHub"))
     if getattr(w,"reason",None):row["reason"]=w.reason
     persist(folder,row)
     if git_exe() and (w.root/".git").exists():

@@ -11,3 +11,10 @@ class QualityGateTests(unittest.TestCase):
     def test_profile(self):
         self.assertEqual(profile("quality").width,1920)
         with self.assertRaises(ValueError):profile("unknown")
+
+    def test_darkening_and_invalid_input(self):
+        white=Image.new("L",(2,2),255)
+        black=Image.new("RGB",(2,2),"black")
+        self.assertEqual(inspect_frames(iter([white,black]))["mean_change"],255)
+        for bad in ([],[None,white],[white,Image.new("RGB",(3,3))]):
+            with self.assertRaises(ValueError):inspect_frames(bad)

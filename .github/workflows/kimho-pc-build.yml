@@ -175,9 +175,36 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  publish-v050:
+  project-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout and verify SHA-256 Git repository
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git -c protocol.version=2 fetch --depth=1 --no-tags origin "${GITHUB_REF}"
+          if [ "$(git rev-parse FETCH_HEAD)" != "$GITHUB_SHA" ]; then
+            git -c protocol.version=2 fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          fi
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "${GITHUB_SHA}"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: python -m pip install -r requirements-video.txt -r requirements-video-optional.txt
+      - run: python -m compileall -q video_engine examples tests
+      - run: python -m unittest discover -s tests -v
+      - run: python -m examples.sparring /tmp/sparring.gif --fps 20 --seconds 2
+      - run: python -m scripts.verify_animation /tmp/sparring.gif
+
+  publish-v080:
     if: github.event_name == 'push' && ((github.ref == 'refs/heads/mobile/kimho-ai-s24-20261227' && github.event.head_commit.message == 'Kimho AI PC 0.4.0 shared source sync') || github.ref == 'refs/heads/kimho-pc-sync/live')
-    needs: windows-x64
+    needs: [windows-x64, project-tests]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -201,7 +228,7 @@ jobs:
           tag=kimho-ai-pc-v0.4.0
           if [[ "$GITHUB_REF" == refs/heads/kimho-pc-sync/live ]]; then tag="kimho-build-$GITHUB_SHA"; fi
           gh release create "$tag" Kimho_AI_PC.exe SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$tag (Windows x64)" --notes "Unsigned PC test build. Opt-in shared source integration, per-commit build verification, side-by-side startup and local session restore. Revision $GITHUB_SHA" --prerelease
-          if [[ "$GITHUB_REF" == refs/heads/kimho-pc-sync/live && "$COMMIT_TITLE" == "Kimho AI PC 0.5.0 project dashboard" ]]; then
-            gh release create kimho-ai-pc-v0.5.0 Kimho_AI_PC.exe SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Kimho AI PC 0.5.0 (Windows x64)" --notes "Unsigned test build. Four project areas, optional 20-second read sync, commit history and a simpler GitHub tab. Personal notes removed. Revision $GITHUB_SHA" --prerelease
+          if [[ "$GITHUB_REF" == refs/heads/kimho-pc-sync/live && "$COMMIT_TITLE" == "Kimho AI PC 0.8.0 atomic project merge" ]]; then
+            gh release create kimho-ai-pc-v0.8.0 Kimho_AI_PC.exe SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Kimho AI PC 0.8.0 (Windows x64)" --notes "Unsigned test build. Atomic multi-file project merge, legacy patch recovery, cross-file Python checks and required video tests. Revision $GITHUB_SHA" --prerelease
           fi
           gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json url,assets

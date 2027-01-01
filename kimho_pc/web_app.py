@@ -30,7 +30,7 @@ from kimho_pc.runtime import MODELS,limits,check_capacity
 from kimho_pc.quality import goals_for,STYLES
 from kimho_pc import outbox,review_cache,batch_state,intent,error_log
 from kimho_pc import team,handoff,areas
-VERSION="0.7.0"
+VERSION="0.8.0"
 WEB_ROOT=Path(__file__).resolve().with_name("web")
 MAX_REQUEST=192*1024
 MODES={"auto","chat","web","develop"}
@@ -137,11 +137,7 @@ class BrowserApp:
                         raise RequestError("다른 창에서 이미 저장한 수정안입니다. 목록을 다시 여세요.")
                     rows.append(outbox.save(self.root,w,e))
                     with self.lock:self.advance()
-                for i in range(0,len(rows),50):
-                    group=rows[i:i+50]
-                    result=self.integrate(group)
-                    ids={r["id"] for r in group}
-                    if any(x["id"] in ids for x in self.saved_changes):break
+                result=self.integrate(rows)
                 self.set_status(result+" · 남은 대기 "+str(len(self.saved_changes))+"건")
             finally:
                 with self.lock:self.saved_changes=outbox.pending(self.root)
@@ -231,7 +227,7 @@ class BrowserApp:
                 else:self.add_exchange(prompt,answer)
                 self.set_status("공개 웹 조회 완료")
             elif detected=="develop":
-                sync_results=[];results=[];saved_count=0;reused=0;live_applied=False
+                sync_rows=[];results=[];saved_count=0;reused=0;live_applied=False
                 with self.lock:
                     self.batch=[];self.batch_active=True
                     if not self.remaining:self.failed_goals=[]
@@ -262,6 +258,12 @@ class BrowserApp:
                             self.github=draft.workspace.notice+" · "+draft.workspace.source+" 사용 중"
                         refs=[s.title for s in draft.research.sources if s.kind=="라이브러리 API"]
                         libraries="로컬 전용" if offline else "참고 API · "+(", ".join(refs) or "문서 미확인")
+                        if getattr(draft,"already_applied",False):
+                            reused+=1
+                            results.append(f"{index}. {task} · 최신 소스에 이미 반영됨")
+                            with self.lock:
+                                self.batch=list(results);self.remaining.pop(0);self.save_batch()
+                            continue
                         if not draft.valid:raise ValueError(draft.error or "검증 실패")
                         edit=automatic_candidate(draft.workspace.root,*draft.target,draft.replacement)
                         if automatic:
@@ -277,9 +279,7 @@ class BrowserApp:
                                 checkpoint="기존 저장본 유지 · "+record["id"]
                             with self.lock:self.saved_changes=outbox.pending(self.root)
                             if self.sync_flag.exists() and not offline and not getattr(draft.workspace,"notice","") and is_new:
-                                message=self.integrate([record],len(self.failed_goals))
-                                sync_results.append(message)
-                                checkpoint+=" · "+message
+                                sync_rows.append(record)
                             if getattr(draft,"rule_based",False):
                                 try:
                                     (self.root/"direct-answers.enabled").touch(exist_ok=True)
@@ -309,8 +309,9 @@ class BrowserApp:
                 if automatic:
                     summary=f"기능개선 실행 결과 · 로컬 저장 {saved_count}건 · 중복 {reused}건 · 실패 {sum('개선안 생성 실패' in x for x in results)}건\n\n"+"\n\n".join(results)
                     if live_applied:summary+="\n내장 핵심 답변 규칙 적용 완료 · 다음 질문부터 사용합니다."
-                    if sync_results:
-                        summary=summary.replace("\n","\n"+sync_results[-1]+"\n",1)
+                    if sync_rows and not self.remaining and not self.pause_requested and self.sync_flag.exists():
+                        message=self.integrate(sync_rows,len(self.failed_goals))
+                        summary=summary.replace("\n","\n"+message+"\n",1)
                     else:summary+="\n이번 작업은 자동 전송하지 않았습니다. 기능개선 → 업로드 대기에서 확인하세요."
                 if "예약" in prompt:summary+="\n이번 작업만 실행했습니다. 반복 예약은 시작하지 않았습니다."
                 if not automatic and self.approval and self.preview["goal"]==intent.CHAT:summary+="\n응답 규칙은 ‘이 PC 답변에 적용’으로 다음 질문부터 사용할 수 있습니다. 소스 승인은 별도입니다."
@@ -321,6 +322,8 @@ class BrowserApp:
                 if automatic and not self.remaining:
                     self.set_status(f"자동 개발 완료 · 저장 {saved_count}건 · 중복 {reused}건 · 실패 {sum('개선안 생성 실패' in x for x in results)}건")
                     return
+                if reused and not self.remaining and not self.approval and not self.failed_goals:
+                    self.set_status("최신 소스에 이미 반영됨");return
                 self.set_status("일시중지 · 남은 목표 "+str(len(self.remaining))+"건" if self.remaining else "수정안 검토 필요 · 승인 전 미적용" if self.approval else "수정안 생성 실패 · 원본 변경 없음")
             elif detected=="github_connect":
                 self.connect_github(prompt)
@@ -393,14 +396,14 @@ class BrowserApp:
         return propose(root,rel,a,b,"Apply the intended change in the reference diff to the latest function. Keep all upstream changes. Fix validation errors with the smallest edit.",port,local_chat,delta,problem)
 
     def integrate(self,rows,failed=0):
-        self.set_status("공유 소스 수신 · 전체 Python 검사 및 병합 중")
+        self.set_status("공유 소스 수신 · 전체 프로젝트에 변경 통합 중")
         try:
             with provisioning_lock(self.root,self.download_progress,name=".publish.lock",label="GitHub 병합"):
                 pending={r["id"]:r for r in outbox.pending(self.root)}
                 if any(r["id"] not in pending or team.fingerprint(pending[r["id"]])!=team.fingerprint(r) for r in rows):
                     raise team.Conflict("다른 창에서 대기 목록 변경 · 다시 확인하세요.")
                 repair=self.repair_change if self.repair_flag.exists() else None
-                sha,changed=team.send(self.root,rows,failed,repair=repair)
+                sha,changed=team.send(self.root,rows,failed,repair=repair,progress=self.set_status)
             self.next_read=0;self.next_poll=0
             try:self.catalog=team.describe(team.managed_repo(self.root),sha)
             except Exception:pass
@@ -412,14 +415,16 @@ class BrowserApp:
             self.team_status="GitHub "+sha[:12]+(" · Windows 빌드 대기" if changed else " · 이미 반영됨")
             if changed:
                 self.team_status+=f" · Python {rows[0].get('checked',0)}개 검사 · 재작성 {sum(bool(r.get('rebuilt')) for r in rows)}건"
-            self.github=self.team_status
+            self.github=self.team_status+"\n"+", ".join(sorted({r["file"] for r in rows}))
         except Exception as exc:
             self.journal.capture("github-push",exc)
             reason=str(exc) if isinstance(exc,team.Conflict) else outbox.diagnose(exc)
+            retry_key=secrets.token_hex(12)
             for row in rows:
                 folder=outbox.path_for(self.root,row["id"])
                 if row.get("state")!="sent" and self.sync_flag.exists():
-                    if isinstance(exc,(RuntimeError,OSError)):row["sync_ticket"]=team.fingerprint(row)
+                    if isinstance(exc,(RuntimeError,OSError)):
+                        row["sync_ticket"]=team.fingerprint(row);row["sync_group"]=retry_key;row["sync_size"]=len(rows)
                     else:row.pop("sync_ticket",None)
                     if any(x["id"]==row["id"] and team.fingerprint(x)==team.fingerprint(row) for x in outbox.pending(self.root)):outbox.persist(folder,row)
                 outbox.note_failure(self.root,row["id"],reason)

@@ -2,7 +2,7 @@
 import ast, difflib, hashlib, re, tempfile, uuid
 from datetime import datetime,timezone
 from pathlib import Path
-from kimho_pc import outbox
+from kimho_pc import outbox,align
 from kimho_pc.devtools import (git,git_blob,check_globals,commit_source,BASE_REF,ALLOWED_FILES,managed_repo,
                                workspace_from_base,read_source,source_path,approved_origin)
 REF="refs/heads/kimho-pc-sync/live"
@@ -72,7 +72,10 @@ def combine(current,old,new):
         for name,value in zip(("current","old","new"),(current,old,new)):
             (p/name).write_bytes(value.encode())
         try:return git(p,"merge-file","-p","current","old","new",raw=True).replace("\r\n","\n")
-        except RuntimeError as e:raise Conflict("같은 줄을 수정했습니다. 로컬 원본을 보존했습니다.") from e
+        except RuntimeError as e:
+            value=align.disjoint(current,old,new)
+            if value is not None:return value
+            raise Conflict("같은 줄을 수정했습니다. 로컬 원본을 보존했습니다.") from e
 
 def function_map(source):
     """Identify the outer function or class method independently of line shifts."""
@@ -129,10 +132,14 @@ def project_check(root,override=None):
             if isinstance(n,ast.Name) and isinstance(n.ctx,ast.Store):names.add(n.id)
             if isinstance(n,(ast.Import,ast.ImportFrom)):
                 names.update(a.asname or a.name.split(".")[0] for a in n.names)
-                if isinstance(n,ast.ImportFrom) and not n.level and n.module:
-                    imports.append((rel,n.lineno,n.module,n.names))
+                if isinstance(n,ast.ImportFrom):
+                    mod=align.relative_module(rel,n)
+                    if mod:imports.append((rel,n.lineno,mod,n.names,n.level))
         modules[key]=names
-    for rel,line,mod,items in imports:
+    packages={m.rsplit(".",1)[0] for m in modules if "." in m}
+    for rel,line,mod,items,level in imports:
+        if level and mod not in modules and mod not in packages:
+            raise Conflict(f"{rel}:{line} · 이전 모듈 {mod} 없음")
         if mod not in modules or "__getattr__" in modules[mod] or "*" in modules[mod]:continue
         for a in items:
             if a.name!="*" and a.name not in modules[mod] and mod+"."+a.name not in modules:
@@ -207,45 +214,75 @@ def reconcile(root,rel,old,new,current,repair):
 def stage(root,w,row,repair=None):
     rel=row["file"];folder=outbox.path_for(root,row["id"])
     if rel not in ALLOWED_FILES or not SHA.fullmatch(row["base"]):raise ValueError("경로 오류")
-    try:old=git_blob(w.root,row["base"],rel)
-    except RuntimeError:
-        git(w.root,"fetch","--no-write-fetch-head","--no-tags","--depth=1","origin",row["base"],timeout=120)
-        old=git_blob(w.root,row["base"],rel)
     new=read_source(folder,rel)
+    if row["diff"].encode()!=(folder/"change.patch").read_bytes():raise ValueError("저장 패치가 변경되었습니다.")
+    def lookup():
+        try:return git_blob(w.root,row["base"],rel)
+        except RuntimeError:
+            # Old EXEs may still have the exact Git object locally.
+            source=Path(root)/"dev-worktrees"/row["id"]
+            if source.is_dir() and not source.is_symlink():
+                return git_blob(source,row["base"],rel)
+            raise
+    old=align.original(folder,row,new,lookup)
     diff="".join(difflib.unified_diff(old.splitlines(True),new.splitlines(True),fromfile="a/"+rel,tofile="b/"+rel))
     if not diff or diff!=row["diff"] or diff.encode()!=(folder/"change.patch").read_bytes():
         raise ValueError("저장한 패치와 소스가 다릅니다.")
     current=read_source(w.root,rel)
+    adapted=False
+    if current!=old and current!=new:
+        try:
+            adjusted,proposal=align.aliases(old,current,new)
+            if proposal!=new:
+                old,new=adjusted,proposal
+                adapted=True
+        except SyntaxError:pass
     merged,rebuilt=reconcile(w.root,rel,old,new,current,repair)
+    if merged==current:return
+    rebuilt=rebuilt or adapted
     if rebuilt:row["rebuilt"]=True
     source_path(w.root,rel).write_bytes(merged.encode())
     git(w.root,"add","--",rel)
 
-def send(root,records,failed=0,repair=None):
-    if not records or len(records)>50:raise ValueError("1~50건 선택")
+def send(root,records,failed=0,repair=None,progress=lambda message:None):
+    if not records:raise ValueError("병합할 파일 없음")
+    if len({r["id"] for r in records})!=len(records):raise Conflict("중복된 작업 번호")
     for attempt in range(3):
+        progress("최신 전체 소스 수신 중" if not attempt else "다른 PC 변경 감지 · 최신본에 다시 병합 중")
         w=fresh(root);w.clean()
-        for row in records:
+        errors=[]
+        for index,row in enumerate(records,1):
+            row.pop("rebuilt",None)
+            progress(f"{index}/{len(records)} · {row['file']} 병합 중")
             try:stage(root,w,row,repair)
             except (ValueError,SyntaxError) as exc:
-                raise Conflict(row["file"]+" · "+str(exc)[:240]) from exc
+                errors.append(row["file"]+" · "+str(exc)[:160])
+        if errors:
+            raise Conflict(f"{len(errors)}건 충돌 · 전체 보류 · "+" / ".join(errors[:4]))
+        progress("전체 프로젝트 문법·파일 간 참조 검사 중")
+        checked=project_check(w.root)
+        for row in records:row["checked"]=checked
         files=git(w.root,"diff","--cached","--name-only").splitlines()
         if not set(files)<=set(x["file"] for x in records):raise ValueError("범위 오류")
         if files:
-            checked=project_check(w.root)
-            for row in records:row["checked"]=checked
+            progress(f"Python {checked}개 검사 완료 · {len(files)}개 파일 한 번에 커밋 중")
             git(w.root,"diff","--cached","--check")
             label=", ".join(files[:2])+(" 외 "+str(len(files)-2)+"개" if len(files)>2 else "")
             commit_source(w.root,"Kimho PC · "+label,
                           f"saved={len(records)} failed={int(failed)} python={checked} rebuilt={sum(bool(r.get('rebuilt')) for r in records)} base={w.base}\n"+"\n".join(files))
         sha=git(w.root,"rev-parse","HEAD")
         if files:
+            progress("공유 브랜치 푸시 · 원격 커밋 확인 중")
+            if tip(w.root)!=w.base:continue
             try:git(w.root,"push","--no-follow-tags","--recurse-submodules=no","origin",sha+":"+REF,timeout=150)
             except RuntimeError:
-                if tip(w.root)==sha:pass
-                elif attempt<2 and tip(w.root)!=w.base:continue
+                remote=tip(w.root)
+                if remote==sha:pass
+                elif attempt<2 and remote!=w.base:continue
                 else:raise
         if tip(w.root)!=sha:continue
+        try:git(w.root,"update-ref","refs/kimho-cache/latest",sha,w.base)
+        except RuntimeError:pass  # An independent refresh may already have moved the cache.
         for item in records:
             row=dict(item,state="sent",sha=sha,branch=REF[11:],local_sha=item.get("sha"),
                      sent_at=datetime.now(timezone.utc).isoformat(),url="https://github.com/kph4827-commits/kimhorepo/commit/"+sha)
@@ -257,8 +294,10 @@ def fingerprint(row):
     return hashlib.sha256((row["base"]+"\0"+row["file"]+"\0"+row["diff"]).encode()).hexdigest()
 
 def retry_rows(root):
-    rows=[]
+    groups={}
     for row in outbox.pending(root):
         if row.get("sync_ticket") and row.get("attempts",0)<4 and row["sync_ticket"]==fingerprint(row):
-            rows.append(row)
-    return rows[:50]
+            groups.setdefault(row.get("sync_group",row["id"]),[]).append(row)
+    for group in groups.values():
+        if all(r.get("sync_size",1)==len(group) for r in group):return group
+    return []

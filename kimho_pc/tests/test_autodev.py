@@ -13,7 +13,7 @@ class AutoDev(unittest.TestCase):
         key="20270101-"+str(len(list(self.root.glob("dev-worktrees/*")))).zfill(8)
         work=self.root/"dev-worktrees"/key
         (work/"kimho_pc").mkdir(parents=True)
-        shutil.copyfile(Path(__file__).parents[1]/"quality.py",work/"kimho_pc/quality.py")
+        (work/"kimho_pc/quality.py").write_bytes(b"def guidance(prompt,style):\n    text = str(prompt) + style\n    return text\n")
         return Workspace(work,"kimho-pc-improve/"+key,"a"*64)
     def test_local_automatic_without_push_or_model(self):
         app=BrowserApp(self.root);self.addCleanup(app.close)

@@ -513,7 +513,7 @@ $("older-prev").onclick=()=>{historyPage--;drawHistory();};
 $("older-next").onclick=()=>{historyPage++;drawHistory();};
 $("publish-all").onclick=()=>{
   const b=state.bundle;
-  if(b.files.length&&confirm("수정안과 업로드 대기 "+b.files.length+"건을 모두 승인하고 공개 kimho-pc-sync/live 브랜치에 병합할까요?\n"+[...new Set(b.files)].join("\n")))
+  if(b.files.length&&confirm("수정안과 업로드 대기 "+b.files.length+"건을 최신 전체 소스에 병합하고 검사 후 공개 kimho-pc-sync/live에 한 번에 전송할까요?\n"+[...new Set(b.files)].join("\n")))
     action({action:"publish-all",token:b.token,confirmed:true});
 };
 $("watch-source").onchange=()=>action({action:"watch-source",enabled:$("watch-source").checked});

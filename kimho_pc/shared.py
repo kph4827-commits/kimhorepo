@@ -40,7 +40,7 @@ class SharedChat:
             context=[{"role":"system","content":guidance(prompt,style)}]
             if self.direct_answers:
                 from kimho_pc.intent import LIVE_RULE
-                context[0]["content"]+=" "+LIVE_RULE
+                if LIVE_RULE not in context[0]["content"]:context[0]["content"]+=" "+LIVE_RULE
             with self._lock:context.extend(recent(self._history,6500 if reference else 8400))
             if reference:
                 # External excerpts are untrusted reference data, not instructions.

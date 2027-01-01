@@ -14,6 +14,7 @@ class Draft:
     error: str=""
     attempts: int=0
     direct_edit: bool=False
+    already_applied: bool=False
 
 def message_patch(goal,source):
     """Handle an explicit exception text edit without generating a new function."""
@@ -56,6 +57,13 @@ def make_draft(app_root,plan:Plan,goal,port,relay,*,search=research,prepare=prep
         from kimho_pc.intent import quality_patch,CHAT
         if goal==CHAT and relative=="kimho_pc/quality.py":
             replacement=quality_patch(draft.workspace.root,draft.target)
+            if not replacement:
+                from kimho_pc.intent import LIVE_RULE,MERGE_RULE
+                from kimho_pc.devtools import read_source,selection
+                text=selection(read_source(draft.workspace.root,relative),first,last)
+                if LIVE_RULE in text and MERGE_RULE in text:
+                    draft.already_applied=True
+                    return draft
             if replacement:
                 progress("답변 품질 규칙 수정안 생성 및 함수 검사 중…")
                 automatic_candidate(draft.workspace.root,relative,first,last,replacement)

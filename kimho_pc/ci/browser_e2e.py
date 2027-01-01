@@ -96,24 +96,32 @@ def main():
                 page.locator('.mode[data-mode="chat"]').click()
                 page.locator("#prompt").fill("채팅 기능개선좀 해줘")
                 page.locator("#send").click()
-                expect(page.locator("#status-text")).to_contain_text("수정안 검토 필요",timeout=90000)
-                expect(page.locator("#chat-file")).to_contain_text("kimho_pc/quality.py")
-                report=page.locator("#messages .message.assistant").last
-                expect(report.locator(".message-body")).to_contain_text("기능개선 · 수정안 1건")
-                expect(report.locator(".detail-text")).to_be_hidden()
-                report.get_by_text("항목별 결과 보기").click()
-                expect(report.locator(".detail-text")).to_contain_text("quality.py")
-                print("Single inline progress and expandable chat result verified",flush=True)
-                page.locator("#apply-rule").click()
-                expect(page.locator("#apply-rule")).to_have_text("기본 답변으로 복원")
-                assert (app_root/"direct-answers.enabled").exists()
-                page.locator("#apply-rule").click()
-                expect(page.locator("#apply-rule")).to_have_text("이 PC 답변에 적용")
-                page.locator("#chat-open-review").click()
-                expect(page.locator("#diff")).to_contain_text("가능하다는 대답")
-                page.locator("#discard").click()
-                expect(page.locator("#preview-empty")).to_be_visible()
-                print("Korean chat command generated real quality.py diff, applied and reverted live answer rule",flush=True)
+                from zipfile import ZipFile
+                with ZipFile("source-seed.zip") as seed:
+                    present="로컬 저장, 원격 전송, 테스트 통과를 구분하고" in seed.read("files/kimho_pc/quality.py").decode()
+                if present:
+                    expect(page.locator("#status-text")).to_contain_text("최신 소스에 이미 반영됨",timeout=90000)
+                    expect(page.locator("#preview-empty")).to_be_attached()
+                    page.locator('button[data-page="develop"]').click()
+                else:
+                    expect(page.locator("#status-text")).to_contain_text("수정안 검토 필요",timeout=90000)
+                    expect(page.locator("#chat-file")).to_contain_text("kimho_pc/quality.py")
+                    report=page.locator("#messages .message.assistant").last
+                    expect(report.locator(".message-body")).to_contain_text("기능개선 · 수정안 1건")
+                    expect(report.locator(".detail-text")).to_be_hidden()
+                    report.get_by_text("항목별 결과 보기").click()
+                    expect(report.locator(".detail-text")).to_contain_text("quality.py")
+                    print("Single inline progress and expandable chat result verified",flush=True)
+                    page.locator("#apply-rule").click()
+                    expect(page.locator("#apply-rule")).to_have_text("기본 답변으로 복원")
+                    assert (app_root/"direct-answers.enabled").exists()
+                    page.locator("#apply-rule").click()
+                    expect(page.locator("#apply-rule")).to_have_text("이 PC 답변에 적용")
+                    page.locator("#chat-open-review").click()
+                    expect(page.locator("#diff")).to_contain_text("가능하다는 대답")
+                    page.locator("#discard").click()
+                    expect(page.locator("#preview-empty")).to_be_visible()
+                    print("Korean chat command generated real quality.py diff, applied and reverted live answer rule",flush=True)
                 page.locator("#bulk-plan").click()
                 assert len(page.locator("#goal").input_value().splitlines())==14
                 page.locator("#goal-file").set_input_files({"name":"goals.txt","mimeType":"text/plain","buffer":"스토리 시간 검증\n채팅 품질 개선".encode()})
@@ -220,10 +228,14 @@ def main():
                 page.locator('button[data-page="chat"]').click()
                 page.locator("#prompt").fill("채팅 기능개선좀 해줘")
                 page.locator("#send").click()
-                expect(page.locator("#status-text")).to_contain_text("자동 개발 완료 · 저장 1건",timeout=180000)
-                expect(page.locator("#outbox summary")).to_have_count(2)
+                expect(page.locator("#status-text")).to_contain_text("자동 개발 완료 · 저장",timeout=180000)
+                status=page.locator("#status-text").inner_text()
+                assert "실패 0건" in status
+                created="저장 1건" in status
+                assert created or "중복 1건" in status
+                expect(page.locator("#outbox summary")).to_have_count(1+int(created))
                 assert not unexpected,unexpected
-                assert (app_root/"direct-answers.enabled").exists()
+                if created:assert (app_root/"direct-answers.enabled").exists()
                 assert not list((app_root/"reviews").glob("*.json"))
                 print("Approval-free development in chat: public lookup, saved quality patch and active built-in rule passed",flush=True)
                 page.locator("#quit").click()
