@@ -30,7 +30,7 @@ def open_metadata(req, timeout):
 def latest_release(current, opener=open_metadata):
     current=tuple(map(int,current.split(".")))
     if len(current)!=3:raise ValueError("Invalid local version")
-    req=urllib.request.Request(RELEASES_API, headers={"User-Agent":"KimhoAI-PC/0.1.3","Accept":"application/vnd.github+json","Accept-Encoding":"identity"})
+    req=urllib.request.Request(RELEASES_API, headers={"User-Agent":"KimhoAI-PC/0.1.4","Accept":"application/vnd.github+json","Accept-Encoding":"identity"})
     with opener(req, 15) as resp:
         data=resp.read(MAX_BODY+1)
     if len(data)>MAX_BODY:raise ValueError("릴리스 응답 크기 초과")

@@ -5,6 +5,8 @@ from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from kimho_pc.runtime import LocalRuntime, missing_vc_runtime, VC_REDIST_URL, sha
 from kimho_pc.updates import latest_release, download_release
+from kimho_pc.conversations import ConversationStore
+from kimho_pc.developer_ui import DeveloperPanel
 from kimho_pc.knowledge import KnowledgeStore, lookup_wikipedia, references
 from kimho_pc.diagnostics import inspect_installation
 from kimho_pc.shared import SharedChat, PairingBridge, private_ipv4
@@ -12,9 +14,9 @@ from kimho_android.bridge.server import RenderQueue
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 
-VERSION="0.1.3"
+VERSION="0.1.4"
 ROOT=Path(os.environ.get("LOCALAPPDATA",str(Path.home())))/"KimhoAI"
-BG="#f4f8f7";INK="#153b40";ACCENT="#006c65"
+BG="#f7fafc";INK="#203543";ACCENT="#286b77";SIDEBG="#eaf2f5";PAPER="#ffffff"
 def setup_ffmpeg(root):
     import imageio_ffmpeg
     source=Path(imageio_ffmpeg.get_ffmpeg_exe())
@@ -53,35 +55,79 @@ class Desktop:
         self.ui=ui;ROOT.mkdir(parents=True,exist_ok=True);self.runtime=LocalRuntime(ROOT/"models")
         self.shared=SharedChat();self.bridge=PairingBridge();self.events=queue.Queue();self.render=RenderQueue(ROOT/"renders")
         self.knowledge=KnowledgeStore(ROOT/"knowledge.sqlite3");self.wiki_results=[];self.wiki_busy=False;self.inspecting=False;self.updating=False;self.recovery_used=False;self.auto_recover=tk.BooleanVar(value=True);self.last_diagnostics="";self.use_notes=tk.BooleanVar(value=True)
-        self.starting=False;self.sending=False;self.pairing=False;self.last_history=None;self.last_jobs=None
+        self.starting=False;self.sending=False;self.dev_inference=False;self.pairing=False;self.conversations=ConversationStore(ROOT/"conversations.sqlite3");self.last_history=None;self.last_jobs=None
         self.status=tk.StringVar(value="AI 준비 필요 · 최초 1회 무료 모델 다운로드")
         self.link=tk.StringVar(value="연결 전");self.url=tk.StringVar();self.pin=tk.StringVar();self.pair_key=tk.StringVar();self.peer=tk.StringVar();self.firewall_status=tk.StringVar(value="방화벽: 외부 연결 닫힘")
         ips=local_ips();self.host=tk.StringVar(value=ips[0] if ips else "")
-        ui.title("Kimho AI PC "+VERSION);ui.geometry("880x680");ui.minsize(700,560);ui.configure(bg=BG)
-        style=ttk.Style(ui);style.theme_use("clam");style.configure(".",font=("맑은 고딕",10),background=BG,foreground=INK)
-        style.configure("TButton",padding=8);style.configure("Primary.TButton",background=ACCENT,foreground="white");style.map("Primary.TButton",background=[("active","#145c57")])
-        head=ttk.Frame(ui,padding=(22,17));head.pack(fill="x")
-        ttk.Label(head,text="Kimho AI PC",font=("맑은 고딕",22,"bold")).pack(anchor="w")
-        ttk.Label(head,textvariable=self.status,wraplength=810).pack(anchor="w",pady=(4,4))
-        self.start_button=ttk.Button(head,text="PC AI 시작 / 모델 준비",style="Primary.TButton",command=self.start_ai);self.start_button.pack(side="left")
-        ttk.Button(head,text="C++ 런타임 설치",command=self.install_runtime).pack(side="right")
-        self.bar=ttk.Progressbar(head,maximum=100,length=400);self.bar.pack(side="left",fill="x",expand=True,padx=12)
-        tabs=ttk.Notebook(ui);tabs.pack(fill="both",expand=True,padx=22,pady=(0,18))
-        chat=ttk.Frame(tabs,padding=14);pair=ttk.Frame(tabs,padding=14);video=ttk.Frame(tabs,padding=14)
-        self.tabs=tabs;self.chat_tab=chat;knowledge=ttk.Frame(tabs,padding=14);improve=ttk.Frame(tabs,padding=14);self.knowledge_tab=knowledge
-        tabs.add(chat,text="AI 대화");tabs.add(knowledge,text="지식 · 정보조회");tabs.add(improve,text="자체 개선");tabs.add(pair,text="S24 연결");tabs.add(video,text="영상 제작")
-        ttk.Label(chat,text="PC 및 등록된 휴대폰의 PC 모드 대화 · 현재 세션",font=("맑은 고딕",11,"bold")).pack(anchor="w",pady=(0,7))
-        self.transcript=tk.Text(chat,wrap="word",state="disabled",background="white",foreground=INK,relief="flat",padx=16,pady=12,font=("맑은 고딕",11));self.transcript.pack(fill="both",expand=True)
-        self.transcript.tag_config("user",foreground=ACCENT,font=("맑은 고딕",11,"bold"))
-        self.draft=tk.Text(chat,height=3,wrap="word",background="white",foreground=INK,relief="solid",borderwidth=1,font=("맑은 고딕",11),padx=8,pady=6);self.draft.pack(fill="x",pady=8)
+        ui.title("Kimho AI PC "+VERSION);ui.geometry("1100x760");ui.minsize(900,660);ui.configure(bg=BG)
+        style=ttk.Style(ui);style.theme_use("clam")
+        style.configure(".",font=("맑은 고딕",10),background=BG,foreground=INK)
+        style.configure("TButton",padding=(10,7),background="#edf3f6",borderwidth=0)
+        style.map("TButton",background=[("active","#d8e9ef")])
+        style.configure("Primary.TButton",background=ACCENT,foreground="white",padding=(12,8));style.map("Primary.TButton",background=[("active","#1c5862"),("disabled","#a7c2c8")])
+        style.configure("Side.TFrame",background=SIDEBG)
+        style.configure("Side.TLabel",background=SIDEBG,foreground=INK)
+        style.configure("Side.TButton",background=SIDEBG,foreground=INK,anchor="w",padding=(14,11))
+        style.configure("Selected.Side.TButton",background="#cce5eb",foreground="#174d58",anchor="w",padding=(14,11),font=("맑은 고딕",10,"bold"))
+        style.map("Side.TButton",background=[("active","#d8e8ee")])
+        style.configure("PageTitle.TLabel",font=("맑은 고딕",16,"bold"),foreground=INK)
+        shell=ttk.Frame(ui);shell.pack(fill="both",expand=True)
+        sidebar=ttk.Frame(shell,width=190,padding=(13,18),style="Side.TFrame");sidebar.pack(side="left",fill="y");sidebar.pack_propagate(False)
+        ttk.Label(sidebar,text="KIMHO AI",font=("맑은 고딕",19,"bold"),style="Side.TLabel").pack(anchor="w",padx=8)
+        ttk.Label(sidebar,text="나만의 PC AI",style="Side.TLabel").pack(anchor="w",padx=8,pady=(2,20))
+        ttk.Button(sidebar,text="＋ 새 대화",style="Primary.TButton",command=self.new_chat).pack(fill="x",pady=(0,12))
+        main=ttk.Frame(shell,padding=(18,11));main.pack(side="left",fill="both",expand=True)
+        head=ttk.Frame(main);head.pack(fill="x",pady=(2,10))
+        self.page_title=tk.StringVar(value="AI 대화")
+        ttk.Label(head,textvariable=self.page_title,style="PageTitle.TLabel").pack(side="left",anchor="w")
+        ttk.Button(head,text="C++ 설치",command=self.install_runtime).pack(side="right")
+        self.start_button=ttk.Button(head,text="PC AI 시작",style="Primary.TButton",command=self.start_ai);self.start_button.pack(side="right",padx=7)
+        ttk.Label(main,textvariable=self.status,wraplength=840,foreground="#52727d").pack(fill="x",pady=(0,3))
+        self.bar=ttk.Progressbar(main,maximum=100);self.bar.pack(fill="x",pady=(0,10))
+        pages=ttk.Frame(main);pages.pack(fill="both",expand=True)
+        chat=ttk.Frame(pages,padding=(6,5));knowledge=ttk.Frame(pages,padding=(6,5));improve=ttk.Frame(pages,padding=(6,5))
+        develop=ttk.Frame(pages,padding=(6,5));pair=ttk.Frame(pages,padding=(6,5));video=ttk.Frame(pages,padding=(6,5))
+        self.chat_tab=chat;self.knowledge_tab=knowledge;self.nav={}
+        self.page_names={chat:"AI 대화",knowledge:"지식 · 정보조회",improve:"자체 복구",develop:"소스 개발",pair:"S24 연결",video:"영상 제작"}
+        for page,name in self.page_names.items():
+            page.place(relwidth=1,relheight=1)
+            button=ttk.Button(sidebar,text=name,style="Side.TButton",command=lambda p=page:self.open_page(p))
+            button.pack(fill="x",pady=2);self.nav[page]=button
+        ttk.Label(sidebar,text="저장한 대화",style="Side.TLabel",font=("맑은 고딕",10,"bold")).pack(anchor="w",padx=8,pady=(18,6))
+        self.saved_list=tk.Listbox(sidebar,height=7,background="#f4f9fa",foreground=INK,relief="flat",highlightthickness=0,selectbackground="#cce5eb",selectforeground=INK,font=("맑은 고딕",9),exportselection=False)
+        self.saved_list.pack(fill="both",expand=True,padx=5)
+        self.saved_list.bind("<Double-Button-1>",lambda _:self.open_saved())
+        row=ttk.Frame(sidebar,style="Side.TFrame");row.pack(fill="x",pady=(4,0))
+        ttk.Button(row,text="열기",command=self.open_saved).pack(side="left",expand=True,fill="x")
+        ttk.Button(row,text="삭제",command=self.delete_saved).pack(side="right",expand=True,fill="x",padx=(3,0))
+        ttk.Label(sidebar,text="v"+VERSION+" · 로컬 AI",style="Side.TLabel",foreground="#52727d").pack(anchor="w",padx=7,pady=(10,0))
+        self.refresh_saved()
+        self.open_page(chat)
+        # Chat-first layout. Separate colors and spacing for user and assistant.
+        top=ttk.Frame(chat);top.pack(fill="x",pady=(0,7))
+        ttk.Label(top,text="PC · 연결된 S24 공유 대화",foreground="#52727d").pack(side="left")
+        ttk.Button(top,text="대화 저장",command=self.save_chat).pack(side="right")
+        ttk.Button(top,text="TXT 저장",command=self.export_chat).pack(side="right",padx=5)
+        transcript_frame=ttk.Frame(chat);transcript_frame.pack(fill="both",expand=True)
+        self.transcript=tk.Text(transcript_frame,wrap="word",state="disabled",background=PAPER,foreground=INK,relief="flat",padx=24,pady=16,font=("맑은 고딕",11),spacing1=2,spacing3=5)
+        self.transcript.pack(side="left",fill="both",expand=True)
+        scroll=ttk.Scrollbar(transcript_frame,command=self.transcript.yview);scroll.pack(side="right",fill="y");self.transcript.configure(yscrollcommand=scroll.set)
+        self.transcript.tag_config("user_name",foreground="#235d71",font=("맑은 고딕",10,"bold"),spacing1=10)
+        self.transcript.tag_config("ai_name",foreground="#197d70",font=("맑은 고딕",10,"bold"),spacing1=10)
+        self.transcript.tag_config("user_body",background="#eaf4f8",lmargin1=12,lmargin2=12,rmargin=12,spacing1=6,spacing3=8)
+        self.transcript.tag_config("ai_body",lmargin1=12,lmargin2=12,rmargin=12,spacing1=4,spacing3=8)
+        self.transcript.tag_config("welcome",justify="center",font=("맑은 고딕",16,"bold"),foreground="#355e70",spacing1=35)
+        self.draft=tk.Text(chat,height=3,wrap="word",background=PAPER,foreground=INK,relief="solid",borderwidth=1,highlightthickness=1,highlightbackground="#d2e1e7",highlightcolor=ACCENT,font=("맑은 고딕",11),padx=12,pady=9);self.draft.pack(fill="x",pady=(10,5))
         buttons=ttk.Frame(chat);buttons.pack(fill="x")
-        self.send_button=ttk.Button(buttons,text="전송",style="Primary.TButton",command=self.send);self.send_button.pack(side="right")
-        ttk.Button(buttons,text="공유 대화 지우기",command=self.clear).pack(side="left")
-        ttk.Checkbutton(buttons,text="저장 지식 참고 (공유 대화)",variable=self.use_notes).pack(side="left",padx=5)
-        ttk.Button(buttons,text="답변 정정",command=self.correct_answer).pack(side="right",padx=5)
-        ttk.Button(buttons,text="대화 내보내기",command=self.export_chat).pack(side="left",padx=4)
-        self.draft.bind("<Control-Return>",lambda _:self.send())
+        self.send_button=ttk.Button(buttons,text="보내기",style="Primary.TButton",command=self.send);self.send_button.pack(side="right")
+        ttk.Checkbutton(buttons,text="저장 지식 참고",variable=self.use_notes).pack(side="left")
+        ttk.Button(buttons,text="답변 정정",command=self.correct_answer).pack(side="left",padx=5)
+        ttk.Label(buttons,text="Enter 전송 · Shift+Enter 줄바꿈",foreground="#52727d").pack(side="right",padx=8)
+        self.draft.bind("<Return>",self.enter_send)
+        self.draft.bind("<Shift-Return>",lambda _:None)
+        self.draft.bind("<Control-Return>",self.enter_send)
         self.build_knowledge(knowledge);self.build_improve(improve)
+        self.dev_panel=DeveloperPanel(self,develop,ROOT)
         ttk.Label(pair,text="갤럭시 S24와 같은 Wi-Fi에서 연결",font=("맑은 고딕",15,"bold")).pack(anchor="w",pady=(0,8))
         ttk.Label(pair,text="1. 휴대폰 Kimho AI Local → 설정 → 기기 공개키 복사.\n2. 신뢰하는 방법으로 공개키를 PC에 옮겨 붙여넣으세요.\n3. 연결 시작 후 주소와 인증서 지문을 휴대폰 설정에 입력하고 PC AI를 선택하세요.",wraplength=750,justify="left").pack(anchor="w",pady=8)
         ttk.Label(pair,text="PC LAN IPv4").pack(anchor="w")
@@ -113,6 +159,43 @@ class Desktop:
         try:setup_ffmpeg(ROOT)
         except Exception as e:messagebox.showwarning("영상 엔진",f"FFmpeg 준비 실패. 영상 기능이 제한됩니다.\n{e}")
         self.ui.protocol("WM_DELETE_WINDOW",self.close);self.poll()
+    def open_page(self,page):
+        page.tkraise()
+        self.page_title.set(self.page_names[page])
+        for p,button in self.nav.items():button.configure(style="Selected.Side.TButton" if p is page else "Side.TButton")
+    def enter_send(self,event):
+        if event.state & 1:return None
+        self.send();return "break"
+    def refresh_saved(self):
+        self.saved_rows=self.conversations.list()
+        self.saved_list.delete(0,"end")
+        for _,title,_ in self.saved_rows:self.saved_list.insert("end",title)
+    def new_chat(self):
+        if self.sending or self.dev_inference:return
+        if self.shared.snapshot() and not messagebox.askyesno("새 대화","현재 공유 대화를 비웁니다. 필요하면 먼저 대화 저장을 선택하세요."):return
+        self.run(self.shared.clear,lambda _,err:self.status.set(err or "새 대화 시작"))
+        self.open_page(self.chat_tab)
+    def save_chat(self):
+        if self.sending:messagebox.showinfo("대기","응답 생성이 끝난 뒤 저장하세요.");return
+        if not messagebox.askokcancel("대화 저장","현재 최근 공유 대화를 이 PC에 별도 암호화 없이 저장합니다. GitHub에 업로드하지 않습니다."):return
+        try:
+            self.conversations.save(self.shared.snapshot());self.refresh_saved();self.status.set("대화 저장 완료")
+        except Exception as exc:messagebox.showerror("대화 저장 실패",str(exc))
+    def selected_chat(self):
+        indices=self.saved_list.curselection()
+        return self.saved_rows[indices[0]][0] if indices else None
+    def open_saved(self):
+        ident=self.selected_chat()
+        if ident is None or self.sending or self.dev_inference:return
+        if not messagebox.askyesno("대화 열기","현재 공유 대화를 선택한 저장 기록으로 바꿉니다. 연결된 S24에서도 공유될 수 있습니다."):return
+        def work():self.shared.replace(self.conversations.load(ident))
+        self.run(work,lambda _,err:self.status.set(err or "저장 대화 열기 완료"))
+        self.open_page(self.chat_tab)
+    def delete_saved(self):
+        ident=self.selected_chat()
+        if ident is not None and messagebox.askyesno("기록 삭제","선택한 로컬 저장 대화를 삭제할까요?"):
+            try:self.conversations.delete(ident);self.refresh_saved()
+            except Exception as exc:messagebox.showerror("삭제 실패",str(exc))
     def copy(self,value):
         if value:self.ui.clipboard_clear();self.ui.clipboard_append(value);self.ui.update()
     def run(self,fn,callback):
@@ -135,7 +218,7 @@ class Desktop:
         history=self.shared.snapshot()
         prompt=next((m["content"] for m in reversed(history) if m["role"]=="user"),"")
         if not prompt:messagebox.showinfo("정정","먼저 대화를 시작하세요.");return
-        self.tabs.select(self.knowledge_tab)
+        self.open_page(self.knowledge_tab)
         self.note_title.delete(0,"end");self.note_title.insert(0,prompt[:100])
         self.note_body.delete("1.0","end");self.note_body.focus_set()
         self.status.set("올바른 내용을 입력하고 저장하세요. 이후 관련 PC 질문에 참고합니다.")
@@ -180,11 +263,11 @@ class Desktop:
         self.run(lambda:inspect_installation(ROOT,self.knowledge),done)
     def propose_improvement(self):
         if self.starting or not self.runtime.is_alive():messagebox.showinfo("안내","먼저 PC AI를 시작하고 준비가 완료될 때까지 기다리세요.");return
-        if self.sending:return
+        if self.sending or self.dev_inference:return
         feedback=self.improve_input.get("1.0","end").strip()[:400]
         summary=self.last_diagnostics[:400]
         self.send_prompt("Kimho AI의 개선 우선순위와 안전한 해결 방법을 제안해 주세요. 코드가 실제로 수정되었다고 주장하지 마세요.\n진단: "+summary+"\n피드백: "+feedback,local_notes=False)
-        self.tabs.select(self.chat_tab)
+        self.open_page(self.chat_tab)
     def build_knowledge(self,parent):
         ttk.Label(parent,text="개인 지식 저장",font=("맑은 고딕",13,"bold")).pack(anchor="w")
         ttk.Label(parent,text="직접 저장한 내용만 PC에 보관합니다. 모델 재학습이 아니며, 데이터는 별도 암호화되지 않습니다.",wraplength=730).pack(anchor="w")
@@ -252,9 +335,9 @@ class Desktop:
     def ask_wiki(self):
         if not self.wiki_results:return
         if self.starting or not self.runtime.is_alive():messagebox.showinfo("안내","먼저 PC AI를 시작하고 준비가 완료될 때까지 기다리세요.");return
-        if self.sending:return
+        if self.sending or self.dev_inference:return
         self.send_prompt(f"{self.last_wiki_query}에 대해 조회한 자료를 바탕으로 한국어로 요약해 주세요.",tuple(self.wiki_results))
-        self.tabs.select(self.chat_tab)
+        self.open_page(self.chat_tab)
     def start_ai(self):
         if self.starting or self.sending or self.pairing or self.runtime.is_alive():return
         missing=missing_vc_runtime()
@@ -283,7 +366,7 @@ class Desktop:
         self.run(start,done)
     def send(self):
         if self.starting or not self.runtime.is_alive():messagebox.showinfo("안내","먼저 PC AI를 시작하고 준비가 완료될 때까지 기다리세요.");return
-        if self.sending:return
+        if self.sending or self.dev_inference:return
         prompt=self.draft.get("1.0","end").strip()
         if not prompt:return
         if len(prompt)>1000:messagebox.showinfo("안내","질문은 1000자까지 입력하세요.");return
@@ -352,7 +435,7 @@ class Desktop:
             if event[0]=="progress":
                 _,name,n,total=event;self.status.set(f"{name} 확인 · {n/1e6:.1f}/{total/1e6:.1f} MB");self.bar["value"]=100*n/total
             else:event[0](event[1],event[2])
-        if not self.starting and not self.sending and not self.pairing and self.runtime.port is not None and not self.runtime.is_alive():
+        if not self.starting and not self.sending and not self.dev_inference and not self.pairing and self.runtime.port is not None and not self.runtime.is_alive():
             if self.auto_recover.get() and not self.recovery_used:
                 self.recovery_used=True;self.status.set("AI 엔진 중단 감지 · 검증된 파일로 1회 복구 중")
                 self.launch_ai(offline=True)
@@ -364,10 +447,11 @@ class Desktop:
         hist=self.shared.snapshot()
         if hist!=self.last_history:
             self.last_history=hist;self.transcript.configure(state="normal");self.transcript.delete("1.0","end")
-            if not hist:self.transcript.insert("end","무엇을 도와드릴까요?\nPC AI를 시작하고 질문하세요.\n")
+            if not hist:self.transcript.insert("end","무엇을 도와드릴까요?\n",("welcome",));self.transcript.insert("end","PC AI를 시작하고 아래 입력창에 질문하세요.\n")
             for msg in hist:
-                self.transcript.insert("end",("나" if msg["role"]=="user" else "Kimho AI")+"\n",("user",))
-                self.transcript.insert("end",msg["content"]+"\n\n")
+                is_user=msg["role"]=="user"
+                self.transcript.insert("end",("나" if is_user else "Kimho AI")+"\n",("user_name" if is_user else "ai_name",))
+                self.transcript.insert("end",msg["content"]+"\n\n",("user_body" if is_user else "ai_body",))
             self.transcript.configure(state="disabled");self.transcript.see("end")
         jobs=self.render.snapshot()
         if jobs!=self.last_jobs:
@@ -382,7 +466,7 @@ class Desktop:
             self.firewall_status.set(f"방화벽 활성 · 등록 IP만 허용 · 기록된 차단/거부 {blocked}건")
         self.ui.after(300,self.poll)
     def close(self):
-        if self.starting or self.pairing or self.sending or self.wiki_busy or self.inspecting or self.updating or any(j["state"] in ("queued","running") for j in self.render.snapshot()):
+        if self.starting or self.pairing or self.sending or self.wiki_busy or self.inspecting or self.updating or self.dev_panel.busy or any(j["state"] in ("queued","running") for j in self.render.snapshot()):
             messagebox.showinfo("종료","현재 실행 중인 작업을 마친 뒤 종료하세요.");return
         self.bridge.stop();self.runtime.stop();self.render.close();self.ui.destroy()
 
@@ -395,6 +479,10 @@ def self_test():
         store.add("Kimho AI","local knowledge")
         assert store.search("Kimho AI")[0].body=="local knowledge"
         print("Packaged knowledge SQLite self-test passed",flush=True)
+        sessions=ConversationStore(Path(d)/"conversations.sqlite3")
+        ident=sessions.save([{"role":"user","content":"hello"},{"role":"assistant","content":"world"}])
+        assert sessions.load(ident)[1]["content"]=="world"
+        print("Packaged saved conversation self-test passed",flush=True)
         path=setup_ffmpeg(Path(d))
         # Same-size corruption must be repaired from the bundled executable.
         original=sha(path)
@@ -427,6 +515,23 @@ def self_test():
         finally:
             queue.close()
     print("Packaged MP4 self-test passed",flush=True)
+
+def self_test_ui():
+    # Build the full window, switch through every page, verify chat storage UI,
+    # and close. No model download or real GitHub update is triggered.
+    global ROOT
+    with tempfile.TemporaryDirectory() as d:
+        ROOT=Path(d)
+        window=tk.Tk();window.withdraw()
+        desktop=Desktop(window)
+        try:
+            for page in desktop.page_names:
+                desktop.open_page(page);window.update_idletasks()
+                assert desktop.page_title.get()==desktop.page_names[page]
+            desktop.open_page(desktop.chat_tab);window.update_idletasks()
+            assert desktop.dev_panel.workspace is None
+            print("Packaged desktop UI navigation self-test passed",flush=True)
+        finally:desktop.close()
 
 def self_test_ai():
     """Exercise real, verified first-run provisioning and local server health."""
@@ -474,6 +579,7 @@ def self_test_main():
         sys.stdin,sys.stdout,sys.stderr=empty,log,log
         try:
             if "--self-test-ai" in sys.argv:self_test_ai()
+            elif "--self-test-ui" in sys.argv:self_test_ui()
             else:self_test()
             return 0
         except Exception:
@@ -483,5 +589,5 @@ def self_test_main():
             sys.stdin,sys.stdout,sys.stderr=old_streams
 
 if __name__=="__main__":
-    if "--self-test" in sys.argv or "--self-test-ai" in sys.argv:sys.exit(self_test_main())
+    if "--self-test" in sys.argv or "--self-test-ai" in sys.argv or "--self-test-ui" in sys.argv:sys.exit(self_test_main())
     else:Desktop(tk.Tk()).ui.mainloop()

@@ -1,4 +1,4 @@
-# Kimho AI PC 0.1.3
+# Kimho AI PC 0.1.4
 Windows 10/11 x64 portable companion to Kimho AI Local 0.2.0 (Galaxy S24).
 No paid API; local Qwen3-0.6B Q4_K_M with llama.cpp CPU runtime. First start downloads
 ~425 MB from the pinned official repositories, validates SHA-256, and runs inference
@@ -51,6 +51,31 @@ The test executable is unsigned; verify its source and checksum before running.
   plain text. The session itself still stays in memory; no automatic chat
   archive or upload. FFmpeg cache content is verified against the bundled file
   and repaired on app start, including same-size corruption.
+
+## 0.1.4 PC development & conversation workspace
+- The bright, original Kimho UI has side navigation, chat-first layout and
+  explicit local saved conversations (up to 100 snapshots of the latest
+  20 shared messages). Save, restore, delete, new chat and TXT export are
+  user-initiated. Restoring can share the loaded session with a paired S24.
+  Local storage is not independently encrypted.
+- PC development: install a recent Git for Windows supporting SHA-256
+  repositories and configure Git author identity and GitHub HTTPS credentials
+  before pushing. Select **소스 개발**, then **GitHub 소스 받기** (managed
+  bare repository) or an existing trusted kimhorepo checkout. The app fetches
+  the known mobile development branch into an isolated worktree and creates
+  a unique **kimho-pc-improve/** branch. It never modifies the existing
+  checkout, main/default branch, app executable or GitHub Actions credentials.
+- Choose an allowed PC Python file and a function or line range (up to 60
+  lines). Enter an improvement goal, run the local model to generate a
+  replacement, review/edit it, then inspect the exact diff. The program
+  checks Python syntax, file scope, base hash, clean worktree and Git diff.
+  Only explicit approval commits and pushes the change without force.
+  GitHub Actions validates the new branch; review its result before merging.
+  The small model can produce invalid or incorrect code. The app does not
+  import/execute generated code, merge it automatically, or train weights.
+  Git credentials use the existing Git configuration; the app does not ask
+  for or store tokens. If push fails, use the retained branch/worktree and
+  retry after authentication. No background scheduling is enabled.
 
 ## Pairing
 1. Start PC AI and wait for Ready. Both devices must be on the same private Wi-Fi.

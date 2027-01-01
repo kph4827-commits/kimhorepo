@@ -16,6 +16,10 @@ class SharedChat:
         with self._lock:return [dict(m) for m in self._history]
     def clear(self):
         with self._request_lock, self._lock:self._history.clear()
+    def replace(self,messages):
+        from kimho_pc.conversations import validate_history
+        messages=validate_history(messages)
+        with self._request_lock,self._lock:self._history=messages
     def request(self,body,port,*,reference='',sources=()):
         messages=body.get("messages")
         if not isinstance(messages,list) or not messages or not isinstance(messages[-1],dict) or messages[-1].get("role")!="user":raise ValueError("Expected user message")

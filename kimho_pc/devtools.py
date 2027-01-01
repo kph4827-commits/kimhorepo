@@ -1,0 +1,196 @@
+"""Reviewable local source improvements; no generated code is executed locally."""
+from __future__ import annotations
+import ast
+import difflib
+import hashlib
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+
+ORIGIN="https://github.com/kph4827-commits/kimhorepo.git"
+BASE_REF="refs/heads/mobile/kimho-ai-s24-20261227"
+BRANCH_RE=re.compile(r"kimho-pc-improve/[0-9]{8}-[0-9a-f]{8}\Z")
+ALLOWED_FILES=("kimho_pc/knowledge.py","kimho_pc/diagnostics.py","kimho_pc/desktop.py",
+               "kimho_pc/tests/test_knowledge.py","kimho_pc/tests/test_recovery_update.py")
+MAX_SOURCE=120_000
+MAX_SELECTION=2400
+MAX_REPLACEMENT=4000
+
+def git(root,*args,timeout=60):
+    """Fixed argument vector, disabled hooks, no shell, no credential collection."""
+    executable=shutil.which("git")
+    if not executable:raise RuntimeError("Git이 필요합니다. Git for Windows 설치 후 다시 실행하세요.")
+    # Use an empty temporary directory, not a user-configured hooks executable.
+    with tempfile.TemporaryDirectory(prefix="kimho-hooks-") as hooks:
+        env={k:v for k,v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(GIT_TERMINAL_PROMPT="0",GCM_INTERACTIVE="Never")
+        command=[executable,"-c",f"core.hooksPath={hooks}","-c","core.fsmonitor=false",
+                 "-c","protocol.version=2","-c","protocol.file.allow=never","-c","submodule.recurse=false",
+                 "-c","push.followTags=false","-c","core.autocrlf=false",*args]
+        try:
+            result=subprocess.run(command,cwd=str(root),stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE,stderr=subprocess.PIPE,
+                                  timeout=timeout,env=env,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+        except subprocess.TimeoutExpired as e:raise RuntimeError("Git 작업 시간이 초과되었습니다.") from e
+        if result.returncode:
+            detail=result.stderr.decode("utf-8",errors="replace").strip()[-1600:]
+            # Never display URLs containing embedded credentials.
+            detail=re.sub(r"https?://[^\s/@]+:[^\s/@]+@", "https://<redacted>@",detail)
+            raise RuntimeError("Git 작업 실패: "+detail)
+        return result.stdout.decode("utf-8",errors="strict").strip()
+
+def approved_origin(repo):
+    expected={ORIGIN,ORIGIN.removesuffix(".git")}
+    for flags in (("--all",),("--push","--all")):
+        urls=git(repo,"remote","get-url",*flags,"origin").splitlines()
+        if len(urls)!=1 or urls[0] not in expected:raise ValueError("지정한 kimhorepo HTTPS origin만 허용됩니다.")
+
+def source_path(root,relative):
+    if relative not in ALLOWED_FILES:raise ValueError("허용된 PC 소스 파일을 선택하세요.")
+    root=Path(root).resolve()
+    path=root/relative
+    if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(root):
+        raise ValueError("안전한 일반 소스 파일이 아닙니다.")
+    if path.stat().st_size>MAX_SOURCE:raise ValueError("소스 파일 크기 초과")
+    return path
+
+def read_source(root,relative):
+    return source_path(root,relative).read_bytes().decode("utf-8").replace("\r\n","\n")
+
+def selection(source,first,last):
+    lines=source.splitlines(keepends=True)
+    if not 1<=first<=last<=len(lines) or last-first+1>60:
+        raise ValueError("수정할 줄 범위는 1~60줄 사이로 지정하세요.")
+    old="".join(lines[first-1:last])
+    if not old.strip() or len(old)>MAX_SELECTION:raise ValueError("선택한 코드가 비어 있거나 너무 깁니다.")
+    return old
+
+def function_ranges(source):
+    tree=ast.parse(source)
+    choices=[]
+    for node in sorted((n for n in ast.walk(tree) if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef))),key=lambda n:n.lineno):
+        end=node.end_lineno or node.lineno
+        first=min([node.lineno]+[d.lineno for d in node.decorator_list])
+        try:selection(source,first,end)
+        except ValueError:continue
+        choices.append((f"{node.name} · {first}-{end}",first,end))
+    return choices
+
+@dataclass(frozen=True)
+class Candidate:
+    relative: str
+    base_digest: str
+    result: str
+    diff: str
+
+def candidate(root,relative,first,last,replacement):
+    original=read_source(root,relative);old=selection(original,first,last)
+    if not isinstance(replacement,str) or not replacement.strip() or len(replacement)>MAX_REPLACEMENT:
+        raise ValueError("수정 코드를 1~4000자로 입력하세요.")
+    replacement=replacement.replace("\r\n","\n").strip("\n")
+    if replacement.startswith("```"):
+        match=re.fullmatch(r"```(?:python)?\n([\s\S]+?)\n```",replacement)
+        if not match:raise ValueError("하나의 Python 코드 블록만 사용하세요.")
+        replacement=match.group(1)
+    if "\x00" in replacement or "\r" in replacement:raise ValueError("잘못된 수정 내용")
+    if old.endswith("\n"):replacement+="\n"
+    lines=original.splitlines(keepends=True)
+    result="".join(lines[:first-1])+replacement+"".join(lines[last:])
+    if result==original:raise ValueError("변경 내용이 없습니다.")
+    ast.parse(result,filename=relative)   # syntax check only, never import/execute
+    diff="".join(difflib.unified_diff(original.splitlines(keepends=True),result.splitlines(keepends=True),fromfile="a/"+relative,tofile="b/"+relative,n=3))
+    if len(diff)>16000:raise ValueError("한 번에 더 작은 수정을 적용하세요.")
+    return Candidate(relative,hashlib.sha256(original.encode()).hexdigest(),result,diff)
+
+def propose(root,relative,first,last,goal,port,relay):
+    if not isinstance(goal,str) or not 1<=len(goal.strip())<=500:raise ValueError("개선 목표를 1~500자로 입력하세요.")
+    source=read_source(root,relative);old=selection(source,first,last)
+    # Only the expressly selected public code and goal are passed to local inference.
+    messages=[{"role":"system","content":"You are a Python code editing assistant. Return ONLY the replacement Python lines, preserving indentation. Do not use tools, commands, secrets, or modify any other file. No explanation."},
+              {"role":"user","content":f"File: {relative}\nGoal: {goal.strip()}\nReplace these lines only:\n```python\n{old}```\nReturn replacement code only, no commentary. /no_think"}]
+    reply=relay({"messages":messages},port)
+    raw=reply["choices"][0]["message"]["content"]
+    if not isinstance(raw,str):raise ValueError("AI 수정안 응답 형식 오류")
+    raw=re.sub(r"(?is)<think>.*?</think>","",raw)
+    return raw.strip("\n")
+
+@dataclass
+class Workspace:
+    root: Path
+    branch: str
+    base: str
+    committed: str|None=None
+
+    def assert_branch(self):
+        if not BRANCH_RE.fullmatch(self.branch) or git(self.root,"branch","--show-current")!=self.branch:
+            raise ValueError("전용 개선 브랜치가 아닙니다.")
+        approved_origin(self.root)
+
+    def clean(self):
+        self.assert_branch()
+        if git(self.root,"status","--porcelain","--untracked-files=all"):
+            raise ValueError("개선 작업공간에 아직 커밋되지 않은 다른 변경이 있습니다.")
+
+    def apply_commit(self,edit):
+        self.clean()
+        if self.committed or git(self.root,"rev-parse","HEAD")!=self.base:
+            raise ValueError("이미 커밋했거나 기반 소스가 변경되었습니다. 새 작업을 생성하세요.")
+        path=source_path(self.root,edit.relative)
+        original=read_source(self.root,edit.relative)
+        if hashlib.sha256(original.encode()).hexdigest()!=edit.base_digest:raise ValueError("미리보기 이후 소스가 변경되었습니다.")
+        ast.parse(edit.result,filename=edit.relative)
+        expected="".join(difflib.unified_diff(original.splitlines(keepends=True),edit.result.splitlines(keepends=True),fromfile="a/"+edit.relative,tofile="b/"+edit.relative,n=3))
+        if not expected or expected!=edit.diff or len(expected)>16000:raise ValueError("승인한 차이와 소스가 일치하지 않습니다.")
+        # Verify author identity before touching files. Never invent the user's identity.
+        git(self.root,"var","GIT_AUTHOR_IDENT");git(self.root,"var","GIT_COMMITTER_IDENT")
+        path.write_bytes(edit.result.encode("utf-8"))
+        git(self.root,"diff","--check","--",edit.relative)
+        git(self.root,"add","--",edit.relative)
+        if git(self.root,"diff","--cached","--name-only")!=edit.relative:raise ValueError("승인한 파일 외의 변경이 있습니다.")
+        git(self.root,"commit","--no-gpg-sign","-m","Kimho AI reviewed improvement: "+edit.relative)
+        self.committed=git(self.root,"rev-parse","HEAD")
+        return self.committed
+
+    def push(self):
+        self.clean()
+        if not self.committed or git(self.root,"rev-parse","HEAD")!=self.committed:
+            raise ValueError("승인 및 커밋된 개선안만 동기화할 수 있습니다.")
+        # Only a new dedicated branch, no force, tags, merge or main branch writes.
+        git(self.root,"push","--porcelain","--no-follow-tags","--recurse-submodules=no","origin",
+            "HEAD:refs/heads/"+self.branch,timeout=120)
+        return "https://github.com/kph4827-commits/kimhorepo/compare/mobile/kimho-ai-s24-20261227..."+self.branch
+
+def workspace_from_base(repo,worktrees,base):
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}",base):raise ValueError("잘못된 기반 커밋")
+    approved_origin(repo)
+    suffix=datetime.now(timezone.utc).strftime("%Y%m%d")+"-"+uuid.uuid4().hex[:8]
+    branch="kimho-pc-improve/"+suffix
+    worktrees=Path(worktrees);worktrees.mkdir(parents=True,exist_ok=True)
+    target=worktrees/suffix
+    git(repo,"worktree","add","-b",branch,str(target),base,timeout=120)
+    return Workspace(target,branch,base)
+
+def prepare_workspace(app_root,existing=None):
+    """Fetch known upstream and branch in a separate worktree, never modify user's checkout."""
+    app_root=Path(app_root).resolve();app_root.mkdir(parents=True,exist_ok=True)
+    if existing:
+        repo=Path(existing).resolve()
+        top=git(repo,"rev-parse","--show-toplevel")
+        if Path(top).resolve()!=repo:raise ValueError("Git 저장소 루트 폴더를 선택하세요.")
+    else:
+        repo=app_root/"dev-repository.git"
+        if not repo.exists():
+            repo.mkdir()
+            git(repo,"init","--bare","--object-format=sha256",".")
+            git(repo,"remote","add","origin",ORIGIN)
+        if git(repo,"rev-parse","--is-bare-repository")!="true":raise ValueError("관리 저장소 형식이 잘못되었습니다.")
+    approved_origin(repo)
+    git(repo,"fetch","--no-tags",*(("--depth=1",) if not existing else ()),"origin",BASE_REF,timeout=180)
+    base=git(repo,"rev-parse","FETCH_HEAD")
+    return workspace_from_base(repo,app_root/"dev-worktrees",base)
