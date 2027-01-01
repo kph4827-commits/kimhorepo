@@ -98,20 +98,25 @@ def open_download(request,timeout=45):
             raise
 
 def download(url,target,size,digest,progress):
-    if valid(target,size,digest):progress(size,size);return
     if not allowed(url):raise ValueError("Unapproved source")
-    target.parent.mkdir(parents=True,exist_ok=True)
     part=target.with_suffix(target.suffix+".part")
+    if target.is_symlink() or part.is_symlink():raise ValueError("다운로드 경로의 심볼릭 링크는 허용되지 않습니다.")
+    if valid(target,size,digest):progress(size,size);return
+    target.parent.mkdir(parents=True,exist_ok=True)
     offset=part.stat().st_size if part.exists() else 0
     if offset>=size:
         if valid(part,size,digest):os.replace(part,target);progress(size,size);return
         part.unlink(missing_ok=True);offset=0
     if shutil.disk_usage(target.parent).free<size-offset+64*1024*1024:raise OSError("디스크 여유 공간 부족")
-    headers={"User-Agent":"KimhoAI-PC/0.1.2","Accept-Encoding":"identity"}
+    headers={"User-Agent":"KimhoAI-PC/0.1.3","Accept-Encoding":"identity"}
     if offset:headers["Range"]=f"bytes={offset}-"
     with open_download(urllib.request.Request(url,headers=headers),timeout=45) as response:
-        if response.status==200:offset=0
-        elif response.status!=206 or response.headers.get("Content-Range")!=f"bytes {offset}-{size-1}/{size}":raise ValueError("Invalid resume response")
+        if response.status==200:
+            offset=0
+            if shutil.disk_usage(target.parent).free<size+64*1024*1024:raise OSError("디스크 여유 공간 부족")
+        elif response.status!=206 or response.headers.get("Content-Range")!=f"bytes {offset}-{size-1}/{size}":
+            if offset:part.unlink(missing_ok=True)
+            raise ValueError("Invalid resume response")
         if response.headers.get("Content-Length") and int(response.headers["Content-Length"])!=size-offset:raise ValueError("Size mismatch")
         with part.open("ab" if offset else "wb") as out:
             count=offset
@@ -124,6 +129,26 @@ def download(url,target,size,digest,progress):
     if part.stat().st_size!=size:raise OSError("Download interrupted; retry to resume")
     if not valid(part,size,digest):part.unlink(missing_ok=True);raise ValueError("SHA-256 mismatch")
     os.replace(part,target)
+
+def download_with_retry(url,target,size,digest,progress):
+    """Retry a recoverable transfer once, without relaxing integrity or TLS."""
+    for attempt in range(2):
+        try:
+            return download(url,target,size,digest,progress)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 416:
+                part=target.with_suffix(target.suffix+".part")
+                if part.is_file() and not part.is_symlink():part.unlink()
+            elif exc.code not in (408,429,500,502,503,504):
+                raise
+            if attempt:raise
+        except (urllib.error.URLError,TimeoutError,ConnectionError,ValueError) as exc:
+            if isinstance(exc,urllib.error.URLError) and isinstance(exc.reason,ssl.SSLCertVerificationError):raise
+            if isinstance(exc,ValueError) and str(exc) not in ("SHA-256 mismatch","Invalid resume response","Size mismatch","Download too large"):raise
+            if attempt:raise
+        except OSError as exc:
+            if str(exc)!="Download interrupted; retry to resume" or attempt:raise
+        time.sleep(.5)
 
 def extract_engine(archive,destination):
     # Extraction into an empty temporary directory; reject traversal and unbounded expansion.
@@ -146,23 +171,29 @@ def extract_engine(archive,destination):
 class LocalRuntime:
     def __init__(self,root):
         self.root=Path(root);self.process=None;self.port=None
-    def prepare(self,progress):
+    def prepare(self,progress,*,offline=False):
         if os.name!="nt":raise RuntimeError("This portable runtime targets Windows 64-bit.")
         require_vc_runtime()
         self.root.mkdir(parents=True,exist_ok=True)
         archive=self.root/"llama-b13638.zip";model=self.root/"qwen3-06b-q4km.gguf"
-        download(ENGINE_URL,archive,ENGINE_SIZE,ENGINE_SHA,lambda n,t:progress("AI 실행 엔진",n,t))
-        # Re-extract from verified zip on every start; mutable executable is never blindly trusted.
+        if offline:
+            if not valid(archive,ENGINE_SIZE,ENGINE_SHA) or not valid(model,MODEL_SIZE,MODEL_SHA):
+                raise RuntimeError("오프라인 복구에 필요한 검증된 파일이 없습니다. 수동 AI 시작으로 복구하세요.")
+            progress("AI 실행 엔진",ENGINE_SIZE,ENGINE_SIZE)
+            progress("AI 모델",MODEL_SIZE,MODEL_SIZE)
+        else:
+            download_with_retry(ENGINE_URL,archive,ENGINE_SIZE,ENGINE_SHA,lambda n,t:progress("AI 실행 엔진",n,t))
+            download_with_retry(MODEL_URL,model,MODEL_SIZE,MODEL_SHA,lambda n,t:progress("AI 모델",n,t))
+        # Re-extract only from the verified archive on every start.
         exe=extract_engine(archive,self.root/"llama-b13638")
-        download(MODEL_URL,model,MODEL_SIZE,MODEL_SHA,lambda n,t:progress("AI 모델",n,t))
         return exe,model
-    def start(self,progress):
-        self.stop();exe,model=self.prepare(progress)
+    def start(self,progress,*,offline=False):
+        self.stop();exe,model=self.prepare(progress,offline=offline)
         with socket.socket() as s:s.bind(("127.0.0.1",0));port=s.getsockname()[1]
         flags=getattr(subprocess,"CREATE_NO_WINDOW",0)
-        self.process=subprocess.Popen([str(exe),"-m",str(model),"--alias","local","--host","127.0.0.1","--port",str(port),"-c","2048","-t",str(max(2,min(os.cpu_count() or 4,6)))],
+        self.process=subprocess.Popen([str(exe),"-m",str(model),"--alias","local","--host","127.0.0.1","--port",str(port),"-c","4096","-t",str(max(2,min(os.cpu_count() or 4,6)))],
             cwd=str(exe.parent),stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,creationflags=flags)
-        self.port=port
+        # Publish the port only once the model is healthy.
         try:
             opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
             for _ in range(120):
@@ -173,11 +204,14 @@ class LocalRuntime:
                     raise RuntimeError(f"llama-server terminated ({exit_code}); check PC CPU/runtime compatibility")
                 try:
                     with opener.open(f"http://127.0.0.1:{port}/health",timeout=1) as r:
-                        if r.status==200:return port
+                        if r.status==200:self.port=port;return port
                 except OSError:pass
                 time.sleep(.5)
             raise RuntimeError("AI model startup timed out")
         except Exception:self.stop();raise
+    def is_alive(self):
+        process=self.process
+        return self.port is not None and process is not None and process.poll() is None
     def stop(self):
         p=self.process;self.process=None;self.port=None
         if p is not None and p.poll() is None:

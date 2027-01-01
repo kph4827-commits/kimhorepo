@@ -3,7 +3,8 @@ from __future__ import annotations
 import os, sys, queue, threading, time, socket, shutil, tempfile, subprocess, webbrowser
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from kimho_pc.runtime import LocalRuntime, missing_vc_runtime, VC_REDIST_URL
+from kimho_pc.runtime import LocalRuntime, missing_vc_runtime, VC_REDIST_URL, sha
+from kimho_pc.updates import latest_release, download_release
 from kimho_pc.knowledge import KnowledgeStore, lookup_wikipedia, references
 from kimho_pc.diagnostics import inspect_installation
 from kimho_pc.shared import SharedChat, PairingBridge, private_ipv4
@@ -11,14 +12,22 @@ from kimho_android.bridge.server import RenderQueue
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 
-VERSION="0.1.2"
+VERSION="0.1.3"
 ROOT=Path(os.environ.get("LOCALAPPDATA",str(Path.home())))/"KimhoAI"
 BG="#f4f8f7";INK="#153b40";ACCENT="#006c65"
 def setup_ffmpeg(root):
     import imageio_ffmpeg
     source=Path(imageio_ffmpeg.get_ffmpeg_exe())
     target=root/"tools"/"ffmpeg.exe";target.parent.mkdir(parents=True,exist_ok=True)
-    if not target.exists() or target.stat().st_size!=source.stat().st_size:shutil.copyfile(source,target)
+    digest=sha(source)
+    if target.is_symlink() or not target.is_file() or sha(target)!=digest:
+        fd,tmp=tempfile.mkstemp(prefix=".ffmpeg-",dir=target.parent)
+        os.close(fd)
+        try:
+            shutil.copyfile(source,tmp)
+            if sha(tmp)!=digest:raise RuntimeError("FFmpeg 복사 SHA-256 불일치")
+            os.replace(tmp,target)
+        finally:Path(tmp).unlink(missing_ok=True)
     os.environ["PATH"]=str(target.parent)+os.pathsep+os.environ.get("PATH","")
     os.environ["KIMHO_FFMPEG_EXE"]=str(target.resolve())
     return target
@@ -43,7 +52,7 @@ class Desktop:
     def __init__(self,ui):
         self.ui=ui;ROOT.mkdir(parents=True,exist_ok=True);self.runtime=LocalRuntime(ROOT/"models")
         self.shared=SharedChat();self.bridge=PairingBridge();self.events=queue.Queue();self.render=RenderQueue(ROOT/"renders")
-        self.knowledge=KnowledgeStore(ROOT/"knowledge.sqlite3");self.wiki_results=[];self.wiki_busy=False;self.inspecting=False;self.last_diagnostics="";self.use_notes=tk.BooleanVar(value=True)
+        self.knowledge=KnowledgeStore(ROOT/"knowledge.sqlite3");self.wiki_results=[];self.wiki_busy=False;self.inspecting=False;self.updating=False;self.recovery_used=False;self.auto_recover=tk.BooleanVar(value=True);self.last_diagnostics="";self.use_notes=tk.BooleanVar(value=True)
         self.starting=False;self.sending=False;self.pairing=False;self.last_history=None;self.last_jobs=None
         self.status=tk.StringVar(value="AI 준비 필요 · 최초 1회 무료 모델 다운로드")
         self.link=tk.StringVar(value="연결 전");self.url=tk.StringVar();self.pin=tk.StringVar();self.pair_key=tk.StringVar();self.peer=tk.StringVar();self.firewall_status=tk.StringVar(value="방화벽: 외부 연결 닫힘")
@@ -70,6 +79,7 @@ class Desktop:
         ttk.Button(buttons,text="공유 대화 지우기",command=self.clear).pack(side="left")
         ttk.Checkbutton(buttons,text="저장 지식 참고 (공유 대화)",variable=self.use_notes).pack(side="left",padx=5)
         ttk.Button(buttons,text="답변 정정",command=self.correct_answer).pack(side="right",padx=5)
+        ttk.Button(buttons,text="대화 내보내기",command=self.export_chat).pack(side="left",padx=4)
         self.draft.bind("<Control-Return>",lambda _:self.send())
         self.build_knowledge(knowledge);self.build_improve(improve)
         ttk.Label(pair,text="갤럭시 S24와 같은 Wi-Fi에서 연결",font=("맑은 고딕",15,"bold")).pack(anchor="w",pady=(0,8))
@@ -113,6 +123,14 @@ class Desktop:
     def install_runtime(self):
         if messagebox.askokcancel("공식 설치 파일","Microsoft Visual C++ x64 공식 설치 파일을 브라우저에서 다운로드합니다. 설치 또는 복구 후 Kimho AI를 다시 실행하세요."):
             if not webbrowser.open(VC_REDIST_URL):messagebox.showinfo("공식 다운로드",VC_REDIST_URL)
+    def export_chat(self):
+        history=self.shared.snapshot()
+        if not history:messagebox.showinfo("내보내기","저장할 대화가 없습니다.");return
+        if not messagebox.askokcancel("대화 내보내기","현재 공유 대화를 암호화되지 않은 TXT 파일로 저장합니다. 저장 위치를 확인하세요."):return
+        dest=filedialog.asksaveasfilename(defaultextension=".txt",filetypes=[("텍스트","*.txt")],initialfile="Kimho_AI_chat.txt")
+        if not dest:return
+        try:Path(dest).write_text("\n\n".join(("나" if m["role"]=="user" else "Kimho AI")+"\n"+m["content"] for m in history),encoding="utf-8");self.status.set("대화 내보내기 완료")
+        except OSError as error:messagebox.showerror("내보내기 실패",str(error))
     def correct_answer(self):
         history=self.shared.snapshot()
         prompt=next((m["content"] for m in reversed(history) if m["role"]=="user"),"")
@@ -126,11 +144,32 @@ class Desktop:
         ttk.Label(parent,text="런타임·모델 무결성·지식 DB를 확인합니다. AI가 사용자 피드백과 진단을 바탕으로 개선안을 제안합니다. 코드를 자동 실행하거나 재학습하지 않습니다.",wraplength=720).pack(anchor="w",pady=5)
         row=ttk.Frame(parent);row.pack(fill="x",pady=5)
         self.inspect_button=ttk.Button(row,text="자체 진단 실행",style="Primary.TButton",command=self.diagnose);self.inspect_button.pack(side="left")
-        ttk.Button(row,text="새 버전 확인",command=lambda:webbrowser.open("https://github.com/kph4827-commits/kimhorepo/releases")).pack(side="left",padx=6)
+        self.update_button=ttk.Button(row,text="검증된 업데이트 확인",command=self.check_update);self.update_button.pack(side="left",padx=6)
+        ttk.Checkbutton(row,text="AI 중단 시 오프라인 1회 복구",variable=self.auto_recover).pack(side="left",padx=4)
         self.health_text=tk.Text(parent,height=8,wrap="word",background="white",foreground=INK,state="disabled");self.health_text.pack(fill="both",expand=True)
         ttk.Label(parent,text="개선이 필요한 사항 (선택)").pack(anchor="w",pady=(8,3))
         self.improve_input=tk.Text(parent,height=3,wrap="word",background="white",foreground=INK);self.improve_input.pack(fill="x")
         ttk.Button(parent,text="AI 개선안 생성",command=self.propose_improvement).pack(anchor="e",pady=5)
+    def check_update(self):
+        if self.updating:return
+        self.updating=True;self.update_button.configure(state="disabled");self.status.set("GitHub 공식 릴리스 조회 중")
+        def done(release,err):
+            self.updating=False;self.update_button.configure(state="normal")
+            if err:messagebox.showerror("업데이트 확인 실패",err);self.status.set("업데이트 조회 실패");return
+            if release is None:messagebox.showinfo("업데이트","현재보다 높은 SHA-256 제공 PC 릴리스가 없습니다.");self.status.set("업데이트 확인 완료");return
+            self.status.set("새 릴리스 확인: "+release.tag)
+            if not messagebox.askyesno("새 버전",f"{release.tag} (약 {release.size/1e6:.1f}MB)\nGitHub 게시 SHA-256 대조 후 별도 EXE로 저장할까요? 자동 실행·설치하지 않습니다."):return
+            dest=filedialog.asksaveasfilename(defaultextension=".exe",filetypes=[("EXE","*.exe")],initialfile="Kimho_AI_PC_v"+".".join(map(str,release.version))+".exe")
+            if not dest:return
+            self.updating=True;self.update_button.configure(state="disabled")
+            def progress(n,total):self.events.put(("progress","새 버전",n,total))
+            def saved(path,error):
+                self.updating=False;self.update_button.configure(state="normal")
+                if error:messagebox.showerror("업데이트 저장 실패",error)
+                else:messagebox.showinfo("검증 완료",f"SHA-256 일치: {path}\n기존 앱을 종료하고 새 EXE를 실행하세요.")
+                self.status.set(error or "새 EXE 저장 및 SHA-256 검증 완료")
+            self.run(lambda:download_release(release,dest,progress),saved)
+        self.run(lambda:latest_release(VERSION),done)
     def diagnose(self):
         if self.inspecting:return
         self.inspecting=True;self.inspect_button.configure(state="disabled")
@@ -140,7 +179,7 @@ class Desktop:
             self.health_text.insert("1.0",result or ("진단 오류: "+str(err)));self.health_text.configure(state="disabled")
         self.run(lambda:inspect_installation(ROOT,self.knowledge),done)
     def propose_improvement(self):
-        if not self.runtime.port:messagebox.showinfo("안내","먼저 PC AI를 시작하세요.");return
+        if self.starting or not self.runtime.is_alive():messagebox.showinfo("안내","먼저 PC AI를 시작하고 준비가 완료될 때까지 기다리세요.");return
         if self.sending:return
         feedback=self.improve_input.get("1.0","end").strip()[:400]
         summary=self.last_diagnostics[:400]
@@ -212,18 +251,21 @@ class Desktop:
         self.run(lambda:lookup_wikipedia(query,lang),done)
     def ask_wiki(self):
         if not self.wiki_results:return
-        if not self.runtime.port:messagebox.showinfo("안내","먼저 PC AI를 시작하세요.");return
+        if self.starting or not self.runtime.is_alive():messagebox.showinfo("안내","먼저 PC AI를 시작하고 준비가 완료될 때까지 기다리세요.");return
         if self.sending:return
         self.send_prompt(f"{self.last_wiki_query}에 대해 조회한 자료를 바탕으로 한국어로 요약해 주세요.",tuple(self.wiki_results))
         self.tabs.select(self.chat_tab)
     def start_ai(self):
-        if self.starting or self.runtime.port:return
+        if self.starting or self.sending or self.pairing or self.runtime.is_alive():return
         missing=missing_vc_runtime()
         if missing:
             self.status.set("C++ 런타임 누락: "+", ".join(missing))
             self.install_runtime();return
         if not messagebox.askokcancel("PC AI 준비","처음 시작할 때 공식 무료 엔진 및 모델 약 425MB를 내려받습니다. 이후 로컬에서 작동합니다. 계속할까요?"):return
-        self.starting=True;self.start_button.configure(state="disabled")
+        self.recovery_used=False
+        self.launch_ai(offline=False)
+    def launch_ai(self,offline=False):
+        self.starting=True;self.start_button.configure(text="AI 복구 중" if offline else "AI 준비 중",state="disabled")
         last=[0.0]
         def progress(name,n,total):
             now=time.monotonic()
@@ -231,11 +273,16 @@ class Desktop:
             last[0]=now;self.events.put(("progress",name,n,total))
         def done(port,err):
             self.starting=False
-            if err:self.status.set("AI 준비 실패: "+err);self.start_button.configure(state="normal")
-            else:self.status.set("PC AI 준비 완료 · 오프라인 대화 가능");self.start_button.configure(text="PC AI 실행 중",state="disabled");self.bar["value"]=100
-        self.run(lambda:self.runtime.start(progress),done)
+            if err:self.status.set("AI 준비/복구 실패: "+err);self.start_button.configure(text="PC AI 시작 / 모델 준비",state="normal")
+            else:self.status.set("PC AI 복구 완료 · 오프라인 대화 가능 (S24는 다시 연결)" if offline else "PC AI 준비 완료 · 오프라인 대화 가능");self.start_button.configure(text="PC AI 실행 중",state="disabled");self.bar["value"]=100
+        def start():
+            # Old phone bridge is not rebound automatically on a new ephemeral port.
+            self.bridge.stop()
+            return self.runtime.start(progress,offline=offline)
+        self.url.set("");self.pin.set("");self.link.set("연결 전")
+        self.run(start,done)
     def send(self):
-        if not self.runtime.port:messagebox.showinfo("안내","먼저 PC AI를 시작하세요.");return
+        if self.starting or not self.runtime.is_alive():messagebox.showinfo("안내","먼저 PC AI를 시작하고 준비가 완료될 때까지 기다리세요.");return
         if self.sending:return
         prompt=self.draft.get("1.0","end").strip()
         if not prompt:return
@@ -259,7 +306,7 @@ class Desktop:
         if messagebox.askyesno("대화 삭제","PC 공유 세션을 지울까요? 휴대폰에 저장된 기록은 삭제되지 않습니다."):
             self.run(self.shared.clear,lambda _,err:self.status.set(err or "PC 공유 세션 삭제 완료"))
     def start_pair(self):
-        if not self.runtime.port:messagebox.showinfo("안내","먼저 PC AI를 시작하세요.");return
+        if self.starting or not self.runtime.is_alive():messagebox.showinfo("안내","먼저 PC AI를 시작하고 준비가 완료될 때까지 기다리세요.");return
         if self.pairing:return
         host=self.host.get().strip();key=self.pair_key.get().strip();peer=self.peer.get().strip()
         if not host or not key or not peer:messagebox.showinfo("안내","PC IPv4, S24 Wi-Fi IPv4, 휴대폰 공개키를 입력하세요.");return
@@ -305,6 +352,15 @@ class Desktop:
             if event[0]=="progress":
                 _,name,n,total=event;self.status.set(f"{name} 확인 · {n/1e6:.1f}/{total/1e6:.1f} MB");self.bar["value"]=100*n/total
             else:event[0](event[1],event[2])
+        if not self.starting and not self.sending and not self.pairing and self.runtime.port is not None and not self.runtime.is_alive():
+            if self.auto_recover.get() and not self.recovery_used:
+                self.recovery_used=True;self.status.set("AI 엔진 중단 감지 · 검증된 파일로 1회 복구 중")
+                self.launch_ai(offline=True)
+            else:
+                self.runtime.stop()
+                self.start_button.configure(text="PC AI 다시 시작",state="normal")
+                self.status.set("AI 엔진이 중단되었습니다. 다시 시작하세요.")
+                self.stop_pair()
         hist=self.shared.snapshot()
         if hist!=self.last_history:
             self.last_history=hist;self.transcript.configure(state="normal");self.transcript.delete("1.0","end")
@@ -326,7 +382,7 @@ class Desktop:
             self.firewall_status.set(f"방화벽 활성 · 등록 IP만 허용 · 기록된 차단/거부 {blocked}건")
         self.ui.after(300,self.poll)
     def close(self):
-        if self.starting or self.pairing or self.sending or self.wiki_busy or self.inspecting or any(j["state"] in ("queued","running") for j in self.render.snapshot()):
+        if self.starting or self.pairing or self.sending or self.wiki_busy or self.inspecting or self.updating or any(j["state"] in ("queued","running") for j in self.render.snapshot()):
             messagebox.showinfo("종료","현재 실행 중인 작업을 마친 뒤 종료하세요.");return
         self.bridge.stop();self.runtime.stop();self.render.close();self.ui.destroy()
 
@@ -340,6 +396,14 @@ def self_test():
         assert store.search("Kimho AI")[0].body=="local knowledge"
         print("Packaged knowledge SQLite self-test passed",flush=True)
         path=setup_ffmpeg(Path(d))
+        # Same-size corruption must be repaired from the bundled executable.
+        original=sha(path)
+        with path.open("r+b") as file:
+            first=file.read(1);file.seek(0);file.write(bytes([first[0]^0xff]))
+        if sha(path)==original:raise RuntimeError("Tampering test failed")
+        path=setup_ffmpeg(Path(d))
+        if sha(path)!=original:raise RuntimeError("FFmpeg recovery failed")
+        print("Packaged FFmpeg integrity recovery self-test passed",flush=True)
         print("Checking bundled FFmpeg",flush=True)
         subprocess.run([str(path),"-version"],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,check=True,timeout=15,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
         def checked_render(target,seconds):
@@ -387,6 +451,15 @@ def self_test_ai():
                 result=json.load(response)
             if not isinstance(result.get("choices"),list) or not result["choices"]:
                 raise RuntimeError("Local model did not return a completion")
+            # Exercise the same offline recovery used by the desktop after a crash.
+            runtime.process.kill()
+            runtime.process.wait(timeout=10)
+            if runtime.is_alive():raise RuntimeError("Crash detection failed")
+            recovered=runtime.start(progress,offline=True)
+            if not runtime.is_alive():raise RuntimeError("Offline recovery failed")
+            with opener.open(f"http://127.0.0.1:{recovered}/health",timeout=10) as response:
+                if response.status!=200:raise RuntimeError("Recovered model unhealthy")
+            print("Packaged offline recovery self-test passed",flush=True)
             print("Packaged HTTPS provisioning and local AI self-test passed",flush=True)
         finally:
             runtime.stop()

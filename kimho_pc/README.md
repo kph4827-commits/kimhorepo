@@ -1,4 +1,4 @@
-# Kimho AI PC 0.1.2
+# Kimho AI PC 0.1.3
 Windows 10/11 x64 portable companion to Kimho AI Local 0.2.0 (Galaxy S24).
 No paid API; local Qwen3-0.6B Q4_K_M with llama.cpp CPU runtime. First start downloads
 ~425 MB from the pinned official repositories, validates SHA-256, and runs inference
@@ -32,6 +32,25 @@ The test executable is unsigned; verify its source and checksum before running.
   local AI propose improvements based on diagnosis and feedback, and opens the
   GitHub release page for user-controlled upgrades. No self-modifying code,
   unattended agents, model-weight training, or automatic schedule changes.
+
+## 0.1.3 stability and bounded recovery
+- While the app is open, if a running AI process exits, the enabled-by-default
+  recovery control attempts one offline restart using already hash-verified
+  engine/model files. Missing or invalid files require an explicit manual
+  start; no automatic Internet downloads, firewall edits or S24 re-pairing.
+  The user can turn recovery off in **자체 개선**. First-run provisioning can
+  retry one recoverable transfer, and only publishes the port after health.
+- **검증된 업데이트 확인** reads the public repository release list and lets
+  the user download a newer PC EXE with the SHA-256 published by GitHub.
+  It never overwrites the running executable or launches/installs the update.
+  Prereleases are unsigned; integrity does not replace publisher code signing.
+- Notes with equal normalized titles use the newest correction when retrieved;
+  older entries remain available in the note list. Improved Korean particle
+  search, a 4096-token context window and up to two bounded recent exchanges.
+- **대화 내보내기** saves the current shared transcript as explicitly selected
+  plain text. The session itself still stays in memory; no automatic chat
+  archive or upload. FFmpeg cache content is verified against the bundled file
+  and repaired on app start, including same-size corruption.
 
 ## Pairing
 1. Start PC AI and wait for Ready. Both devices must be on the same private Wi-Fi.

@@ -6,6 +6,7 @@ from pathlib import Path
 import json
 import re
 import sqlite3
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -63,15 +64,32 @@ class KnowledgeStore:
             return con.execute("DELETE FROM notes WHERE id=?", (ident,)).rowcount == 1
 
     def search(self, query):
-        # Character n-gram fallback helps find Korean words with attached particles.
-        tokens = set(re.findall(r"[\w]+", checked(query, "질문", 1000).casefold()))
-        tokens = {t for t in tokens if len(t) >= 2}
+        # Normalize spacing/case and compare meaningful words and Korean particles.
+        def norm(value):
+            return unicodedata.normalize("NFKC", value).casefold()
+        ignored={"대해","알려줘","알려주세요","설명해","설명해주세요","정리해","정리해주세요","것은","어떤","무엇","무엇인가","what","about","please","tell","me","the","is"}
+        tokens={t for t in re.findall(r"[\w]+",norm(checked(query,"질문",1000))) if len(t)>=2 and t not in ignored}
+        suffixes=("입니다","에서는","으로는","이라면","에게는","에서","으로","에게","부터","까지","처럼","보다","은","는","이","가","을","를","에","의","와","과","도","만")
+        variants=set(tokens)
+        for t in tokens:
+            if re.search(r"[가-힣]",t):
+                for suffix in suffixes:
+                    if len(t)-len(suffix)>=2 and t.endswith(suffix):
+                        variants.add(t[:-len(suffix)])
+                        break
         def score(note):
-            title, body = note.title.casefold(), note.body.casefold()
-            return sum(5 * (t in title) + 2 * (t in body) +
-                       (1 if len(t) >= 4 and t[:-1] in title else 0) for t in tokens)
-        ranked = [(score(n), n) for n in self.list()]
-        return [n for s,n in sorted(ranked, key=lambda a: (a[0], a[1].id), reverse=True) if s > 0][:3]
+            title,body=norm(note.title),norm(note.body)
+            title_words=set(re.findall(r"[\w]+",title))
+            body_words=set(re.findall(r"[\w]+",body))
+            return sum(7*(t in title_words)+4*(t in title and t not in title_words)+
+                       3*(t in body_words)+1*(t in body and t not in body_words) for t in variants)
+        # Keep only the latest entry for each normalized title, preserving all
+        # older notes in the DB. A correction cannot conflict with the old text.
+        newest={}
+        for note in self.list():
+            newest.setdefault(" ".join(norm(note.title).split()),note)
+        ranked=[(score(n),n) for n in newest.values()]
+        return [n for s,n in sorted(ranked,key=lambda a:(a[0],a[1].id),reverse=True) if s>0][:3]
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -94,7 +112,7 @@ def lookup_wikipedia(query, language="ko", opener=open_wiki):
                   format="json", formatversion="2")
     url = "https://" + host + "/w/api.php?" + urllib.parse.urlencode(params)
     request = urllib.request.Request(url, headers={
-        "User-Agent": "KimhoAI-PC/0.1.2 (https://github.com/kph4827-commits/kimhorepo)",
+        "User-Agent": "KimhoAI-PC/0.1.3 (https://github.com/kph4827-commits/kimhorepo)",
         "Accept": "application/json", "Accept-Encoding": "identity"})
     with opener(request, 15) as response:
         raw = response.read(MAX_RESPONSE + 1)

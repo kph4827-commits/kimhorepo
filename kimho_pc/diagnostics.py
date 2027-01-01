@@ -4,7 +4,7 @@ import shutil
 from contextlib import closing
 from pathlib import Path
 from kimho_pc.runtime import (
-    missing_vc_runtime, valid, ENGINE_SIZE, ENGINE_SHA, MODEL_SIZE, MODEL_SHA
+    missing_vc_runtime, valid, sha, ENGINE_SIZE, ENGINE_SHA, MODEL_SIZE, MODEL_SHA
 )
 
 def inspect_installation(root, knowledge, *, runtime_check=missing_vc_runtime, verify=valid):
@@ -23,6 +23,14 @@ def inspect_installation(root, knowledge, *, runtime_check=missing_vc_runtime, v
         except OSError:
             state = "파일을 읽지 못함"
         lines.append(f"{label}: {state}")
+    try:
+        import imageio_ffmpeg
+        source=Path(imageio_ffmpeg.get_ffmpeg_exe())
+        cached=root/"tools"/"ffmpeg.exe"
+        ffmpeg_ok=cached.is_file() and not cached.is_symlink() and cached.stat().st_size==source.stat().st_size and sha(cached)==sha(source)
+        lines.append("영상 FFmpeg: "+("번들 SHA-256 일치" if ffmpeg_ok else "다음 앱 실행 시 검증된 사본으로 복구"))
+    except (ImportError,OSError,RuntimeError):
+        lines.append("영상 FFmpeg: 검사 불가")
     lines.append(f"저장 공간: {shutil.disk_usage(root).free/1024**3:.1f} GiB 사용 가능")
     with closing(knowledge.connect()) as con:
         check = con.execute("PRAGMA quick_check").fetchone()[0]
