@@ -23,7 +23,7 @@
     </nav>
     <div class="saved-head"><h2>저장한 대화</h2><button id="save-chat" class="icon-button" title="현재 대화 저장">＋</button></div>
     <div id="saved-list" class="saved-list"></div>
-    <div class="sidebar-footer"><span class="dot"></span> <span id="local-label">이 PC 전용</span><small id="version">v0.1.8</small></div>
+    <div class="sidebar-footer"><span class="dot"></span> <span id="local-label">이 PC 전용</span><small id="version">v0.1.9</small></div>
     <button class="quiet wide" id="quit">프로그램 종료</button>
   </aside>
   <main>
@@ -47,6 +47,8 @@
       </div>
       <div class="composer-zone"><div class="composer">
         <div class="mode-row" role="group" aria-label="채팅 처리 모드">
+          <select id="profile" aria-label="AI 모델"><option value="fast">빠른 0.6B</option><option value="quality">고급 4B</option></select>
+          <select id="style" aria-label="답변 길이"><option value="normal">기본 답변</option><option value="short">짧게</option><option value="detail">자세히</option></select>
           <button class="mode selected" data-mode="auto">자동 선택</button>
           <button class="mode" data-mode="chat">대화</button>
           <button class="mode" data-mode="web">웹 조사</button>
@@ -58,8 +60,8 @@
     </section>
     <section id="page-develop" class="page content-page">
       <div class="page-heading"><div><h1>기능개선</h1><p>공개 기술 자료를 조사하고 검토할 수 있는 수정안을 만듭니다.</p></div><a href="https://github.com/kph4827-commits/kimhorepo" target="_blank" rel="noopener noreferrer" class="outline link-button">GitHub 저장소 ↗</a></div>
-      <div class="panel"><h2>개선 목표</h2><textarea id="goal" maxlength="500" rows="3" placeholder="예: 채팅 응답 오류 처리를 개선해 줘"></textarea><button class="primary" id="develop-send">웹 조사 및 개선안 생성</button></div>
-      <div class="panel"><h2>검토할 변경</h2><p id="preview-empty">아직 수정안이 없습니다. 개선 목표를 입력해 주세요.</p><div id="preview" class="hidden"><div class="field-label" id="preview-file"></div><pre id="diff" class="diff"></pre><p class="small">문법과 변경 범위 검사만 통과했습니다. 코드의 실제 동작과 안전성을 확인한 후 승인하세요. 자동 병합하지 않습니다.</p><div class="button-row"><button class="primary" id="approve">승인 · 커밋 및 푸시</button><button class="outline" id="discard">수정안 폐기</button></div></div></div>
+      <div class="panel"><h2>개선 목표</h2><textarea id="goal" maxlength="500" rows="3" placeholder="한 줄에 하나씩 최대 5개 · 예) 채팅 답변 품질 향상"></textarea><button class="primary" id="develop-send">웹 조사 및 개선안 생성</button></div>
+      <div class="panel"><h2>검토할 변경</h2><p id="preview-empty">아직 수정안이 없습니다. 목표를 한 줄에 하나씩 최대 5개 입력하세요.</p><pre id="batch" class="result hidden"></pre><div id="preview" class="hidden"><div class="field-label" id="preview-file"></div><pre id="diff" class="diff"></pre><p class="small">문법과 변경 범위 검사만 통과했습니다. 코드의 실제 동작과 안전성을 확인한 후 승인하세요. 자동 병합하지 않습니다.</p><div class="button-row"><button class="primary" id="approve">승인 · 커밋 및 푸시</button><button class="outline" id="discard">수정안 폐기</button></div></div></div>
       <div class="panel"><h2>GitHub 연결 및 검증</h2><div class="button-row"><button class="outline" id="github-connect">연결 확인</button><button class="outline" id="github-status">CI 테스트 조회</button></div><pre id="github-result" class="result">연결 전</pre><p class="small">Git for Windows와 GitHub 쓰기 권한이 필요합니다. 토큰을 앱에 입력하지 않습니다. <a href="https://git-scm.com/download/win" target="_blank" rel="noopener noreferrer">Git 설치 ↗</a></p></div>
     </section>
     <section id="page-knowledge" class="page content-page">

@@ -9,7 +9,7 @@ permissions:
 jobs:
   windows-x64:
     runs-on: windows-2022
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - name: Checkout SHA-256 repository
         shell: pwsh
@@ -150,7 +150,7 @@ jobs:
           python -m pip install "playwright>=1.49,<2"
           python -m playwright install chromium
       - name: Verify actual packaged browser UI chat web development and video
-        timeout-minutes: 14
+        timeout-minutes: 22
         shell: pwsh
         run: |
           $env:PYTHONIOENCODING = "utf-8"
@@ -169,8 +169,8 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  publish-v018:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/mobile/kimho-ai-s24-20261227' && github.event.head_commit.message == 'Kimho AI PC 0.1.8 integrated local browser workspace'
+  publish-v019:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/mobile/kimho-ai-s24-20261227' && github.event.head_commit.message == 'Kimho AI PC 0.1.9 local chat quality and batch development'
     needs: windows-x64
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -191,6 +191,6 @@ jobs:
           cd release
           test -s Kimho_AI_PC.exe
           sha256sum Kimho_AI_PC.exe > SHA256SUMS.txt
-          printf 'Kimho AI PC v0.1.8 Windows x64 prerelease.\n\n- Original browser-based local dashboard with fixed chat input, live progress, Korean local AI responses, public web research, reviewable GitHub code drafts, notes, S24 pairing, video preview and status. The browser API is loopback-only with a private session token and origin checks. Existing desktop is available via --legacy.\n- Retains offline recovery, verified updates, knowledge retrieval, Wikipedia lookup, S24 pairing and video preview. No paid API, automatic merge or model training.\n- Uses the existing S24 pairing and video preview. No schedule changes.\n- Install/repair Microsoft Visual C++ x64 when requested: https://aka.ms/vc14/vc_redist.x64.exe .\n- Unsigned test executable. Verify SHA256SUMS.txt. Not tested on the end user physical PC.\n\nSource: %s\nWindows build: %s/%s/actions/runs/%s\n' "$GITHUB_SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" > release-notes.md
-          gh release create kimho-ai-pc-v0.1.8 Kimho_AI_PC.exe SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Kimho AI PC v0.1.8 (Windows x64)" --notes-file release-notes.md --prerelease
-          gh release view kimho-ai-pc-v0.1.8 --repo "$GITHUB_REPOSITORY" --json url,assets
+          printf 'Kimho AI PC v0.1.9 Windows x64 prerelease.\n\n- Optional Qwen3 4B (2.5 GB), chat styles, longer history and up to five independently reviewed drafts. Original browser-based local dashboard with fixed chat input, live progress, Korean local AI responses, public web research, reviewable GitHub code drafts, notes, S24 pairing, video preview and status. The browser API is loopback-only with a private session token and origin checks. Existing desktop is available via --legacy.\n- Retains offline recovery, verified updates, knowledge retrieval, Wikipedia lookup, S24 pairing and video preview. No paid API, automatic merge or model training.\n- Uses the existing S24 pairing and video preview. No schedule changes.\n- Install/repair Microsoft Visual C++ x64 when requested: https://aka.ms/vc14/vc_redist.x64.exe .\n- Unsigned test executable. Verify SHA256SUMS.txt. Not tested on the end user physical PC.\n\nSource: %s\nWindows build: %s/%s/actions/runs/%s\n' "$GITHUB_SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" > release-notes.md
+          gh release create kimho-ai-pc-v0.1.9 Kimho_AI_PC.exe SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Kimho AI PC v0.1.9 (Windows x64)" --notes-file release-notes.md --prerelease
+          gh release view kimho-ai-pc-v0.1.9 --repo "$GITHUB_REPOSITORY" --json url,assets

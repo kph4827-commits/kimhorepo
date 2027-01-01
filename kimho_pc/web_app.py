@@ -26,7 +26,9 @@ from kimho_pc.diagnostics import inspect_installation
 from kimho_pc.updates import latest_release
 from kimho_android.bridge.server import RenderQueue
 
-VERSION="0.1.8"
+from kimho_pc.runtime import MODELS
+from kimho_pc.quality import goals_for,STYLES
+VERSION="0.1.9"
 WEB_ROOT=Path(__file__).resolve().with_name("web")
 MAX_REQUEST=32*1024
 MODES={"auto","chat","web","develop"}
@@ -45,6 +47,12 @@ class BrowserApp:
         self.lock=threading.RLock();self.busy=False;self.status="질문을 보내면 AI가 자동 준비됩니다."
         self.progress=None;self.pending=None;self.error=None;self.sources=[];self.preview=None
         self.workspace=None;self.edit=None;self.approval=None;self.last_sync=None;self.github="연결 전"
+        self.queue=[];self.batch=[];self.profile="fast"
+        try:
+            saved=(self.root/"model-profile.txt").read_text(encoding="ascii").strip()
+            if saved in MODELS:self.profile=saved
+        except OSError:pass
+        self.runtime.profile=self.profile
         self.pair_info=None;self.diagnostic="아직 점검하지 않았습니다.";self.release=None
         self.quit=threading.Event();self.worker=None
         try:
@@ -57,7 +65,7 @@ class BrowserApp:
 
     def model_cached(self):
         try:
-            return all(p.is_file() and p.stat().st_size==size for p,size in ((self.runtime.root/"llama-b13638.zip",ENGINE_SIZE),(self.runtime.root/"qwen3-06b-q4km.gguf",MODEL_SIZE)))
+            return all(p.is_file() and p.stat().st_size==size for p,size in ((self.runtime.root/"llama-b13638.zip",ENGINE_SIZE),(self.runtime.root/MODELS[self.profile][0],MODELS[self.profile][2])))
         except OSError:return False
 
     def download_progress(self,name,n,total):
@@ -73,7 +81,7 @@ class BrowserApp:
 
     def state(self):
         with self.lock:
-            return {"version":VERSION,"busy":self.busy,"status":self.status,"progress":self.progress,
+            return {"version":VERSION,"profile":self.profile,"batch":list(self.batch),"waiting":len(self.queue),"busy":self.busy,"status":self.status,"progress":self.progress,
                     "pending":self.pending,"error":self.error,"engine":self.runtime.is_alive(),
                     "history":self.shared.snapshot(),"sources":list(self.sources),
                     "preview":dict(self.preview) if self.preview else None,
@@ -99,7 +107,8 @@ class BrowserApp:
     def add_exchange(self,prompt,answer):
         self.shared.append_tool_exchange(prompt,answer[:16000])
 
-    def chat(self,prompt,mode,consent,download,use_notes=True):
+    def chat(self,prompt,mode,consent,download,use_notes=True,style="normal"):
+        if style not in STYLES:raise RequestError("답변 설정 오류")
         if not isinstance(prompt,str) or not 1<=len(prompt.strip())<=1000:raise RequestError("질문을 1~1000자로 입력하세요.")
         prompt=prompt.strip()
         if mode not in MODES:raise RequestError("지원하지 않는 채팅 모드")
@@ -107,15 +116,15 @@ class BrowserApp:
         if mode!="auto":detected,goal=mode,prompt
         if detected in ("web","develop","github_connect","github_status") and consent is not True:
             if detected=="develop":
-                plan=plan_for(goal)
-                detail=f"공개 검색어: {plan.query}\nGitHub·위키백과·공식 문서 및 kimhorepo 최신 소스를 조회합니다. 원본 소스는 변경하지 않습니다."
+                plans=goals_for(goal)
+                detail=f"공개 검색어: {', '.join(plan.query for _,plan in plans)}\nGitHub·위키백과·공식 문서 및 kimhorepo 최신 소스를 조회합니다. 원본 소스는 변경하지 않습니다."
             elif detected=="web":detail=f"공개 검색어: {goal}\n위키백과와 GitHub에 검색어만 전송합니다. 개인정보를 포함하지 마세요."
             else:detail="공개 kimhorepo 소스/CI 조회 또는 기존 Git 자격증명을 이용한 푸시 모의 검사를 실행합니다."
             raise RequestError(detail,409,consent="public")
         if detected in ("chat","develop") and not self.runtime.is_alive() and not self.model_cached() and download is not True:
-            raise RequestError("첫 실행에 무료 AI 엔진 및 모델 약 425MB를 다운로드합니다. 일반 채팅은 PC 밖으로 전송되지 않습니다.",409,consent="download")
+            raise RequestError(self.download_message(),409,consent="download")
         if detected=="develop":
-            plan=plan_for(goal)
+            plans=goals_for(goal)
             if len(goal)>500:raise RequestError("개선 목표는 500자까지 입력할 수 있습니다.")
             with self.lock:
                 if self.approval is not None:raise RequestError("기존 수정안을 먼저 승인 또는 폐기하세요.",409)
@@ -131,24 +140,38 @@ class BrowserApp:
                     self.set_status("웹 자료를 바탕으로 로컬 AI가 답변 중…")
                     try:
                         self.shared.request({"messages":[{"role":"user","content":prompt}]},self.runtime.port,
-                            reference=prompt_reference(found),sources=[x.url for x in found.sources])
+                            style=style,reference=prompt_reference(found),sources=[x.url for x in found.sources])
                     except Exception:self.add_exchange(prompt,answer)
                 else:self.add_exchange(prompt,answer)
                 self.set_status("공개 웹 조회 완료")
             elif detected=="develop":
                 port=self.ensure_runtime()
-                draft=make_draft(self.root,plan,goal,port,local_chat,progress=self.set_status)
-                self.add_exchange(prompt,report(draft))
-                with self.lock:
-                    self.sources=[asdict(x) for x in draft.research.sources]
-                    if draft.workspace:self.workspace=draft.workspace
-                    if draft.valid:
-                        self.edit=automatic_candidate(draft.workspace.root,*draft.target,draft.replacement)
-                        self.approval=secrets.token_urlsafe(24)
-                        self.preview={"id":self.approval,"file":self.edit.relative,"branch":draft.workspace.branch,
-                                      "diff":self.edit.diff,"committed":False}
-                    else:self.preview=None
-                self.set_status("수정안 검토 필요 · 승인 전 미적용" if draft.valid else "수정안을 만들지 못했습니다 · 원본 변경 없음")
+                results=[]
+                with self.lock:self.batch=[]
+                for index,(task,plan) in enumerate(plans,1):
+                    def progress(label):self.set_status(f"{index}/{len(plans)} · {label}")
+                    try:
+                        draft=make_draft(self.root,plan,task,port,local_chat,progress=progress)
+                        with self.lock:
+                            self.sources.extend(asdict(x) for x in draft.research.sources)
+                            if draft.workspace and not self.approval:self.workspace=draft.workspace
+                        if not draft.valid:raise ValueError(draft.error or "검증 실패")
+                        edit=automatic_candidate(draft.workspace.root,*draft.target,draft.replacement)
+                        item=(draft.workspace,edit,task)
+                        with self.lock:
+                            if self.approval:self.queue.append(item)
+                            else:self.activate(item)
+                        plus=sum(line.startswith("+") and not line.startswith("+++") for line in edit.diff.splitlines())
+                        minus=sum(line.startswith("-") and not line.startswith("---") for line in edit.diff.splitlines())
+                        result=f"{index}. {task}\n{edit.relative} · +{plus} / −{minus}줄 · 검사 통과, 검토 대기"
+                    except Exception as exc:
+                        result=f"{index}. {task}\n개선안 생성 실패 · {str(exc)[:350]}"
+                    results.append(result)
+                    with self.lock:self.batch=list(results)
+                summary="\n\n".join(results)
+                if self.approval:summary+="\n\n기능개선 · GitHub에서 변경을 순서대로 검토하세요. 각 수정안은 별도 브랜치로 관리됩니다."
+                self.add_exchange(prompt,summary)
+                self.set_status("수정안 검토 필요 · 승인 전 미적용" if self.approval else "수정안 생성 실패 · 원본 변경 없음")
             elif detected=="github_connect":
                 self.connect_github(prompt)
             elif detected=="github_status":
@@ -159,16 +182,30 @@ class BrowserApp:
                 except Exception:notes=[]
                 reference,sources=references(notes,())
                 try:
-                    self.shared.request({"messages":[{"role":"user","content":prompt}]},port,reference=reference,sources=sources)
+                    self.shared.request({"messages":[{"role":"user","content":prompt}]},port,reference=reference,sources=sources,style=style)
                 except Exception:
                     if self.runtime.is_alive():raise
                     self.set_status("AI 엔진 중단 · 검증된 파일로 복구 중…")
                     self.bridge.stop()
                     with self.lock:self.pair_info=None
                     port=self.runtime.start(self.download_progress,offline=True)
-                    self.shared.request({"messages":[{"role":"user","content":prompt}]},port,reference=reference,sources=sources)
+                    self.shared.request({"messages":[{"role":"user","content":prompt}]},port,reference=reference,sources=sources,style=style)
                 self.set_status("AI 답변 완료")
         self.run("요청 처리 중…",work,prompt)
+
+    def download_message(self):
+        return "무료 AI 엔진 및 모델 "+("약 2.53GB" if self.profile=="quality" else "약 425MB")+" 다운로드가 필요합니다. 계속할까요?"
+
+    def activate(self,item):
+        self.workspace,self.edit,task=item
+        self.approval=secrets.token_urlsafe(24)
+        self.preview={"id":self.approval,"file":self.edit.relative,"branch":self.workspace.branch,
+                      "goal":task,"diff":self.edit.diff,"committed":False}
+
+    def advance(self):
+        self.preview=None;self.approval=None;self.edit=None
+        if self.queue:self.activate(self.queue.pop(0))
+        else:self.batch=[]
 
     def connect_github(self,prompt):
         self.set_status("GitHub 공개 소스 및 연결 확인 중…")
@@ -199,7 +236,7 @@ class BrowserApp:
             self.set_status("승인된 커밋 GitHub 푸시 중…")
             url=workspace.push()
             with self.lock:
-                self.last_sync=workspace.committed;self.github="GitHub 푸시 완료 · CI 결과는 별도 확인";self.preview=None;self.approval=None;self.edit=None
+                self.last_sync=workspace.committed;self.github="GitHub 푸시 완료 · CI 결과는 별도 확인";self.advance()
             try:(self.root/"last-github-sync.txt").write_text(self.last_sync,encoding="ascii")
             except OSError:pass
             self.add_exchange("승인한 수정안 GitHub 동기화",f"전용 브랜치 푸시 완료. 자동 병합되지 않았습니다.\n커밋: {self.last_sync}\n{url}\nCI 상태를 확인하세요.")
@@ -209,16 +246,29 @@ class BrowserApp:
             self.run("승인된 변경 동기화 중…",work)
 
     def action(self,body):
+        with self.lock:self.dispatch(body)
+
+    def dispatch(self,body):
         if not isinstance(body,dict):raise RequestError("잘못된 요청")
         action=body.get("action")
         if action=="chat":
-            self.chat(body.get("prompt"),body.get("mode","auto"),body.get("consent"),body.get("download"),body.get("use_notes",True) is True)
+            self.chat(body.get("prompt"),body.get("mode","auto"),body.get("consent"),body.get("download"),body.get("use_notes",True) is True,body.get("style","normal"))
             return
         if action=="publish":
             if body.get("confirmed") is not True:raise RequestError("변경 내용 승인 필요")
             self.publish(body.get("approval"));return
+        if action=="profile":
+            new=body.get("profile")
+            if new not in MODELS or body.get("confirmed") is not True:raise RequestError("모델 선택 승인 필요")
+            def switch():
+                self.bridge.stop();self.runtime.stop()
+                with self.lock:
+                    self.pair_info=None;self.profile=new;self.runtime.profile=new
+                    (self.root/"model-profile.txt").write_text(new,encoding="ascii")
+                self.set_status("모델 선택 완료 · 다음 질문에서 준비합니다")
+            self.run("AI 모델 전환 중…",switch);return
         if action=="start":
-            if not self.runtime.is_alive() and not self.model_cached() and body.get("download") is not True:raise RequestError("무료 AI 모델 및 엔진 약 425MB 다운로드를 승인하세요.",409,consent="download")
+            if not self.runtime.is_alive() and not self.model_cached() and body.get("download") is not True:raise RequestError(self.download_message(),409,consent="download")
             self.run("로컬 AI 시작 중…",lambda:(self.ensure_runtime(),self.set_status("AI 준비 완료")))
             return
         if action=="diagnose":
@@ -273,7 +323,7 @@ class BrowserApp:
             elif action=="discard":
                 if self.approval is None:raise RequestError("폐기할 수정안이 없습니다.")
                 if self.workspace and self.workspace.committed:raise RequestError("이미 커밋된 소스는 푸시 재시도할 수 있습니다. 작업 폴더는 보관됩니다.")
-                self.preview=None;self.approval=None;self.edit=None;self.status="수정안 폐기 · 원본 변경 없음"
+                self.advance();self.status="수정안 폐기 · 원본 변경 없음"
             elif action=="video":
                 seconds=body.get("seconds")
                 if type(seconds) is not int or seconds not in (2,4,8):raise RequestError("영상 길이는 2/4/8초 중 선택하세요.")

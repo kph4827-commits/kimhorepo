@@ -1,4 +1,4 @@
-# Kimho AI PC 0.1.8
+# Kimho AI PC 0.1.9
 Windows 10/11 x64 portable companion to Kimho AI Local 0.2.0 (Galaxy S24).
 No paid API; local Qwen3-0.6B Q4_K_M with llama.cpp CPU runtime. First start downloads
 ~425 MB from the pinned official repositories, validates SHA-256, and runs inference
@@ -206,3 +206,7 @@ downloaded from their official locations.
   Tk desktop remains available with the explicit --legacy argument.
 - When closing the browser, use Program Exit or the small launcher to stop
   the local engine. Close old versions before opening this EXE.
+
+## 0.1.9
+Choose 고급 4B in browser chat for Qwen3-4B Q4_K_M (Apache 2.0, 2497280256 bytes, SHA-256 checked). Default remains fast 0.6B. Switching stops active pairing. Browser model choice persists. The context is bounded to six recent exchanges and 8192 tokens, with shorter retry on errors. Choose short/normal/detailed. Follow-up buttons prefill editable questions.
+Enter up to five development goals on separate lines, 500 characters total. Every validated change has its own isolated branch and approval. Review one at a time. Unapproved previews live only in this session. Changes do not accumulate across branches until manually merged. No automatic deployment or model training.

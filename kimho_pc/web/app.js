@@ -70,6 +70,16 @@ function updateControls(){
 function message(role,text,cls=""){
   const box=node("article",undefined,"message "+(role==="user"?"user":"assistant")+" "+cls);
   box.append(node("div",role==="user"?"나":cls==="error"?"시스템 오류":cls==="pending"?"Kimho AI · 진행 중":"Kimho AI","message-name"),node("div",text,"message-body"));
+  if(role==="assistant"&&!cls){
+    const row=node("div",undefined,"mode-row");
+    const copy=node("button","복사","mode");
+    copy.onclick=async()=>{try{await navigator.clipboard.writeText(text);copy.textContent="복사 완료";}catch{error("복사 권한을 확인하세요.");}};
+    row.append(copy);
+    for(const [title,extra] of [["더 자세히","구체적인 예시와 방법을 포함해 더 자세히 설명해 줘."],["핵심 요약","핵심을 세 문장으로 요약해 줘."]]){
+      const btn=node("button",title,"mode");btn.onclick=()=>{if(state?.busy)return;setMode("chat");$("prompt").value="다음 답변을 바탕으로 "+extra+"\n"+text.slice(0,850);$("prompt").dispatchEvent(new Event("input"));$("prompt").focus();};row.append(btn);
+    }
+    box.append(row);
+  }
   return box;
 }
 function changed(key,value){
@@ -86,6 +96,9 @@ function allowedLink(value){
 }
 function draw(s){
   state=s;
+  $("profile").value=s.profile;$("profile").disabled=s.busy;
+  hide("batch",!s.batch.length);setText("batch",s.batch.join("\n\n"));
+
   setText("version","v"+s.version);setText("engine",s.engine?"로컬 AI 연결됨":"AI 준비 전");$("engine").classList.toggle("ready",s.engine);
   setText("status-text",s.status);$("status-led").classList.toggle("live",s.busy||s.engine);
   hide("progress",!s.busy);
@@ -116,7 +129,7 @@ function draw(s){
   }
   if(changed("preview",s.preview)){
     hide("preview",!s.preview);hide("preview-empty",!!s.preview);hide("review-link",!s.preview);
-    if(s.preview){setText("preview-file",s.preview.file+" · "+s.preview.branch);setText("diff",s.preview.diff);setText("approve",s.preview.committed?"푸시 재시도":"승인 · 커밋 및 푸시");setText("change-summary",s.preview.file+" · "+(s.preview.committed?"커밋됨, 푸시 필요":"수정안 승인 대기"));}
+    if(s.preview){setText("preview-file",s.preview.goal+" · "+s.preview.file+" · "+s.preview.branch+" · 다음 대기 "+s.waiting+"건");setText("diff",s.preview.diff);setText("approve",s.preview.committed?"푸시 재시도":"승인 · 커밋 및 푸시");setText("change-summary",s.preview.file+" · "+(s.preview.committed?"커밋됨, 푸시 필요":"수정안 승인 대기"));}
     else setText("change-summary","검토 대기 중인 변경 없음");
   }
   setText("github-result",s.github+(s.last_sync?"\n최근 동기화 커밋: "+s.last_sync:""));
@@ -175,7 +188,7 @@ async function refresh(){
 async function submitPrompt(){
   const prompt=$("prompt").value.trim();if(!prompt||state?.busy||localAction)return;
   inFlight=prompt;
-  if(await action({action:"chat",prompt,mode,use_notes:$("use-notes").checked})){
+  if(await action({action:"chat",prompt,mode,style:$("style").value,use_notes:$("use-notes").checked})){
     if($("prompt").value.trim()===prompt && !state?.error)$("prompt").value="";
     setText("input-count",$("prompt").value.length+"/1000");
   }else inFlight="";
@@ -215,3 +228,12 @@ $("update").addEventListener("click",()=>action({action:"update"}));
 $("quit").addEventListener("click",async()=>{if(confirm("Kimho AI 로컬 프로그램을 종료할까요?")){if(await action({action:"quit",confirmed:true})){stopped=true;error("Kimho AI가 종료되었습니다.");}}});
 if(!token){error("Kimho AI 실행 창에서 브라우저를 다시 열어 주세요.");}
 else{refresh();setInterval(refresh,850);$("prompt").focus();}
+
+$("profile").onchange=async()=>{
+  const profile=$("profile").value;
+  if(!state)return;
+  const tip=profile==="quality"?"고급 Qwen3 4B 모델은 약 2.5GB이며 CPU 응답이 느려질 수 있습니다.":"빠른 Qwen3 0.6B 모델로 변경합니다.";
+  if(confirm(tip+" 현재 AI와 S24 연결을 종료하고 다음 질문부터 사용할까요?")){
+    await action({action:"profile",profile,confirmed:true});
+  }else $("profile").value=state.profile;
+};

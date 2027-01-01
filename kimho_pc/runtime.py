@@ -218,23 +218,29 @@ def external_popen(command,**kwargs):
         finally:kernel.SetDllDirectoryW(str(base))
     return subprocess.Popen(command,env=clean_child_env(),**kwargs)
 
+MODELS={
+    "fast":("qwen3-06b-q4km.gguf",MODEL_URL,MODEL_SIZE,MODEL_SHA),
+    "quality":("qwen3-4b-q4km.gguf","https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf",2497280256,"7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5")
+}
+
 class LocalRuntime:
     def __init__(self,root):
-        self.root=Path(root);self.process=None;self.port=None
+        self.root=Path(root);self.process=None;self.port=None;self.profile="fast"
     def prepare(self,progress,*,offline=False):
         if os.name!="nt":raise RuntimeError("This portable runtime targets Windows 64-bit.")
         # An app-local redistributable avoids requiring an administrator install.
         if not bundled_crt().is_dir():require_vc_runtime()
         self.root.mkdir(parents=True,exist_ok=True)
-        archive=self.root/"llama-b13638.zip";model=self.root/"qwen3-06b-q4km.gguf"
+        filename,url,size,digest=MODELS[self.profile]
+        archive=self.root/"llama-b13638.zip";model=self.root/filename
         if offline:
-            if not valid(archive,ENGINE_SIZE,ENGINE_SHA) or not valid(model,MODEL_SIZE,MODEL_SHA):
+            if not valid(archive,ENGINE_SIZE,ENGINE_SHA) or not valid(model,size,digest):
                 raise RuntimeError("오프라인 복구에 필요한 검증된 파일이 없습니다. 수동 AI 시작으로 복구하세요.")
             progress("AI 실행 엔진",ENGINE_SIZE,ENGINE_SIZE)
-            progress("AI 모델",MODEL_SIZE,MODEL_SIZE)
+            progress("AI 모델",size,size)
         else:
             download_with_retry(ENGINE_URL,archive,ENGINE_SIZE,ENGINE_SHA,lambda n,t:progress("AI 실행 엔진",n,t))
-            download_with_retry(MODEL_URL,model,MODEL_SIZE,MODEL_SHA,lambda n,t:progress("AI 모델",n,t))
+            download_with_retry(url,model,size,digest,lambda n,t:progress("AI 모델",n,t))
         # Re-extract only from the verified archive on every start.
         exe=extract_engine(archive,self.root/"llama-b13638")
         stage_crt(exe.parent)
@@ -244,7 +250,7 @@ class LocalRuntime:
         with socket.socket() as s:s.bind(("127.0.0.1",0));port=s.getsockname()[1]
         flags=getattr(subprocess,"CREATE_NO_WINDOW",0)
         log_path=self.root/"engine-start.log"
-        args=[str(exe),"-m",str(model),"--alias","local","--host","127.0.0.1","--port",str(port),"-c","4096","-t",str(max(1,min(os.cpu_count() or 4,6))),"--chat-template-kwargs",'{"enable_thinking":false}']
+        args=[str(exe),"-m",str(model),"--alias","local","--host","127.0.0.1","--port",str(port),"-c","8192","--parallel","1","-t",str(max(1,min(os.cpu_count() or 4,6))),"--chat-template-kwargs",'{"enable_thinking":false}']
         with log_path.open("wb") as log:
             self.process=external_popen(args,cwd=str(exe.parent),stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,creationflags=flags)
         # Publish the port only once the model is healthy.

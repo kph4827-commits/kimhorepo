@@ -21,13 +21,13 @@ def answer_text(value):
     if not value or "<think>" in value.lower():raise ChatError("AI가 제한시간/토큰 안에 최종 답변을 생성하지 못했습니다.")
     return value
 
-def local_chat(body,port,*,opener=None,timeout=180):
+def local_chat(body,port,*,opener=None,timeout=300):
     if type(port) is not int or not 1<=port<=65535:raise ChatError("로컬 AI 연결이 준비되지 않았습니다.")
     messages=body.get("messages")
     if not isinstance(messages,list) or not 1<=len(messages)<=14:raise ValueError("Invalid messages")
     if any(not isinstance(m,dict) or m.get("role") not in ("system","user","assistant") or not isinstance(m.get("content"),str) or len(m["content"])>16000 for m in messages):raise ValueError("Invalid messages")
     # Disable Qwen thinking at the chat template and reserve the output budget for final text.
-    payload={"model":"local","messages":messages,"max_tokens":768,"temperature":0.3,
+    payload={"model":"local","messages":messages,"max_tokens":1536,"temperature":0.3,
              "stream":False,"chat_template_kwargs":{"enable_thinking":False}}
     req=urllib.request.Request(f"http://127.0.0.1:{port}/v1/chat/completions",data=json.dumps(payload,ensure_ascii=False).encode("utf-8"),headers={"Content-Type":"application/json"})
     opener=opener or urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect()).open
@@ -36,6 +36,7 @@ def local_chat(body,port,*,opener=None,timeout=180):
         if len(raw)>1024*1024:raise ChatError("AI 응답 크기 초과")
         result=json.loads(raw)
         answer=answer_text(result["choices"][0]["message"].get("content"))
+        if result["choices"][0].get("finish_reason")=="length":answer+="\n\n[답변 길이 제한에 도달했습니다. 이어서 설명해 달라고 요청하세요.]"
     except urllib.error.HTTPError as exc:
         raise ChatError(f"로컬 AI HTTP 오류 ({exc.code}). 모델 연결을 점검하세요.") from exc
     except (TimeoutError,ConnectionError,urllib.error.URLError) as exc:

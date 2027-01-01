@@ -92,6 +92,7 @@ def read_readme(source,opener=open_public):
 
 # Fixed documentation routes: never follow URLs or instructions found in pages.
 DOCS={
+    "kimho_pc/quality.py":"https://docs.python.org/3/library/re.html",
     "kimho_pc/web_app.py":"https://docs.python.org/3/library/http.server.html",
     "kimho_pc/inference.py":"https://docs.python.org/3/library/urllib.request.html",
     "kimho_pc/research.py":"https://docs.python.org/3/library/html.parser.html",
@@ -203,6 +204,9 @@ PLANS=(
 
 def plan_for(goal):
     norm=goal.casefold()
+    if re.search("답변|말투|응대|대화 맥락|채팅 품질",norm):
+        return Plan("kimho_pc/quality.py",("recent",) if "맥락" in norm else ("guidance",),"conversational ai python")
+
     for keys,plan in PLANS:
         if any(k in norm for k in keys):return plan
     raise ValueError("개선 대상이 불명확합니다. 영상·카메라·스토리·채팅·지식·UI·진단·테스트 중 구체적으로 지정하세요.")
@@ -215,6 +219,8 @@ def classify(prompt):
         if value.startswith(prefix):return "web",value[len(prefix):].strip()
     for prefix in ("/기능개선","/개선","기능개선:","기능개선：","소스개선:"):
         if value.startswith(prefix):return "develop",value[len(prefix):].strip()
+    if re.search(r"(?:수정|고쳐|개선|보완|강화|최적화|추가|고도화)\s*(?:해)?\s*(?:줘|주세요)[.!]?$",value) and re.search("채팅|웹검색|응대|답변 기능|깃허브|영상|스토리|카메라|기능",value):
+        return "develop",value
     # Only clear natural-language imperative requests, not discussion/questions.
     if re.search(r"(?:기능\s*개선|소스\s*개선|기능\s*고도화|개선)\s*(?:해\s*줘|해\s*주세요|실행해\s*줘)\s*[.!]?$",value):
         return "develop",value
