@@ -1,4 +1,4 @@
-# Kimho AI PC 0.2.0
+# Kimho AI PC 0.2.1
 Windows 10/11 x64 portable companion to Kimho AI Local 0.2.0 (Galaxy S24).
 No paid API; local Qwen3-0.6B Q4_K_M with llama.cpp CPU runtime. First start downloads
 ~425 MB from the pinned official repositories, validates SHA-256, and runs inference
@@ -214,3 +214,6 @@ Enter up to five development goals on separate lines, 500 characters total. Ever
 ## 0.2.0 GitHub and offline work
 Use GitHub 로그인 for interactive Git Credential Manager sign-in, or 연결 확인 for noninteractive dry run. Check the read, author and write stages separately. Install Git for Windows with SHA-256 support, sign in with a user with repository write permission and configure your own Git name/email.
 Choose 로컬 소스만 사용 with a cached model to skip both remote fetch and research. Use the last managed fetch or the Git snapshot packaged with this build. Review the diff and select 승인 · 로컬에만 저장. Approved files and patches persist in %LOCALAPPDATA%/KimhoAI/outbox, with isolated Git branches in dev-worktrees where supported. Without Git or author information a patch remains until Git is configured. Reopen 업로드 대기, expand an item and approve its upload. No background publication, automatic merge or overwriting remote changes. Keep both directories. Old base commits can require a merge on GitHub. Only approved changes are persisted.
+
+## 0.2.1 Library references
+Online development ranks up to two entries from a local API catalog using the goal, imported modules and selected function. Python, NumPy and Pillow official API excerpts and local usage hints go into the local model prompt. No package installation. Only fixed documentation URLs are requested. Failed lookups do not count as references. Local-only mode bypasses web research. Drafts still require review, approval and testing before merging.

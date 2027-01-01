@@ -29,7 +29,7 @@ from kimho_android.bridge.server import RenderQueue
 from kimho_pc.runtime import MODELS
 from kimho_pc.quality import goals_for,STYLES
 from kimho_pc import outbox
-VERSION="0.2.0"
+VERSION="0.2.1"
 WEB_ROOT=Path(__file__).resolve().with_name("web")
 MAX_REQUEST=32*1024
 MODES={"auto","chat","web","develop"}
@@ -118,7 +118,7 @@ class BrowserApp:
         if detected in ("web","develop","github_connect","github_status") and consent is not True and not (offline and detected=="develop"):
             if detected=="develop":
                 plans=goals_for(goal)
-                detail=f"공개 검색어: {', '.join(plan.query for _,plan in plans)}\nGitHub·위키백과·공식 문서 및 kimhorepo 최신 소스를 조회합니다. 원본 소스는 변경하지 않습니다."
+                detail=f"공개 검색어: {', '.join(plan.query for _,plan in plans)}\nGitHub·위키백과·Python·NumPy·Pillow 공식 문서 및 kimhorepo 최신 소스를 조회합니다. 원본 소스는 변경하지 않습니다."
             elif detected=="web":detail=f"공개 검색어: {goal}\n위키백과와 GitHub에 검색어만 전송합니다. 개인정보를 포함하지 마세요."
             else:detail="공개 kimhorepo 소스/CI 조회 또는 기존 Git 자격증명을 이용한 푸시 모의 검사를 실행합니다."
             raise RequestError(detail,409,consent="public")
@@ -156,6 +156,8 @@ class BrowserApp:
                         with self.lock:
                             self.sources.extend(asdict(x) for x in draft.research.sources)
                             if draft.workspace and not self.approval:self.workspace=draft.workspace
+                        refs=[s.title for s in draft.research.sources if s.kind=="라이브러리 API"]
+                        libraries="로컬 전용" if offline else "참고 API · "+(", ".join(refs) or "문서 미확인")
                         if not draft.valid:raise ValueError(draft.error or "검증 실패")
                         edit=automatic_candidate(draft.workspace.root,*draft.target,draft.replacement)
                         item=(draft.workspace,edit,task)
@@ -165,7 +167,7 @@ class BrowserApp:
                         plus=sum(line.startswith("+") and not line.startswith("+++") for line in edit.diff.splitlines())
                         minus=sum(line.startswith("-") and not line.startswith("---") for line in edit.diff.splitlines())
                         origin=getattr(draft.workspace,"source","GitHub")
-                        result=f"{index}. {task} · {origin} · 웹 출처 {len(draft.research.sources)}개\n{edit.relative} · +{plus} / −{minus}줄 · 검사 통과, 검토 대기"
+                        result=f"{index}. {task} · {origin} · {libraries} · 웹 출처 {len(draft.research.sources)}개\n{edit.relative} · +{plus} / −{minus}줄 · 검사 통과, 검토 대기"
                     except Exception as exc:
                         result=f"{index}. {task}\n개선안 생성 실패 · {str(exc)[:350]}"
                     results.append(result)

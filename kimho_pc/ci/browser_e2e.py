@@ -80,6 +80,7 @@ def main():
                 page.locator('button[data-page="develop"]').click()
                 expect(page.locator("#diff")).to_be_visible()
                 expect(page.locator("#diff")).to_contain_text("shot_at")
+                expect(page.locator("#batch")).to_contain_text("math.isfinite")
                 expect(page.locator("#approve")).to_be_enabled()
                 page.screenshot(path="kimho-browser-review.png")
                 # Never publish generated test code to the user's repo.

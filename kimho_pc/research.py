@@ -176,7 +176,7 @@ def source_text(result):
 
 def prompt_reference(result):
     # Small, bounded metadata and README excerpts. No arbitrary URLs or code execution.
-    rank={"공식 기술 문서":0,"GitHub README":1,"GitHub":2,"위키백과":3}
+    rank={"라이브러리 API":-1,"공식 기술 문서":0,"GitHub README":1,"GitHub":2,"위키백과":3}
     ordered=sorted(result.sources,key=lambda s:rank.get(s.kind,4))
     return "\n".join(f"[{s.kind} {s.license}] {s.title}: {s.excerpt[:230]} ({s.url})" for s in ordered[:4])[:1050]
 

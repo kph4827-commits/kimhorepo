@@ -26,6 +26,13 @@ def make_draft(app_root,plan:Plan,goal,port,relay,*,search=research,prepare=prep
         draft.workspace=prepare(app_root)
         draft.target=pick_target(draft.workspace.root,plan)
         relative,first,last=draft.target
+        if not offline and search is research:
+            from kimho_pc.library_refs import augment
+            from kimho_pc.devtools import read_source,selection
+            progress("관련 라이브러리 선택 및 공식 API 문서 조회 중…")
+            source=read_source(draft.workspace.root,relative)
+            found=augment(found,goal,source,selection(source,first,last))
+            draft.research=found
         for attempt in (1,2):
             draft.attempts=attempt
             progress(f"로컬 AI 코드 생성 및 검사 {attempt}/2…")
