@@ -112,7 +112,7 @@ def lookup_wikipedia(query, language="ko", opener=open_wiki):
                   format="json", formatversion="2")
     url = "https://" + host + "/w/api.php?" + urllib.parse.urlencode(params)
     request = urllib.request.Request(url, headers={
-        "User-Agent": "KimhoAI-PC/0.1.4 (https://github.com/kph4827-commits/kimhorepo)",
+        "User-Agent": "KimhoAI-PC/0.1.5 (https://github.com/kph4827-commits/kimhorepo)",
         "Accept": "application/json", "Accept-Encoding": "identity"})
     with opener(request, 15) as response:
         raw = response.read(MAX_RESPONSE + 1)

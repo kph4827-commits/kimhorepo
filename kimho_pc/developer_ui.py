@@ -7,6 +7,7 @@ from tkinter import ttk,messagebox,filedialog
 from pathlib import Path
 from kimho_pc.devtools import ALLOWED_FILES,prepare_workspace,read_source,selection,candidate,propose,function_ranges
 from kimho_android.bridge.server import relay_chat
+from kimho_pc.chat_development import make_draft,report
 
 class DeveloperPanel:
     def __init__(self, host, parent, app_root):
@@ -103,6 +104,43 @@ class DeveloperPanel:
             self.replacement.delete("1.0","end");self.replacement.insert("1.0",code)
             self.source.see(f"{first}.0")
         except Exception as exc:messagebox.showerror("코드 선택",str(exc))
+    def start_from_chat(self,prompt,goal,plan):
+        if self.busy or self.host.sending or self.host.dev_inference:return
+        if self.host.starting or not self.host.runtime.is_alive():
+            messagebox.showinfo("AI 준비","기능개선에는 로컬 AI가 필요합니다. 먼저 PC AI 시작을 누르세요.");return
+        if not 1<=len(goal)<=500:messagebox.showinfo("개선 목표","개선 목표는 1~500자로 입력하세요.");return
+        if not messagebox.askokcancel("채팅 기반 기능개선",f"전송할 공개 검색어: {plan.query}\n조회처: GitHub 공개 저장소·README, 위키백과\n대상: {plan.relative}\n최신 kimhorepo를 별도 작업공간에 수신하고 로컬 AI 수정안을 만듭니다. 기존 작업은 보관하며 커밋·푸시는 별도 승인합니다. 계속할까요?"):
+            return
+        self.set_busy(True);self.host.dev_inference=True;self.host.send_button.configure(state="disabled")
+        self.state.set("웹 조사 → GitHub 소스 수신 → AI 수정안 생성 중…")
+        self.host.status.set("웹 조사 및 소스 분석 중 · 커밋 전 검토 필요")
+        port=self.host.runtime.port
+        def work():
+            draft=make_draft(self.root,plan,goal,port,relay_chat)
+            self.host.shared.append_tool_exchange(prompt,report(draft))
+            return draft
+        def done(draft,err):
+            self.host.dev_inference=False;self.host.send_button.configure(state="normal");self.set_busy(False)
+            if err:
+                self.host.status.set("개선 요청 실패: "+str(err));return
+            if self.host.draft.get("1.0","end").strip()==prompt:self.host.draft.delete("1.0","end")
+            if not draft.workspace:
+                self.host.status.set(draft.error or "조사 완료 · 소스 수정 없음")
+                return
+            self.workspace=draft.workspace;self.compare_url=None;self.set_busy(False)
+            self.host.open_page(self.host.develop_tab)
+            if draft.target:
+                relative,first,last=draft.target
+                self.file.set(relative);self.show_source()
+                self.first.delete(0,"end");self.first.insert(0,str(first));self.last.delete(0,"end");self.last.insert(0,str(last))
+                for name,bounds in self.ranges.items():
+                    if bounds==(first,last):self.function.set(name);break
+                self.replacement.delete("1.0","end");self.replacement.insert("1.0",draft.replacement)
+                self.goal.delete(0,"end");self.goal.insert(0,goal)
+            self.state.set("웹 조사 완료 · "+("문법 검사 통과, 승인 전 미적용" if draft.valid else "수정안 확인 필요: "+draft.error))
+            self.host.status.set("웹 조사 결과는 AI 대화에 저장됨 · "+("검토 필요" if draft.valid else "자동 적용 중단"))
+            if draft.valid:self.preview_edit()
+        self.host.run(work,done)
     def generate_edit(self):
         if self.busy or not self.workspace:return
         if self.host.starting or not self.host.runtime.is_alive():

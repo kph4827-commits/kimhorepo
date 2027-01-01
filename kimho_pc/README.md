@@ -1,4 +1,4 @@
-# Kimho AI PC 0.1.4
+# Kimho AI PC 0.1.5
 Windows 10/11 x64 portable companion to Kimho AI Local 0.2.0 (Galaxy S24).
 No paid API; local Qwen3-0.6B Q4_K_M with llama.cpp CPU runtime. First start downloads
 ~425 MB from the pinned official repositories, validates SHA-256, and runs inference
@@ -76,6 +76,34 @@ The test executable is unsigned; verify its source and checksum before running.
   Git credentials use the existing Git configuration; the app does not ask
   for or store tokens. If push fails, use the retained branch/worktree and
   retry after authentication. No background scheduling is enabled.
+
+## 0.1.5 chat-driven public research and source draft
+- From **AI 대화**, type `웹검색: 영상 프레임 보간` or `/웹 video quality`.
+  With explicit confirmation, the app queries public Wikipedia and GitHub
+  repository search (MIT license filter) and reads at most one matching
+  README. The actual source URLs, license identifiers, short excerpts,
+  and lookup errors appear in the chat. No AI startup is necessary just for
+  this lookup. This is bounded public API browsing, not unrestricted browser
+  control, full-Web search, news/stock feed, or authenticated website access.
+- Start PC AI, then type `기능개선: 영상 품질 개선` or
+  `카메라 기능개선해줘`. The app maps recognized categories to a reviewed
+  PC or video-engine source file and a small function, shows the exact
+  non-private technical search terms, fetches public research and the current
+  kimhorepo source into a new isolated worktree, and uses the local model to
+  generate a replacement based on bounded references. The sources and outcome
+  appear in chat. No source files, chat history, private notes, or credentials
+  are sent to the research services.
+- Research excerpts are untrusted data, not instructions. Repositories are
+  screened using public license metadata; review their actual licenses before
+  reuse. README code blocks are excluded. No third-party code is downloaded
+  for execution or installed. If no public results are available or the AI
+  produces invalid code, automatic preparation stops or the draft remains
+  unapplied. The user can edit it in the development page. Only explicit
+  approval commits and pushes to the dedicated branch; GitHub CI tests PC
+  and video changes. No automatic merging or background model training.
+- A configured recent Git for Windows and GitHub HTTPS credentials are
+  needed for synchronization. Public API availability and model quality
+  can vary. No paid API or reservation changes.
 
 ## Pairing
 1. Start PC AI and wait for Ready. Both devices must be on the same private Wi-Fi.

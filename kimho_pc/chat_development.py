@@ -1,0 +1,41 @@
+"""One-shot web research -> isolated source -> draft; never automatically publishes."""
+from __future__ import annotations
+from dataclasses import dataclass
+from kimho_pc.research import Plan,Research,research,pick_target,prompt_reference,source_text
+from kimho_pc.devtools import Workspace,prepare_workspace,propose,candidate
+
+@dataclass
+class Draft:
+    research: Research
+    workspace: Workspace|None=None
+    target: tuple[str,int,int]|None=None
+    replacement: str=""
+    valid: bool=False
+    error: str=""
+
+def make_draft(app_root,plan:Plan,goal,port,relay,*,search=research,prepare=prepare_workspace):
+    found=search(plan.query,technical=True)
+    draft=Draft(found)
+    if not found.sources:
+        draft.error="공개 웹 자료를 확보하지 못했습니다. 자동 수정안을 중단했습니다."
+        return draft
+    try:
+        draft.workspace=prepare(app_root)
+        draft.target=pick_target(draft.workspace.root,plan)
+        relative,first,last=draft.target
+        draft.replacement=propose(draft.workspace.root,relative,first,last,goal,port,relay,prompt_reference(found))
+        candidate(draft.workspace.root,relative,first,last,draft.replacement)
+        draft.valid=True
+    except Exception as exc:
+        draft.error=str(exc)[:1200]
+    return draft
+
+def report(draft):
+    text="웹 조사 결과 (외부 자료는 검증되지 않은 참고용)\n"+source_text(draft.research)
+    if draft.workspace:text+="\n\n개선 작업 브랜치: "+draft.workspace.branch
+    if draft.target:
+        path,first,last=draft.target
+        text+=f"\n개선 대상: {path}, {first}~{last}줄"
+    if draft.valid:text+="\n문법 및 변경 범위 검사 통과. 소스 수정안은 아직 미적용이며, 사용자 검토·승인이 필요합니다."
+    elif draft.error:text+="\n개선안 자동 검사 실패/중단: "+draft.error+"\n자동 커밋·푸시는 실행하지 않았습니다."
+    return text[:16000]

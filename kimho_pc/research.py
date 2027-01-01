@@ -1,0 +1,169 @@
+"""Bounded public web research and deterministic chat-development routing."""
+from __future__ import annotations
+import base64
+import json
+import re
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass
+from kimho_pc.knowledge import lookup_wikipedia
+from kimho_pc.runtime import public_tls_context
+
+MAX_JSON=512*1024
+API="https://api.github.com"
+LICENSES={"MIT","Apache-2.0","BSD-2-Clause","BSD-3-Clause","ISC"}
+REPO_NAME=re.compile(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}\Z")
+
+@dataclass(frozen=True)
+class Source:
+    title: str
+    excerpt: str
+    url: str
+    kind: str
+    license: str=""
+
+@dataclass(frozen=True)
+class Research:
+    sources: tuple[Source,...]
+    errors: tuple[str,...]=()
+
+class StopRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self,*_args,**_kwargs):raise ValueError("예상하지 못한 리디렉션 차단")
+
+def open_public(request,timeout):
+    parsed=urllib.parse.urlsplit(request.full_url)
+    if parsed.scheme!="https" or parsed.netloc!="api.github.com":raise ValueError("허용되지 않은 연구 API")
+    opener=urllib.request.build_opener(StopRedirect(),urllib.request.HTTPSHandler(context=public_tls_context()))
+    return opener.open(request,timeout=timeout)
+
+def get_json(path,opener=open_public):
+    if not (path.startswith("/search/repositories?") or re.fullmatch(r"/repos/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/readme",path)):raise ValueError("허용되지 않은 API 경로")
+    request=urllib.request.Request(API+path,headers={"User-Agent":"KimhoAI-PC/0.1.5","Accept":"application/vnd.github+json","Accept-Encoding":"identity"})
+    with opener(request,15) as response:raw=response.read(MAX_JSON+1)
+    if len(raw)>MAX_JSON:raise ValueError("웹 응답 크기 초과")
+    obj=json.loads(raw)
+    if not isinstance(obj,dict):raise ValueError("웹 응답 형식 오류")
+    return obj
+
+def clean(text,limit):
+    if not isinstance(text,str):return ""
+    return " ".join(re.sub(r"[\x00-\x1f\x7f]"," ",text).split())[:limit]
+
+def github_search(query,opener=open_public):
+    # Only explicit keywords. Search qualifiers/URLs cannot override the public scope.
+    words=re.findall(r"[\w.+-]+",query,flags=re.UNICODE)[:12]
+    if not words:return []
+    term=" ".join(words)[:180]
+    params=urllib.parse.urlencode({"q":term+" is:public archived:false license:mit","sort":"stars","order":"desc","per_page":3})
+    obj=get_json("/search/repositories?"+params,opener)
+    items=obj.get("items")
+    if not isinstance(items,list):raise ValueError("GitHub 공개 검색 형식 오류")
+    found=[]
+    for item in items[:3]:
+        if not isinstance(item,dict) or item.get("private") is not False or item.get("archived") is not False:continue
+        name=item.get("full_name")
+        if not isinstance(name,str) or not REPO_NAME.fullmatch(name) or any(p in (".","..") for p in name.split("/")):continue
+        license=item.get("license")
+        spdx=license.get("spdx_id") if isinstance(license,dict) else None
+        if spdx not in LICENSES:continue
+        expected="https://github.com/"+name
+        if item.get("html_url")!=expected:continue
+        description=clean(item.get("description"),240)
+        found.append(Source(name,description or "공개 저장소 메타데이터",expected,"GitHub",spdx))
+    return found
+
+def read_readme(source,opener=open_public):
+    """Read one public README in bounded form, not source code or executables."""
+    if source.kind!="GitHub" or source.license not in LICENSES or not REPO_NAME.fullmatch(source.title) or source.url!="https://github.com/"+source.title:raise ValueError("검증되지 않은 저장소")
+    obj=get_json("/repos/"+source.title+"/readme",opener)
+    encoded=obj.get("content")
+    if obj.get("encoding")!="base64" or not isinstance(encoded,str) or len(encoded)>MAX_JSON:
+        raise ValueError("README 형식을 지원하지 않습니다.")
+    raw=base64.b64decode("".join(encoded.split()),validate=True)
+    if len(raw)>200_000:raise ValueError("README가 너무 큽니다.")
+    # Remove fenced code, badges/links and HTML; never interpret it as commands.
+    value=raw.decode("utf-8",errors="replace")
+    value=re.sub(r"```[\s\S]*?```|~~~[\s\S]*?~~~"," ",value)
+    value=re.sub(r"!\[[^\]]*\]\([^\)]*\)"," ",value)
+    value=re.sub(r"<[^>]{1,300}>"," ",value)
+    value=clean(value,450)
+    return Source(source.title+" README",value or source.excerpt,source.url+"#readme","GitHub README",source.license)
+
+def research(query,*,technical=False,wiki=lookup_wikipedia,github=github_search,readme=read_readme):
+    query=query.strip()
+    if not 1<=len(query)<=200:raise ValueError("검색어는 1~200자입니다.")
+    sources=[];errors=[]
+    # One GitHub search + at most one README; no login/API token.
+    try:
+        if technical:
+            repos=github(query);sources.extend(repos)
+            if not repos:errors.append("공개 MIT 저장소 검색 결과 없음")
+            if repos:
+                try:sources.append(readme(repos[0]))
+                except Exception:errors.append("GitHub README 조회 실패 (저장소 검색 결과는 유지)")
+    except Exception:errors.append("GitHub 공개 검색 실패 또는 호출 한도 초과")
+    try:
+        lang="ko" if re.search(r"[가-힣]",query) else "en"
+        sources.extend(Source(r.title,r.excerpt,r.url,"위키백과","CC BY-SA") for r in wiki(query,lang))
+    except Exception:errors.append("위키백과 조회 실패")
+    return Research(tuple(sources[:7]),tuple(errors))
+
+def source_text(result):
+    if not result.sources:
+        return "공개 자료를 찾지 못했습니다. 검색어를 변경하거나 잠시 후 재시도하세요." + ("\n"+"\n".join(result.errors) if result.errors else "")
+    rows=[]
+    for i,source in enumerate(result.sources,1):
+        rows.append(f"[{i}] {source.title} · {source.kind} {source.license}\n{source.excerpt}\n{source.url}")
+    if result.errors:rows.append("일부 조회 제한: "+" / ".join(result.errors))
+    return "\n\n".join(rows)
+
+def prompt_reference(result):
+    # Small, bounded metadata and README excerpts. No arbitrary URLs or code execution.
+    return "\n".join(f"[{s.kind} {s.license}] {s.title}: {s.excerpt[:230]} ({s.url})" for s in result.sources[:4])[:1050]
+
+@dataclass(frozen=True)
+class Plan:
+    relative: str
+    preferred: tuple[str,...]
+    query: str
+
+# Developer commands deliberately restrict auto-selection to reviewed source areas.
+PLANS=(
+    (("카메라","camera"),Plan("video_engine/camera.py",("camera_view",),"camera animation")),
+    (("스토리","storyboard","스토리보드"),Plan("video_engine/storyboard.py",("shot_at",),"storyboard")),
+    (("보간","모션","interpolation","motion"),Plan("video_engine/interpolation.py",("interpolate","blend"),"frame interpolation")),
+    (("영상","애니메이션","렌더","전투","화질","video","animation"),Plan("video_engine/quality_gate.py",("inspect_frames",),"video quality")),
+    (("지식","검색","기억","knowledge","search","메모리"),Plan("kimho_pc/knowledge.py",("search",),"sqlite text search")),
+    (("대화","채팅","chat","기록","conversation"),Plan("kimho_pc/conversations.py",("save","load","validate_history"),"sqlite")),
+    (("ui","화면","디자인","인터페이스"),Plan("kimho_pc/desktop.py",("open_page","refresh_saved"),"tkinter")),
+    (("복구","진단","오류","안정","diagnostic","recovery"),Plan("kimho_pc/diagnostics.py",("inspect_installation",),"python diagnostics")),
+    (("테스트","test","검증"),Plan("kimho_pc/tests/test_knowledge.py",("test_",),"unittest")),
+)
+
+def plan_for(goal):
+    norm=goal.casefold()
+    for keys,plan in PLANS:
+        if any(k in norm for k in keys):return plan
+    raise ValueError("개선 대상이 불명확합니다. 영상·카메라·스토리·채팅·지식·UI·진단·테스트 중 구체적으로 지정하세요.")
+
+def classify(prompt):
+    value=prompt.strip()
+    for prefix in ("/웹검색","/웹","웹검색:","웹검색：","웹브라우징:","인터넷검색:"):
+        if value.startswith(prefix):return "web",value[len(prefix):].strip()
+    for prefix in ("/기능개선","/개선","기능개선:","기능개선：","소스개선:"):
+        if value.startswith(prefix):return "develop",value[len(prefix):].strip()
+    # Only clear natural-language imperative requests, not discussion/questions.
+    if re.search(r"(?:기능\s*개선|소스\s*개선|기능\s*고도화|개선)\s*(?:해\s*줘|해\s*주세요|실행해\s*줘)\s*[.!]?$",value):
+        return "develop",value
+    if re.search(r"(?:웹\s*검색|인터넷\s*검색)\s*(?:해\s*줘|해\s*주세요)\s*[.!]?$",value):
+        return "web",re.sub(r"(?:웹\s*검색|인터넷\s*검색)\s*(?:해\s*줘|해\s*주세요)\s*[.!]?$","",value).strip()
+    return "chat",value
+
+def pick_target(root,plan):
+    from kimho_pc.devtools import read_source,function_ranges
+    ranges=function_ranges(read_source(root,plan.relative))
+    if not ranges:raise ValueError("자동 선택 가능한 작은 함수가 없습니다. 소스 개발 메뉴에서 범위를 선택하세요.")
+    for wanted in plan.preferred:
+        for name,first,last in ranges:
+            if wanted in name.split(" · ",1)[0]:return plan.relative,first,last
+    return plan.relative,ranges[0][1],ranges[0][2]

@@ -108,7 +108,7 @@ def download(url,target,size,digest,progress):
         if valid(part,size,digest):os.replace(part,target);progress(size,size);return
         part.unlink(missing_ok=True);offset=0
     if shutil.disk_usage(target.parent).free<size-offset+64*1024*1024:raise OSError("디스크 여유 공간 부족")
-    headers={"User-Agent":"KimhoAI-PC/0.1.4","Accept-Encoding":"identity"}
+    headers={"User-Agent":"KimhoAI-PC/0.1.5","Accept-Encoding":"identity"}
     if offset:headers["Range"]=f"bytes={offset}-"
     with open_download(urllib.request.Request(url,headers=headers),timeout=45) as response:
         if response.status==200:

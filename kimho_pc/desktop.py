@@ -7,6 +7,7 @@ from kimho_pc.runtime import LocalRuntime, missing_vc_runtime, VC_REDIST_URL, sh
 from kimho_pc.updates import latest_release, download_release
 from kimho_pc.conversations import ConversationStore
 from kimho_pc.developer_ui import DeveloperPanel
+from kimho_pc.research import classify,plan_for,research,source_text
 from kimho_pc.knowledge import KnowledgeStore, lookup_wikipedia, references
 from kimho_pc.diagnostics import inspect_installation
 from kimho_pc.shared import SharedChat, PairingBridge, private_ipv4
@@ -14,7 +15,7 @@ from kimho_android.bridge.server import RenderQueue
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 
-VERSION="0.1.4"
+VERSION="0.1.5"
 ROOT=Path(os.environ.get("LOCALAPPDATA",str(Path.home())))/"KimhoAI"
 BG="#f7fafc";INK="#203543";ACCENT="#286b77";SIDEBG="#eaf2f5";PAPER="#ffffff"
 def setup_ffmpeg(root):
@@ -87,7 +88,7 @@ class Desktop:
         pages=ttk.Frame(main);pages.pack(fill="both",expand=True)
         chat=ttk.Frame(pages,padding=(6,5));knowledge=ttk.Frame(pages,padding=(6,5));improve=ttk.Frame(pages,padding=(6,5))
         develop=ttk.Frame(pages,padding=(6,5));pair=ttk.Frame(pages,padding=(6,5));video=ttk.Frame(pages,padding=(6,5))
-        self.chat_tab=chat;self.knowledge_tab=knowledge;self.nav={}
+        self.chat_tab=chat;self.knowledge_tab=knowledge;self.develop_tab=develop;self.nav={}
         self.page_names={chat:"AI 대화",knowledge:"지식 · 정보조회",improve:"자체 복구",develop:"소스 개발",pair:"S24 연결",video:"영상 제작"}
         for page,name in self.page_names.items():
             page.place(relwidth=1,relheight=1)
@@ -108,6 +109,8 @@ class Desktop:
         ttk.Label(top,text="PC · 연결된 S24 공유 대화",foreground="#52727d").pack(side="left")
         ttk.Button(top,text="대화 저장",command=self.save_chat).pack(side="right")
         ttk.Button(top,text="TXT 저장",command=self.export_chat).pack(side="right",padx=5)
+        ttk.Button(top,text="＋ 웹검색",command=lambda:self.command_prefix("웹검색: ")).pack(side="right",padx=3)
+        ttk.Button(top,text="＋ 기능개선",command=lambda:self.command_prefix("기능개선: ")).pack(side="right",padx=3)
         transcript_frame=ttk.Frame(chat);transcript_frame.pack(fill="both",expand=True)
         self.transcript=tk.Text(transcript_frame,wrap="word",state="disabled",background=PAPER,foreground=INK,relief="flat",padx=24,pady=16,font=("맑은 고딕",11),spacing1=2,spacing3=5)
         self.transcript.pack(side="left",fill="both",expand=True)
@@ -364,12 +367,38 @@ class Desktop:
             return self.runtime.start(progress,offline=offline)
         self.url.set("");self.pin.set("");self.link.set("연결 전")
         self.run(start,done)
+    def command_prefix(self,prefix):
+        current=self.draft.get("1.0","end").strip()
+        self.draft.delete("1.0","end");self.draft.insert("1.0",prefix+current);self.draft.focus_set();self.draft.mark_set("insert","end-1c")
+    def web_from_chat(self,prompt,query):
+        if not 1<=len(query)<=200:
+            messagebox.showinfo("웹검색","웹검색: 검색어 (1~200자) 형식으로 입력하세요.");return
+        if not messagebox.askokcancel("공개 웹 조회",f"입력한 검색어를 위키백과·GitHub 공개 검색 API에 전송합니다.\n검색어: {query}\n개인정보나 비밀 키는 입력하지 마세요."):
+            return
+        self.sending=True;self.send_button.configure(state="disabled");self.status.set("공개 웹 자료 조회 중…")
+        def work():
+            found=research(query,technical=True)
+            response="공개 웹 조회 결과 · 실제 출처\n"+source_text(found)
+            self.shared.append_tool_exchange(prompt,response[:16000])
+            return found
+        def done(result,err):
+            self.sending=False;self.send_button.configure(state="normal")
+            if err:self.status.set("웹 조회 오류: "+str(err));return
+            if self.draft.get("1.0","end").strip()==prompt:self.draft.delete("1.0","end")
+            self.status.set("웹 조회 완료 · 출처는 대화에 표시됨" if result.sources else "웹 자료 없음 또는 조회 제한")
+        self.run(work,done)
     def send(self):
-        if self.starting or not self.runtime.is_alive():messagebox.showinfo("안내","먼저 PC AI를 시작하고 준비가 완료될 때까지 기다리세요.");return
         if self.sending or self.dev_inference:return
         prompt=self.draft.get("1.0","end").strip()
         if not prompt:return
         if len(prompt)>1000:messagebox.showinfo("안내","질문은 1000자까지 입력하세요.");return
+        mode,goal=classify(prompt)
+        if mode=="web":self.web_from_chat(prompt,goal);return
+        if mode=="develop":
+            try:plan=plan_for(goal)
+            except ValueError as exc:messagebox.showinfo("개선 대상",str(exc));return
+            self.dev_panel.start_from_chat(prompt,goal,plan);return
+        if self.starting or not self.runtime.is_alive():messagebox.showinfo("안내","먼저 PC AI를 시작하고 준비가 완료될 때까지 기다리세요.");return
         self.send_prompt(prompt)
     def send_prompt(self,prompt,wiki=(),local_notes=True):
         use_notes=local_notes and self.use_notes.get()
@@ -447,7 +476,7 @@ class Desktop:
         hist=self.shared.snapshot()
         if hist!=self.last_history:
             self.last_history=hist;self.transcript.configure(state="normal");self.transcript.delete("1.0","end")
-            if not hist:self.transcript.insert("end","무엇을 도와드릴까요?\n",("welcome",));self.transcript.insert("end","PC AI를 시작하고 아래 입력창에 질문하세요.\n")
+            if not hist:self.transcript.insert("end","무엇을 도와드릴까요?\n",("welcome",));self.transcript.insert("end","PC AI를 시작하고 질문하세요.\n웹검색: 검색어   ·   기능개선: 개선할 기능\n")
             for msg in hist:
                 is_user=msg["role"]=="user"
                 self.transcript.insert("end",("나" if is_user else "Kimho AI")+"\n",("user_name" if is_user else "ai_name",))
@@ -556,6 +585,22 @@ def self_test_ai():
                 result=json.load(response)
             if not isinstance(result.get("choices"),list) or not result["choices"]:
                 raise RuntimeError("Local model did not return a completion")
+            # Actual local model generates a bounded source replacement with research context.
+            from kimho_pc.devtools import propose,candidate
+            from kimho_android.bridge.server import relay_chat
+            fixture=Path(d)/"draft-fixture";source=fixture/"video_engine"/"camera.py"
+            source.parent.mkdir(parents=True);source.write_text("def camera_view():\n    return 1\n",encoding="utf-8")
+            raw=propose(fixture,"video_engine/camera.py",1,2,
+                        "Change return 1 to return 2. Return only the complete function def camera_view(): followed by indented return 2.",
+                        port,relay_chat,"Reference data: Python functions return a value.")
+            if not raw.strip():raise RuntimeError("Local source draft returned no text")
+            try:
+                edit=candidate(fixture,"video_engine/camera.py",1,2,raw)
+                print("Packaged local research-aware source draft syntax passed",flush=True)
+            except (SyntaxError,ValueError):
+                print("Packaged local research-aware draft returned text; invalid draft blocked",flush=True)
+            if source.read_text(encoding="utf-8")!="def camera_view():\n    return 1\n":raise RuntimeError("Draft modified source without approval")
+            print("Packaged local research-aware draft safety self-test passed",flush=True)
             # Exercise the same offline recovery used by the desktop after a crash.
             runtime.process.kill()
             runtime.process.wait(timeout=10)
