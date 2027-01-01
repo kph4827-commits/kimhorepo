@@ -4,10 +4,16 @@ from kimho_pc.research import classify,plan_for
 
 CHAT="채팅 답변 품질 향상"
 DEFAULT=CHAT+"\n대화 맥락에서 마지막 정정 우선 반영\n웹검색 결과 중복 제거"
+BULK=(CHAT,"대화 맥락에서 마지막 정정 우선 반영","웹검색 중복 URL 제거","GitHub 연결 시간 초과 안내 개선",
+      "채팅 빈 메시지 오류 처리","지식 검색 관련도 정렬 개선","대화 저장 시 빈 제목 처리",
+      "화면 진행률 범위 검사","진단 결과에 재시도 방법 추가","스토리 시간 경계값 검사","영상 보간 입력 범위 검증",
+      "카메라 좌표 유효성 검사","영상 화질 측정의 빈 프레임 검사","테스트 경계값 검증 강화")
 def compact(value):
     return re.sub(r"\s+","",value.casefold()).rstrip(".!~ㅋㅎ")
 def command(prompt,mode,history):
     if mode=="web":return mode,prompt
+    if re.fullmatch(r"(?:그리고|응)?(?:대용량|대규모|대량|일괄)(?:기능|소스)?개선(?:작업)?(?:즉시|계속)?(?:시작|실행|진행|해)(?:해줘|해봐|해주세요|줘|주세요)?",compact(prompt)):
+        return "develop","\n".join(BULK)
     if mode=="develop":
         if not re.search(r"[\n;；]",prompt) and re.search(r"기능\s*개선|채팅답변 품질 향상",prompt):
             return mode,target(prompt)

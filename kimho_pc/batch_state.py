@@ -5,12 +5,12 @@ from pathlib import Path
 def load(root):
     path=Path(root)/"unfinished.json"
     try:
-        if path.is_symlink() or path.stat().st_size>16000:raise ValueError()
+        if path.is_symlink() or path.stat().st_size>160000:raise ValueError()
         data=json.loads(path.read_text(encoding="utf8"))
         remaining,failed,offline=data["remaining"],data["failed"],data["offline"]
         if type(offline)!=bool or not all(isinstance(x,list) for x in (remaining,failed)):raise ValueError()
         goals=remaining+failed
-        if len(goals)>10 or not all(isinstance(x,str) and x.strip() and "\n" not in x for x in goals) or len("\n".join(goals))>500:raise ValueError()
+        if len(goals)>50 or not all(isinstance(x,str) and x.strip() and "\n" not in x for x in goals) or len("\n".join(goals))>12000:raise ValueError()
         return remaining,failed,offline
     except (OSError,ValueError,KeyError,TypeError):return [],[],False
 

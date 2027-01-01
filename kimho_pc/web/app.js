@@ -60,6 +60,8 @@ function setMode(next){
 }
 function updateControls(){
   const busy=!state || state.busy || localAction;
+  $("backup-all").disabled=busy||!state?.outbox.length;
+  $("bulk-plan").disabled=busy;$("goal-file").disabled=busy;
   $("send").disabled=busy || !$("prompt").value.trim();
   $("send").textContent=state?.busy?"처리 중…":"보내기 ↑";
   $("start-ai").disabled=busy || !!state?.engine;
@@ -329,7 +331,7 @@ $("local-save").onclick=()=>{if(state.preview&&confirm("검토한 변경을 로�
 
 function fillGoals(items){
   if($("goal").value.trim()&&!confirm("현재 입력한 목표를 교체할까요?"))return;
-  $("goal").value=items.join("\n");$("goal").rows=Math.max(3,items.length);$("goal").focus();
+  $("goal").value=items.join("\n");$("goal").rows=Math.min(12,Math.max(3,items.length));$("goal").dispatchEvent(new Event("input"));$("goal").focus();
 }
 $("batch-preset").onclick=()=>fillGoals(["채팅 답변에서 핵심 결론 먼저 제시","대화 맥락에서 정정 내용 우선 반영","웹검색 자료 중복 줄이기","지식 검색 정확도 향상","GitHub 상태 오류 안내 구체화","스토리 시간 검증 개선","영상 보간 경계값 처리","카메라 좌표 유효성 검사"]);
 $("failed-goals").onclick=()=>fillGoals(state.failed_goals);
@@ -354,3 +356,25 @@ function reportBrowserError(){
 }
 window.addEventListener("error",reportBrowserError);
 window.addEventListener("unhandledrejection",reportBrowserError);
+$("bulk-plan").onclick=()=>fillGoals(state.bulk);
+$("goal").oninput=()=>{
+  const value=$("goal").value;
+  setText("goal-count",value.split(/[;；\n]+/).filter(x=>x.trim()).length+" / 50건 · 각 500자 · "+value.length+" / 12,000자");
+};
+$("goal-file").onchange=async e=>{
+  const file=e.target.files[0];e.target.value="";
+  if(!file)return;
+  if(file.size>64000)return error("64KB 이하 UTF-8 TXT를 선택하세요.");
+  try{
+    const text=new TextDecoder("utf-8",{fatal:true}).decode(await file.arrayBuffer()).trim().replace(/\r\n?/g,"\n");
+    if(!text||text.length>12000||text.includes("\0"))return error("텍스트 파일을 1~12,000자로 입력하세요.");
+    error("");fillGoals(text.split("\n"));
+  }catch{error("UTF-8 텍스트 파일을 읽지 못했습니다.");}
+};
+$("backup-all").onclick=async()=>{
+  try{
+    const response=await fetch("/api/backup-all",{headers:{Authorization:"Bearer "+token},cache:"no-store",credentials:"omit",redirect:"error"});
+    if(!response.ok)throw new Error();
+    const a=node("a");a.href=URL.createObjectURL(await response.blob());a.download="Kimho_Outbox.zip";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),15000);
+  }catch{error("대기 소스 백업 실패 · 파일을 확인하세요.");}
+};

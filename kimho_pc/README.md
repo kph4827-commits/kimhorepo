@@ -1,4 +1,4 @@
-# Kimho AI PC 0.2.9
+# Kimho AI PC 0.3.0
 Windows 10/11 x64 portable companion to Kimho AI Local 0.2.0 (Galaxy S24).
 No paid API; local Qwen3-0.6B Q4_K_M with llama.cpp CPU runtime. First start downloads
 ~425 MB from the pinned official repositories, validates SHA-256, and runs inference
@@ -241,3 +241,6 @@ Enabled by default in the browser interface. For development commands only, the 
 
 ## 0.2.9 Error journal
 Open 기능개선 · GitHub → 오류 기록 · GitHub. The browser version keeps structured error events under %LOCALAPPDATA%/KimhoAI/error-queue. Each holds only a random ID, UTC timestamp, version, area and category. No raw messages or tracebacks are transmitted. Browser runtime errors are rate limited. Native crashes or power loss may prevent logging. Manual sends and optional automatic sync use Git for Windows and existing push permission. Automatic sync is off initially. When enabled, the open desktop launcher attempts to send pending events in batches of up to 100 with a 5-minute cooldown, independently of local-only source research. The separate kimho-pc-logs branch uses logs/pc/<id>.json, verified remote refs and no force push. GitHub may show the pushing account. Public events already sent remain on the remote after disabling. This mechanism does not send code or change schedules.
+
+## 0.3.0 Bulk improvements
+대용량 기능개선 시작해줘 runs the 14-target plan. 기능개선 · GitHub supports up to 50 unique objectives across 12,000 characters (500 per task) with UTF-8 TXT import. Enter one per line. The app validates the plan, then handles goals sequentially. Invalid goals are listed by number. Individual changes are independent on the same revision during a single run. The combined ZIP groups pending source files and patches by ID, with index.json; it is not a merged executable. Repeated changes may be deduplicated. Automatic development uses fixed public search keywords and model preparation. GitHub error reporting is separately opt-in.

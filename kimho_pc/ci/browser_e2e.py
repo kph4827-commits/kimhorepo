@@ -101,6 +101,10 @@ def main():
                 page.locator("#discard").click()
                 expect(page.locator("#preview-empty")).to_be_visible()
                 print("Korean chat command generated real quality.py diff, applied and reverted live answer rule",flush=True)
+                page.locator("#bulk-plan").click()
+                assert len(page.locator("#goal").input_value().splitlines())==14
+                page.locator("#goal-file").set_input_files({"name":"goals.txt","mimeType":"text/plain","buffer":"스토리 시간 검증\n채팅 품질 개선".encode()})
+                expect(page.locator("#goal-count")).to_contain_text("2 / 50건")
                 page.locator("#batch-preset").click()
                 assert len(page.locator("#goal").input_value().splitlines())==8
                 page.locator("#goal").fill("스토리 시간 검증: Keep the same function signature and original logic. Improve the ValueError message 'Negative time' to 'Time must be nonnegative'. Return only the whole function.")
@@ -131,6 +135,11 @@ def main():
                 with zipfile.ZipFile(download.value.path()) as z:
                     assert set(z.namelist())=={"video_engine/storyboard.py","base.json","change.patch"}
                     assert b"shot_at" in z.read("change.patch")
+                with page.expect_download(timeout=30000) as bulk:
+                    page.locator("#backup-all").click()
+                with zipfile.ZipFile(bulk.value.path()) as z:
+                    assert len(z.namelist())==3 and "index.json" in z.namelist() and z.testzip() is None
+                print("Bulk 14-target plan, UTF-8 goal import and complete ZIP backup passed",flush=True)
                 print("Packaged local diagnostics and backup passed",flush=True)
                 print("Packaged offline source, AI draft and durable outbox passed",flush=True)
                 expect(page.locator("#resume-batch")).to_be_enabled()

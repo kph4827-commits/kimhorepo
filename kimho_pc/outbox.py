@@ -246,3 +246,18 @@ def sent_history(root):
             result.append(dict(sha=row["sha"],file=row["file"],date=row.get("sent_at") or datetime.fromtimestamp(path.stat().st_mtime,timezone.utc).isoformat()))
         except (ValueError,OSError,KeyError,TypeError):continue
     return sorted(result,key=lambda x:str(x["date"]),reverse=True)[:10]
+
+def backup_all(root):
+    import io
+    data=io.BytesIO();rows=pending(root)
+    if not rows:raise ValueError("대기 항목이 없습니다.")
+    with zipfile.ZipFile(data,"w",zipfile.ZIP_DEFLATED) as z:
+        index=[]
+        for row in rows:
+            key=row["id"];folder=path_for(root,key)
+            if row["file"] not in ALLOWED_FILES:raise ValueError("대상 파일 오류")
+            z.writestr(key+"/"+row["file"],read_source(folder,row["file"]))
+            z.writestr(key+"/change.patch",row["diff"])
+            index.append({k:row.get(k) for k in ("id","base","file","sha","source","automatic")})
+        z.writestr("index.json",json.dumps(index,ensure_ascii=False,indent=2))
+    return data.getvalue()

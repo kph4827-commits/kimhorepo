@@ -29,9 +29,9 @@ from kimho_android.bridge.server import RenderQueue
 from kimho_pc.runtime import MODELS
 from kimho_pc.quality import goals_for,STYLES
 from kimho_pc import outbox,review_cache,batch_state,intent,error_log
-VERSION="0.2.9"
+VERSION="0.3.0"
 WEB_ROOT=Path(__file__).resolve().with_name("web")
-MAX_REQUEST=32*1024
+MAX_REQUEST=192*1024
 MODES={"auto","chat","web","develop"}
 
 class RequestError(ValueError):
@@ -114,7 +114,7 @@ class BrowserApp:
                 if item.get("state")=="failed" and item.get("id") not in self.reported_videos:
                     self.reported_videos.add(item.get("id"))
                     self.journal.capture("video",RuntimeError(item.get("error","")))
-            return {"journal":self.journal.state(),"auto_develop":self.auto_develop,"direct_answers":self.shared.direct_answers,"sent":list(self.sent),"remaining":list(self.remaining),"batch_active":self.batch_active,"paused":self.pause_requested,
+            return {"bulk":intent.BULK,"journal":self.journal.state(),"auto_develop":self.auto_develop,"direct_answers":self.shared.direct_answers,"sent":list(self.sent),"remaining":list(self.remaining),"batch_active":self.batch_active,"paused":self.pause_requested,
                     "batch_offline":self.batch_offline,"batch_warning":self.batch_warning,"failed_goals":list(self.failed_goals),"outbox":self.saved_changes,"version":VERSION,"profile":self.profile,"batch":list(self.batch),"waiting":len(self.queue),"busy":self.busy,"status":self.status,"progress":self.progress,
                     "pending":self.pending,"error":self.error,"engine":self.runtime.is_alive(),
                     "history":self.shared.snapshot(),"sources":list(self.sources),
@@ -142,11 +142,12 @@ class BrowserApp:
             self.worker=threading.Thread(target=worker,daemon=True);self.worker.start()
 
     def add_exchange(self,prompt,answer):
-        self.shared.append_tool_exchange(prompt,answer[:16000])
+        self.shared.append_tool_exchange(prompt if len(prompt)<=1000 else prompt[:900]+"\n… 대용량 개선 목록 생략",answer[:16000])
 
     def chat(self,prompt,mode,consent,download,use_notes=True,style="normal",offline=False):
         if style not in STYLES:raise RequestError("답변 설정 오류")
-        if not isinstance(prompt,str) or not 1<=len(prompt.strip())<=1000:raise RequestError("질문을 1~1000자로 입력하세요.")
+        limit=12000 if mode=="develop" else 1000
+        if not isinstance(prompt,str) or not 1<=len(prompt.strip())<=limit:raise RequestError(f"입력 범위는 1~{limit}자입니다.")
         prompt=prompt.strip()
         if mode not in MODES:raise RequestError("지원하지 않는 채팅 모드")
         detected,goal=intent.command(prompt,mode,self.shared.snapshot())
@@ -169,7 +170,7 @@ class BrowserApp:
             raise RequestError(self.download_message(),409,consent="download")
         if detected=="develop":
             plans=goals_for(goal)
-            if len(goal)>500:raise RequestError("개선 목표는 500자까지 입력할 수 있습니다.")
+
             with self.lock:
                 if self.remaining and not self.busy and [x[0] for x in plans]!=self.remaining:raise RequestError("남은 목표를 이어서 실행하거나 기능개선에서 목록을 비우세요.",409)
                 if self.approval is not None and not automatic:raise RequestError("기존 수정안을 먼저 승인 또는 폐기하세요.",409)
@@ -203,7 +204,7 @@ class BrowserApp:
                 for index,(task,plan) in enumerate(plans,1):
                     with self.lock:
                         if self.pause_requested:break
-                    def progress(label):self.set_status(f"{index}/{len(plans)} · {label}")
+                    def progress(label):self.set_status(f"{index}/{len(plans)} · {label}",round((index-1)*100/len(plans)))
                     try:
                         if port is None and task!=intent.CHAT:
                             if automatic and offline and not self.runtime.is_alive():
@@ -265,6 +266,7 @@ class BrowserApp:
                 if not automatic and self.approval and self.preview["goal"]==intent.CHAT:summary+="\n응답 규칙은 ‘이 PC 답변에 적용’으로 다음 질문부터 사용할 수 있습니다. 소스 승인은 별도입니다."
                 if self.remaining:summary+=f"\n남은 목표 {len(self.remaining)}건 · 검토 후 기능개선에서 이어서 실행하세요."
                 if self.approval and not automatic:summary+="\n\n기능개선 · GitHub에서 변경을 순서대로 검토하세요. 각 수정안은 별도 브랜치로 관리됩니다."
+                if len(summary)>15000:summary=summary[:14500]+"\n… 전체 결과는 기능개선 메뉴에서 확인하세요."
                 self.add_exchange(prompt,summary)
                 if automatic and not self.remaining:
                     self.set_status(f"자동 개발 완료 · 저장 {saved_count}건 · 중복 {reused}건 · 실패 {sum('개선안 생성 실패' in x for x in results)}건")
@@ -563,6 +565,8 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authorized():self.json(403,{"error":"로컬 브라우저 세션 인증 필요"});return
         try:
             if path=="/api/state":self.json(200,self.server.app.state())
+            elif path=="/api/backup-all":
+                self.response(200,outbox.backup_all(self.server.app.root),"application/zip")
             elif re.fullmatch(r"/api/backup/[0-9]{8}-[0-9a-f]{8}",path):
                 self.response(200,outbox.backup(self.server.app.root,path.rsplit("/",1)[-1]),"application/zip")
             elif re.fullmatch(r"/api/video/[a-f0-9-]{1,64}",path):

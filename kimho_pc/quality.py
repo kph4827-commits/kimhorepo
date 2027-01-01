@@ -45,8 +45,14 @@ def recent(history,budget=8400):
 def goals_for(goal):
     parts=[s.strip(" •-") for s in re.split(r"[;；\n]+|(?<=\s)\d+[.)]\s+",goal) if s.strip(" •-")]
     parts=list(dict.fromkeys(re.sub(r"^\d+[.)]\s*", "", part).strip() for part in parts))
-    if not parts or len(parts)>10:raise ValueError("개선 목표를 줄마다 하나씩 최대 10개 입력하세요.")
-    return [(s,plan_for(s)) for s in parts]
+    if not parts or len(parts)>50:raise ValueError("한 번에 최대 50개 목표를 입력하세요.")
+    if any(len(x)>500 for x in parts) or len(goal)>12000:raise ValueError("한 항목 500자, 전체 12,000자 이내로 입력하세요.")
+    plans=[];invalid=[]
+    for index,s in enumerate(parts,1):
+        try:plans.append((s,plan_for(s)))
+        except ValueError:invalid.append(str(index))
+    if invalid:raise ValueError("개선 대상이 불명확한 항목 번호 "+", ".join(invalid)+" · 채팅, 영상, 스토리 등 대상 기능을 적어 주세요.")
+    return plans
 
 def repeated_answer(answer):
     if "```" in answer:return False

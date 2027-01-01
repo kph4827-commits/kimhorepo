@@ -19,7 +19,8 @@ class QualityTests(unittest.TestCase):
         self.assertEqual(len(goals_for("채팅;영상;스토리;화면;지식;검색")),6)
         self.assertEqual(len(goals_for("채팅;채팅")),1)
         self.assertEqual(len(goals_for(";".join("영상 "+str(i) for i in range(10)))),10)
-        with self.assertRaises(ValueError):goals_for(";".join("영상 "+str(i) for i in range(11)))
+        self.assertEqual(len(goals_for(";".join("영상 "+str(i) for i in range(50)))),50)
+        with self.assertRaises(ValueError):goals_for(";".join("영상 "+str(i) for i in range(51)))
     def test_batch(self):
         with tempfile.TemporaryDirectory() as tmp:
             app=BrowserApp(tmp);app.auto_develop=False;app.runtime.is_alive=Mock(return_value=True)
