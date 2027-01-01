@@ -38,6 +38,7 @@ class TeamTests(unittest.TestCase):
                     sha,changed=team.send(root/str(i),[rows[i]])
                     self.assertTrue(changed)
                     self.assertEqual(sha,git(remote,"rev-parse",team.REF))
+                    self.assertEqual(git(remote,"log","-1","--format=%an",team.REF),"Kimho AI PC")
                 src=git(remote,"show",team.REF+":"+rel)
                 self.assertIn("return 3",src);self.assertIn("return 4",src)
                 with self.assertRaises(team.Conflict):team.send(root/"2",[rows[2]])
@@ -75,3 +76,41 @@ class TeamTests(unittest.TestCase):
         with self.assertRaises(ValueError):handoff.artifact(sha,get)
         job["head_sha"]="d"*64
         self.assertIsNone(handoff.artifact(sha,get))
+
+    def test_verified_fast_fallback(self):
+        from kimho_pc.runtime import MODELS
+        with TemporaryDirectory() as d:
+            engine=LocalRuntime(Path(d));engine.profile="quality"
+            with patch.object(engine,"prepare",return_value=("exe","quality")),patch("kimho_pc.runtime.valid",return_value=True),patch.object(engine,"_boot",side_effect=[TimeoutError(),1234]) as boot:
+                self.assertEqual(engine.start(Mock()),1234)
+                self.assertEqual(boot.call_args.args[1],Path(d)/MODELS["fast"][0])
+                self.assertEqual((engine.active_profile,engine.profile),("fast","quality"))
+
+    def test_publish_all_bound_to_snapshot(self):
+        with TemporaryDirectory() as d:
+            root=Path(d);app=BrowserApp(root)
+            self.addCleanup(app.close)
+            key="20270101-01234567";folder=outbox.path_for(root,key);folder.mkdir(parents=True)
+            row=dict(state="patch",id=key,file="kimho_pc/quality.py",base="a"*64,diff="old")
+            outbox.persist(folder,row)
+            app.saved_changes=[row]
+            w=Mock(branch="kimho-pc-improve/20270101-00001000",base="b"*64)
+            e=Mock(relative="scripts/verify_mp4.py",diff="new")
+            app.activate((w,e,"test"))
+            token=app.state()["bundle"]["token"]
+            with self.assertRaises(RequestError):app.action(dict(action="publish-all",token=token))
+            with self.assertRaises(RequestError):app.action(dict(action="publish-all",confirmed=True,token="stale"))
+            with patch.object(outbox,"save",return_value=dict(id="new")) as save,patch.object(app,"integrate",return_value="ok") as send,patch("kimho_pc.review_cache.forget"):
+                app.action(dict(action="publish-all",confirmed=True,token=token))
+                app.worker.join(5)
+                save.assert_called_once()
+                self.assertEqual([x["id"] for x in send.call_args.args[0]],[key,"new"])
+                self.assertIsNone(app.approval)
+                self.assertFalse(app.busy)
+
+    def test_reject_bypassed_callback(self):
+        with TemporaryDirectory() as d:
+            rel="kimho_pc/research.py";p=Path(d)/rel;p.parent.mkdir()
+            p.write_bytes(b"def search(q, provider=default):\n    return provider(q)\n")
+            with self.assertRaisesRegex(ValueError,"provider"):
+                automatic_candidate(Path(d),rel,1,2,"def search(q, provider=default):\n    return default(q)")

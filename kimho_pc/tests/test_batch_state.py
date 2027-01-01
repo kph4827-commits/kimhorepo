@@ -44,11 +44,11 @@ class BatchTests(unittest.TestCase):
             self.assertEqual(batch_state.load(self.root),([],[],False))
     def test_failed_upload_history(self):
         key="20270101-12345678";folder=outbox.path_for(self.root,key);folder.mkdir(parents=True)
-        row=dict(state="patch",id=key,file="kimho_pc/quality.py",diff="ok")
+        row=dict(state="patch",id=key,file="kimho_pc/quality.py",base="b"*64,diff="ok")
         outbox.persist(folder,row)
         app=self.app()
-        with patch("kimho_pc.outbox.upload",side_effect=RuntimeError("unable to connect")):
-            app.sync_one(key,"ok")
+        with patch("kimho_pc.team.send",side_effect=RuntimeError("unable to connect")):
+            app.integrate([row])
         self.assertEqual(outbox.pending(self.root)[0]["attempts"],1)
         row.update(state="sent",sha="a"*64);outbox.persist(folder,row)
         self.assertEqual(outbox.sent_history(self.root)[0]["sha"],row["sha"])

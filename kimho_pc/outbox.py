@@ -17,7 +17,7 @@ def diagnose(exc):
     if any(x in msg for x in ("authentication","401","username","credential","terminal prompts","cancelled")):return "인증 필요 · GitHub 로그인 버튼에서 Git Credential Manager로 로그인하세요."
     if any(x in msg for x in ("resolve host","connect","timed out","timeout","시간이 초과","ssl","certificate")):return "네트워크 오류 · 인터넷, 프록시, 인증서 설정을 확인하세요."
     if "sha256" in msg or "object format" in msg:return "SHA-256 저장소 지원이 필요합니다. Git for Windows를 업데이트하세요."
-    if "author identity" in msg or "email" in msg:return "Git 작성자 이름과 이메일 설정이 필요합니다."
+    if "author identity" in msg or "auto-detect email" in msg:return "Git 작성자 확인 실패 · 전체 병합으로 앱 작성자 설정을 다시 적용하세요."
     if "non-fast-forward" in msg or "rejected" in msg:return "원격 브랜치가 변경됐습니다. 강제 푸시 없이 로컬 커밋을 유지합니다."
     return "Git 작업 실패 · Git 버전, origin 설정 및 작업 폴더 상태를 확인하세요."
 
@@ -185,14 +185,11 @@ def local_check(root):
     if not git_exe():return lines+["Git 미설치 · 패치로 보관 가능"]
     try:
         lines.append(git(root,"--version",timeout=8))
+        lines.append("커밋 작성자 · Kimho AI PC (앱 전용)")
         repo=managed_repo(root)
         if repo:lines.append("로컬 Git 저장소 확인 · "+repo.name)
         elif (root/"dev-repository.git").exists():lines.append("저장소 손상 또는 설정 오류 · 연결 확인 시 별도 저장소로 복구")
         else:lines.append("첫 연결 전 · 연결 확인 시 저장소 생성")
-        try:
-            for name in ("GIT_AUTHOR_IDENT","GIT_COMMITTER_IDENT"):git(repo or root,"var",name,timeout=8)
-            lines.append("Git 작성자 확인 완료")
-        except RuntimeError:lines.append("Git 이름과 이메일 설정 필요 · 패치로 보관 가능")
     except (ValueError,RuntimeError,OSError) as exc:lines.append(diagnose(exc))
     return lines
 
@@ -246,7 +243,7 @@ def sent_history(root):
             if row["state"]!="sent" or not re.fullmatch(r"[a-f0-9]{64}",row["sha"]) or row["file"] not in ALLOWED_FILES:continue
             result.append(dict(sha=row["sha"],file=row["file"],date=row.get("sent_at") or datetime.fromtimestamp(path.stat().st_mtime,timezone.utc).isoformat()))
         except (ValueError,OSError,KeyError,TypeError):continue
-    return sorted(result,key=lambda x:str(x["date"]),reverse=True)[:10]
+    return sorted(result,key=lambda x:str(x["date"]),reverse=True)[:50]
 
 def backup_all(root):
     import io

@@ -60,6 +60,7 @@ function setMode(next){
 }
 function updateControls(){
   const busy=!state || state.busy || localAction;
+  $("publish-all").disabled=busy||!state?.bundle?.files.length;
   $("backup-all").disabled=busy||!state?.outbox.length;
   $("bulk-plan").disabled=busy;$("goal-file").disabled=busy;
   $("send").disabled=busy || !$("prompt").value.trim();
@@ -177,7 +178,7 @@ function draw(s){
   setText("apply-rule",s.direct_answers?"기본 답변으로 복원":"이 PC 답변에 적용");
   hide("batch",!s.batch.length);setText("batch",s.batch.join("\n\n"));
 
-  setText("version","v"+s.version);setText("engine",s.engine?"로컬 AI 연결됨":"AI 준비 전");$("engine").classList.toggle("ready",s.engine);
+  setText("version","v"+s.version);setText("engine",s.engine?(s.profile==="quality"&&s.active_profile==="fast"?"0.6B 임시 연결":"로컬 AI 연결됨"):"AI 준비 전");$("engine").classList.toggle("ready",s.engine);
   setText("status-text",s.status);$("status-led").classList.toggle("live",s.busy||s.engine);
   hide("progress",!s.busy);
   if(s.progress===null)$("progress").removeAttribute("value");else $("progress").value=s.progress;
@@ -228,7 +229,7 @@ function draw(s){
   }
   if(changed("preview",s.preview)){
     hide("preview",!s.preview);hide("preview-empty",!!s.preview);hide("review-link",!s.preview);
-    if(s.preview){setText("preview-file",s.preview.goal+" · "+s.preview.file+" · "+s.preview.branch+" · 다음 대기 "+s.waiting+"건");setText("diff",s.preview.diff);setText("approve",s.preview.committed?"푸시 재시도":"승인 · 커밋 및 푸시");setText("change-summary",s.preview.file+" · "+(s.preview.committed?"커밋됨, 푸시 필요":"수정안 승인 대기"));}
+    if(s.preview){setText("preview-file",s.preview.goal+" · "+s.preview.file+" · "+s.preview.branch+" · 다음 대기 "+s.waiting+"건");setText("diff",s.preview.diff);setText("change-summary",s.preview.file+" · 검토 대기");}
     else setText("change-summary","검토 대기 중인 변경 없음");
   }
   if(changed("journal",s.journal)){
@@ -237,6 +238,15 @@ function draw(s){
     $("send-errors").disabled=!j.count||j.busy;
     setText("error-status","대기 "+j.count+"건 · "+j.message);
     setText("error-events",j.events.map(e=>[e.utc,e.version,e.area,e.code,e.id].join(" · ")).join("\n")||"대기 기록 없음");
+  }
+  setText("bundle-count","검토 "+s.bundle.reviews.length+"건 · 업로드 대기 "+s.outbox.length+"건");
+  setText("publish-result",s.busy?s.status:s.team);
+  if(changed("bundle",s.bundle.token)){
+    const list=$("bundle-list");list.replaceChildren();
+    for(const item of [...s.bundle.reviews,...s.outbox]){
+      const d=node("details");d.append(node("summary",item.file),node("pre",item.diff,"diff"));list.append(d);
+    }
+    if(!list.children.length)list.append(node("p","전송할 변경이 없습니다."));
   }
   if(changed("sent",s.sent)){
     const sent=$("sent-history");sent.replaceChildren();
@@ -255,8 +265,6 @@ function draw(s){
       const card=node("details",undefined,"note-card");
       card.append(node("summary",(item.automatic?"자동 저장 · ":"")+item.file+" · "+(item.sha?"커밋 "+item.sha.slice(0,12):"Git 패치")+" · "+item.id),node("pre",item.diff,"diff"));
       if(item.reason)card.append(node("p",(item.attempts?"전송 실패 "+item.attempts+"회 · ":"")+item.reason));
-      const btn=node("button","이 변경 GitHub에 올리기","primary");
-      btn.onclick=()=>{if(confirm("검토한 변경을 GitHub 공개 전용 브랜치에 업로드할까요?"))action({action:"sync",id:item.id,diff:item.diff,confirmed:true});};
       const backup=node("button","소스와 패치 ZIP 저장","outline");
       backup.onclick=async()=>{
         try {
@@ -267,7 +275,7 @@ function draw(s){
       };
       const merge=node("button","공유 브랜치에 병합","outline");
       merge.onclick=()=>{if(confirm(item.file+" 변경을 공개 공유 브랜치에 병합하고 빌드할까요?"))action({action:"merge-local",id:item.id,diff:item.diff,confirmed:true});};
-      card.append(backup,btn,merge);list.append(card);
+      card.append(backup,merge);list.append(card);
     }
   }
   setText("github-result",s.github+(s.last_sync?"\n최근 동기화 커밋: "+s.last_sync:""));
@@ -345,7 +353,7 @@ $("save-chat").addEventListener("click",()=>action({action:"save"}));
 $("export-chat").addEventListener("click",()=>{if(!state?.history.length){error("저장할 대화가 없습니다.");return;}const blob=new Blob([state.history.map(m=>(m.role==="user"?"나":"Kimho AI")+"\n"+m.content).join("\n\n")],{type:"text/plain;charset=utf-8"});const url=URL.createObjectURL(blob),a=node("a");a.href=url;a.download="Kimho_AI_chat.txt";a.click();setTimeout(()=>URL.revokeObjectURL(url),3000);});
 $("develop-send").addEventListener("click",async()=>{const goal=$("goal").value.trim();if(!goal){error("개선 목표를 입력하세요.");return;}await action({action:"chat",prompt:goal,mode:"develop",offline:$("offline").checked});});
 $("review-link").addEventListener("click",()=>goPage("develop"));
-$("approve").addEventListener("click",()=>{if(state?.preview&&confirm(state.auto_sync?"검토한 소스를 공개 공유 브랜치에 병합하고 빌드할까요?":"검토한 수정안을 전용 GitHub 개선 브랜치에 커밋·푸시할까요? 자동 병합하지 않습니다."))action({action:"publish",approval:state.preview.id,confirmed:true});});
+$("approve").addEventListener("click",()=>{if(state?.preview&&confirm("이 변경을 공개 공유 브랜치에 병합하고 빌드할까요?"))action({action:"publish",approval:state.preview.id,confirmed:true});});
 $("discard").addEventListener("click",()=>{if(confirm("아직 적용하지 않은 수정안을 폐기할까요?"))action({action:"discard"});});
 $("github-connect").addEventListener("click",()=>action({action:"chat",mode:"auto",prompt:"/github 연결"}));
 $("github-status").addEventListener("click",()=>action({action:"chat",mode:"auto",prompt:"/github 상태"}));
@@ -478,13 +486,30 @@ function drawCatalog(s){
     const a=node("a","전체 변경 보기 ↗");a.target="_blank";a.rel="noopener noreferrer";
     a.href=repoURL+"/commit/"+s.catalog.sha;list.append(a);
   }
-  const log=$("source-log");log.replaceChildren();
-  for(const row of s.catalog.history||[]){
-    const a=node("a",row.slice(0,9)+"  "+row.slice(65));a.target="_blank";a.rel="noopener noreferrer";
-    a.href=repoURL+"/commit/"+row.slice(0,64);log.append(a);
-  }
-  if(!log.children.length)log.append(node("p","지금 동기화를 눌러 최근 변경을 확인하세요."));
+  historyPage=0;drawHistory();
 }
+let historyPage=0;
+function drawHistory(){
+  const c=state.catalog, rows=c.history||[],pages=Math.max(1,Math.ceil(rows.length/5));
+  historyPage=Math.max(0,Math.min(historyPage,pages-1));
+  const log=$("source-log");log.replaceChildren();
+  setText("page-no",(historyPage+1)+" / "+pages);
+  $("older-prev").disabled=!historyPage;$("older-next").disabled=historyPage+1>=pages;
+  for(const row of rows.slice(historyPage*5,historyPage*5+5)){
+    const sha=row.slice(0,64),a=node("a",row.slice(0,9)+"  "+row.slice(65));
+    a.target="_blank";a.rel="noopener noreferrer";a.href=repoURL+"/commit/"+sha;log.append(a);
+    const files=c.touched?.[sha]||[];
+    if(files.length)log.append(node("small",files.join(" · ")));
+  }
+  if(!rows.length)log.append(node("p","지금 동기화를 눌러 최근 커밋을 확인하세요."));
+}
+$("older-prev").onclick=()=>{historyPage--;drawHistory();};
+$("older-next").onclick=()=>{historyPage++;drawHistory();};
+$("publish-all").onclick=()=>{
+  const b=state.bundle;
+  if(b.files.length&&confirm("수정안과 업로드 대기 "+b.files.length+"건을 모두 승인하고 공개 kimho-pc-sync/live 브랜치에 병합할까요?\n"+[...new Set(b.files)].join("\n")))
+    action({action:"publish-all",token:b.token,confirmed:true});
+};
 $("watch-source").onchange=()=>action({action:"watch-source",enabled:$("watch-source").checked});
 $("refresh-source").onclick=()=>action({action:"refresh-source"});
 $("insert-goal").onclick=()=>{

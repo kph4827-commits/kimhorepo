@@ -3,7 +3,7 @@ import ast, difflib, hashlib, re, tempfile, uuid
 from datetime import datetime,timezone
 from pathlib import Path
 from kimho_pc import outbox
-from kimho_pc.devtools import (git,git_blob,BASE_REF,ALLOWED_FILES,managed_repo,
+from kimho_pc.devtools import (git,git_blob,commit_source,BASE_REF,ALLOWED_FILES,managed_repo,
                                workspace_from_base,read_source,source_path,approved_origin)
 REF="refs/heads/kimho-pc-sync/live"
 SHA=re.compile("[0-9a-f]{64}")
@@ -20,7 +20,7 @@ def fetch_latest(root,interactive=False):
     approved_origin(repo)
     ref=REF if git(repo,"ls-remote","--heads","origin",REF,timeout=35,interactive=interactive) else BASE_REF
     local="refs/kimho-fetch/"+uuid.uuid4().hex
-    git(repo,"fetch","--no-write-fetch-head","--no-tags","--depth=5","origin",ref+":"+local,timeout=150,interactive=interactive)
+    git(repo,"fetch","--no-write-fetch-head","--no-tags","--depth=50","origin",ref+":"+local,timeout=150,interactive=interactive)
     base=git(repo,"rev-parse",local)
     git(repo,"update-ref","refs/kimho-cache/latest",base)
     git(repo,"update-ref","-d",local)
@@ -30,12 +30,18 @@ def describe(repo,base):
     from kimho_pc.areas import SECTIONS,TARGETS
     if not SHA.fullmatch(base):raise ValueError("잘못된 커밋")
     paths=set(git(repo,"ls-tree","-r","--name-only",base,"--",*SECTIONS).splitlines())
-    history=git(repo,"log","-5","--format=%H %s",base).splitlines()
+    history=[]; touched={};prefixes=tuple(k+"/" for k in (*SECTIONS,"kimho_pc"))
+    for line in git(repo,"log","-50","--first-parent","--format=@@%H %s","--name-only",base).splitlines():
+        if line.startswith("@@") and SHA.fullmatch(line[2:66]):
+            history.append(line[2:167]);touched[line[2:66]]=[]
+        elif line and history and line.startswith(prefixes):
+            paths_for_commit=touched[history[-1][:64]]
+            if len(paths_for_commit)<8:paths_for_commit.append(line[:180])
     # Compare the actual checked-out revision with its first parent.
     changed=[]
     if len(history)>1:
         changed=git(repo,"diff","--no-renames","--name-only",base+"^",base,"--",*SECTIONS).splitlines()
-    return dict(sha=base,changed=changed[:100],changed_count=len(changed),counts={k:sum(p.startswith(k+"/") for p in paths) for k in SECTIONS},
+    return dict(sha=base,touched=touched,changed=changed[:100],changed_count=len(changed),counts={k:sum(p.startswith(k+"/") for p in paths) for k in SECTIONS},
                 available=[p for p in TARGETS if p in paths],
                 history=[x[:165] for x in history if SHA.fullmatch(x[:64])])
 
@@ -89,9 +95,9 @@ def send(root,records,failed=0):
         if not set(files)<=set(x["file"] for x in records):raise ValueError("범위 오류")
         if files:
             git(w.root,"diff","--cached","--check")
-            git(w.root,"-c","user.name=Kimho AI PC","-c","user.email=kimho-pc@users.noreply.github.com",
-                "commit","--no-gpg-sign","-m",f"Kimho PC sync | saved={len(records)} failed={int(failed)} files={len(files)}",
-                "-m","\n".join(files))
+            label=", ".join(files[:2])+(" 외 "+str(len(files)-2)+"개" if len(files)>2 else "")
+            commit_source(w.root,"Kimho PC · "+label,
+                          f"saved={len(records)} failed={int(failed)} base={w.base}\n"+"\n".join(files))
         sha=git(w.root,"rev-parse","HEAD")
         if files:
             try:git(w.root,"push","--no-follow-tags","--recurse-submodules=no","origin",sha+":"+REF,timeout=150)

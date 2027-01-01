@@ -36,3 +36,9 @@ select{font:inherit;font-size:12px;border:1px solid var(--line);color:var(--prim
 #change-list>*{max-width:100%;overflow-wrap:anywhere;white-space:normal}
 #change-list a{color:var(--accent,#076459)}
 #source-file{min-width:0;max-width:100%}
+#source-log small,#bundle-list summary,#publish-result{overflow-wrap:anywhere}
+#source-log small{color:#526e6a;display:block;margin-bottom:.6rem}
+#bundle-list{max-height:340px;overflow:auto}
+#delivery{border-left:4px solid #147761}
+#delivery details{cursor:pointer}
+#publish-result{margin:8px 0 0;font-size:.88rem}

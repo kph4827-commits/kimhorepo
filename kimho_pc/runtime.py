@@ -153,9 +153,9 @@ def download_with_retry(url,target,size,digest,progress):
         time.sleep(.5)
 
 @contextmanager
-def provisioning_lock(root,progress):
+def provisioning_lock(root,progress,*,name=".prepare.lock",label="AI 준비"):
     # A file lock is released by the OS even after an interrupted process.
-    with (root/".prepare.lock").open("a+b") as f:
+    with (root/name).open("a+b") as f:
         if not f.tell():f.write(b"0");f.flush()
         until=time.monotonic()+180
         while True:
@@ -169,8 +169,8 @@ def provisioning_lock(root,progress):
                     fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
                 break
             except OSError:
-                if time.monotonic()>=until:raise RuntimeError("다른 창에서 AI를 준비 중입니다. 완료 후 다시 시도하세요.")
-                progress("다른 창의 AI 준비 완료 대기",0,1)
+                if time.monotonic()>=until:raise RuntimeError("다른 창의 작업이 진행 중입니다. 완료 후 다시 시도하세요.")
+                progress("다른 창의 "+label+" 완료 대기",0,1)
                 time.sleep(.4)
         try:yield
         finally:
@@ -300,7 +300,7 @@ MODELS={
 
 class LocalRuntime:
     def __init__(self,root):
-        self.root=Path(root);self.process=None;self.port=None;self.profile="fast"
+        self.root=Path(root);self.process=None;self.port=None;self.profile="fast";self.active_profile=None
     def prepare(self,progress,*,offline=False):
         if os.name!="nt":raise RuntimeError("This portable runtime targets Windows 64-bit.")
         # An app-local redistributable avoids requiring an administrator install.
@@ -324,16 +324,24 @@ class LocalRuntime:
         progress("AI 엔진 파일 검증",1,1)
         return exe,model
     def start(self,progress,*,offline=False):
-        self.stop();exe,model=self.prepare(progress,offline=offline)
+        self.stop();self.active_profile=self.profile
+        exe,model=self.prepare(progress,offline=offline)
         try:return self._boot(exe,model,progress,4096 if self.profile=="quality" else 8192,360 if self.profile=="quality" else 180)
         except TimeoutError:
             progress("AI 시작 지연 · 메모리 절약 모드로 재시도",0,1)
+            if self.profile=="quality":
+                filename,_,size,digest=MODELS["fast"]
+                fast=self.root/filename
+                if valid(fast,size,digest):
+                    progress("4B 로딩 지연 · 검증된 0.6B로 이번 세션만 전환",0,1)
+                    self.active_profile="fast"
+                    return self._boot(exe,fast,progress,4096,180)
             return self._boot(exe,model,progress,2048,240)
 
     def _boot(self,exe,model,progress,context,limit):
         with socket.socket() as s:s.bind(("127.0.0.1",0));port=s.getsockname()[1]
         flags=getattr(subprocess,"CREATE_NO_WINDOW",0)
-        log_path=self.root/f"engine-start-{os.getpid()}.log"
+        log_path=self.root/f"engine-start-{os.getpid()}-{context}-{model.stem}.log"
         args=[str(exe),"-m",str(model),"--alias","local","--host","127.0.0.1","--port",str(port),"-c",str(context),"--parallel","1","-t",str(max(1,min(os.cpu_count() or 4,6))),"--reasoning","off"]
         with log_path.open("wb") as log:
             self.process=external_popen(args,cwd=str(exe.parent),stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,creationflags=flags)

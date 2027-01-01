@@ -158,7 +158,7 @@ def research(query,*,technical=False,wiki=lookup_wikipedia,github=github_search,
     # One GitHub search + at most one README; no login/API token.
     try:
         if technical:
-            repos=github_search(query);sources.extend(repos)
+            repos=github(query);sources.extend(repos)
             if not repos:errors.append("공개 MIT 저장소 검색 결과 없음")
             if repos:
                 try:sources.append(readme(repos[0]))

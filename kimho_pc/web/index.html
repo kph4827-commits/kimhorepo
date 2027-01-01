@@ -62,6 +62,12 @@
       <nav class="jump" aria-label="개발 메뉴">
        <button data-jump="projects">소스</button><button data-jump="goals">개발</button><button id="jump-review" data-jump="review">검토</button><button data-jump="queue" id="jump-queue">대기</button><button data-jump="connection">연결</button><button data-jump="sharing">자동화</button><button data-jump="errors">오류</button>
       </nav>
+      <div class="panel" id="delivery">
+       <div class="button-row"><button class="primary" id="publish-all">전체 승인·병합</button><span id="bundle-count"></span></div>
+       <p class="small">검토 중인 수정안과 로컬 업로드 대기를 한 번에 검사하고 공개 공유 브랜치에 전송합니다. 충돌한 묶음은 PC에 남습니다.</p>
+       <details><summary>전송할 변경 보기</summary><div id="bundle-list"></div></details>
+       <p id="publish-result" role="status"></p>
+      </div>
       <div class="panel" id="projects">
        <div class="button-row"><h2>공유 소스</h2><button class="outline" id="refresh-source">지금 동기화</button><span id="source-sha" class="small">온라인 개발 전에 최신 커밋을 읽습니다.</span></div>
        <div class="button-row"><label><input type="checkbox" id="watch-source"> 20초마다 자동 수신 · 전송은 별도 설정</label><span class="small" id="read-notice"></span></div>
@@ -69,17 +75,18 @@
        <div class="button-row"><select aria-label="수정할 파일" id="source-file"><option value="">개선 목표로 파일 자동 선택</option></select><a id="file-link" target="_blank" rel="noopener noreferrer" class="outline link-button" hidden>파일 보기 ↗</a><button class="primary" id="insert-goal">목표에 추가</button><a id="folder-link" target="_blank" rel="noopener noreferrer" class="outline link-button" href="https://github.com/kph4827-commits/kimhorepo/tree/kimho-pc-sync/live">폴더 열기 ↗</a></div>
        <p class="small" id="area-info">폴더와 파일을 고르거나 채팅에서 바로 개선을 요청하세요.</p>
        <div id="last-changes" hidden><h3 id="change-title"></h3><div class="button-row" id="change-list"></div></div>
-       <details><summary>최근 커밋</summary><div id="source-log"></div></details>
+       <div class="button-row"><h3>공유 브랜치 커밋</h3><button id="older-prev" class="outline">이전</button><span id="page-no" class="small"></span><button id="older-next" class="outline">다음</button><a href="https://github.com/kph4827-commits/kimhorepo/commits/kimho-pc-sync/live/" target="_blank" rel="noopener noreferrer">전체 기록 ↗</a></div>
+       <div id="source-log"></div>
       </div>
       <div class="panel" id="sharing"><h2>PC 간 소스 공유</h2>
       <label><input type="checkbox" id="auto-sync"> GitHub 자동 전송 · 공유 브랜치 병합</label>
-      <p class="small">작업마다 최신 소스를 읽고, 새 변경과 건수를 공개 브랜치 kimho-pc-sync/live에 올립니다. 연결이 끊기면 앱 실행 중 75초 간격으로 최대 3회 재전송합니다. 기존 대기 파일은 아래에서 개별 병합하세요. 충돌 시 로컬에 보관합니다.</p>
+      <p class="small">20초 자동 수신을 함께 켭니다. 온라인 자동 개발 중 검사한 변경을 건별로 즉시 공개 브랜치 kimho-pc-sync/live에 올립니다. 연결이 끊기면 앱 실행 중 75초 간격으로 최대 3회 재전송합니다. 기존 대기 파일은 아래에서 개별 병합하세요. 충돌 시 로컬에 보관합니다.</p>
       <label><input type="checkbox" id="auto-launch"> 내 전송분의 Windows 빌드 통과 후 새 EXE 실행</label>
       <p class="small">공유 코드와 AI 수정안이 이 PC에서 실행됩니다. 신뢰하는 공동 작업자만 쓰기 가능한 저장소에서 사용하세요. 이전 EXE는 그대로 보존합니다.</p>
       <div class="result" id="team-status"></div>
       </div><div class="panel" id="goals"><h2>개선 목표</h2><label><input type="checkbox" id="auto-develop" checked> 자동 개발 · 검사 후 내 PC에 바로 저장</label><p class="small">기능개선 명령은 공개 키워드 조사, 소스 수신, 선택 모델 준비와 로컬 저장까지 자동으로 진행합니다. 첫 모델 다운로드는 약 425MB 또는 2.53GB입니다. 내장 답변 규칙만 즉시 적용됩니다. GitHub 전송은 공유 설정을 따릅니다.</p><label><input type="checkbox" id="direct-answers"> 핵심 답변 규칙 적용 · 다음 답변부터 사용</label><p class="small">가능하다는 말만 반복하지 않고 답, 실행 방법, 확인 순서로 설명하도록 요청합니다. 소스와 별도로 저장되며 언제든 해제할 수 있습니다.</p><div id="batch-tools" class="hidden"><pre id="batch-info" class="result"></pre><div class="button-row"><button id="pause-batch" class="outline">현재 항목 후 멈춤</button><button id="resume-batch" class="primary">남은 목표 이어서 실행</button><button id="clear-batch" class="outline">미완료 목록 비우기</button></div></div><p class="small">중단 시 남은 목표와 실패 목록을 PC에 저장합니다. 목표와 현재 코드를 분석해 관련 라이브러리의 공식 문서를 최대 2건 참조합니다. 자동 설치 없이 수정안을 만듭니다.</p><div class="button-row"><button class="outline" id="batch-preset">추천 개선 목표 8개 채우기</button><button class="outline hidden" id="failed-goals">실패 항목만 불러오기</button></div><div class="button-row"><button class="outline" id="bulk-plan">14개 분야 계획 채우기</button><label class="outline">TXT 목록 열기<input class="hidden" type="file" id="goal-file" accept=".txt,text/plain"></label></div><p id="goal-count" class="small">최대 50건 · 항목별 500자 · 전체 12,000자</p><textarea id="goal" maxlength="12000" rows="3" placeholder="한 줄에 하나씩 최대 50개 · 예) 채팅 답변 품질 향상"></textarea><label><input type="checkbox" id="offline"> 로컬 소스만 사용 (웹 조사 및 GitHub 수신 생략)</label><button class="primary" id="develop-send">웹 조사 및 개선안 생성</button></div>
-      <div class="panel" id="review"><h2>검토할 변경</h2><p class="small">미승인 수정안과 개선 목표는 이 PC에 임시 보관됩니다. 다시 열면 원본을 대조한 뒤 검토 목록으로 복원합니다.</p><p id="preview-empty">아직 수정안이 없습니다. 목표를 한 줄에 하나씩 최대 50개 입력하세요.</p><pre id="batch" class="result hidden"></pre><div id="preview" class="hidden"><div class="field-label" id="preview-file"></div><pre id="diff" class="diff"></pre><p class="small">문법과 변경 범위 검사만 통과했습니다. 코드의 실제 동작과 안전성을 확인한 후 승인하세요. 자동 병합하지 않습니다.</p><div class="button-row"><button class="outline" id="local-save">승인 · 로컬에만 저장</button><button class="primary" id="approve">승인 · 커밋 및 푸시</button><button class="outline" id="discard">수정안 폐기</button></div></div></div>
-      <div class="panel" id="queue"><h2>업로드 대기</h2><button class="outline" id="backup-all">전체 대기 소스 ZIP 저장</button><button id="local-check" class="outline">로컬 저장 점검</button><p class="small">인터넷 없이 저장 폴더와 내장 소스를 확인합니다. 결과는 아래 GitHub 연결 및 검증에 표시됩니다.</p><div id="outbox"></div><p class="small">내 PC의 %LOCALAPPDATA%\KimhoAI\outbox에 수정 소스와 패치를 보관합니다. Git과 작성자 정보가 있으면 전용 브랜치에도 커밋합니다.</p></div>
+      <div class="panel" id="review"><h2>검토할 변경</h2><p class="small">미승인 수정안과 개선 목표는 이 PC에 임시 보관됩니다. 다시 열면 원본을 대조한 뒤 검토 목록으로 복원합니다.</p><p id="preview-empty">아직 수정안이 없습니다. 목표를 한 줄에 하나씩 최대 50개 입력하세요.</p><pre id="batch" class="result hidden"></pre><div id="preview" class="hidden"><div class="field-label" id="preview-file"></div><pre id="diff" class="diff"></pre><p class="small">문법과 변경 범위 검사만 통과했습니다. 변경 내용을 확인한 후 이 변경만 병합하거나 상단에서 전체 승인·병합을 선택하세요.</p><div class="button-row"><button class="outline" id="local-save">PC에만 저장</button><button class="primary" id="approve">이 변경만 병합</button><button class="outline" id="discard">수정안 폐기</button></div></div></div>
+      <div class="panel" id="queue"><h2>업로드 대기</h2><button class="outline" id="backup-all">전체 대기 소스 ZIP 저장</button><button id="local-check" class="outline">로컬 저장 점검</button><p class="small">인터넷 없이 저장 폴더와 내장 소스를 확인합니다. 결과는 아래 GitHub 연결 및 검증에 표시됩니다.</p><div id="outbox"></div><p class="small">내 PC의 %LOCALAPPDATA%\KimhoAI\outbox에 수정 소스와 패치를 보관합니다. Git 설치 시 앱 전용 작성자를 사용합니다. 전역 설정은 바꾸지 않습니다.</p></div>
       <div class="panel" id="errors"><h2>오류 기록 · GitHub</h2>
       <p class="small">발생 시간(UTC), 버전, 단계, 코드, 임의 ID만 저장합니다. 원문·경로·대화는 제외됩니다. 전송하면 공개 브랜치에 남습니다.</p>
       <label><input id="share-errors" type="checkbox"> 오류 기록 자동 전송 · 앱 실행 중 5분 간격으로 재시도</label>
