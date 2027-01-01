@@ -2,7 +2,7 @@ name: Kimho AI PC Windows
 on:
   push:
     branches: ['mobile/kimho-ai-s24-*', 'kimho-pc-improve/**', 'kimho-pc-sync/live']
-    paths: ['kimho_pc/**', 'video_engine/**', 'kimho_android/bridge/**', 'kimho_android/tests/**', '.github/workflows/kimho-pc-build.yml']
+    paths: ['examples/**', 'scripts/**', 'kimho_android/**', 'kimho_pc/**', 'video_engine/**', 'kimho_android/bridge/**', 'kimho_android/tests/**', '.github/workflows/kimho-pc-build.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -26,6 +26,8 @@ jobs:
           architecture: x64
       - name: Install free dependencies
         run: python -m pip install -r kimho_pc/requirements.txt
+      - name: Validate all development areas
+        run: python -m compileall -q examples scripts kimho_android/bridge video_engine kimho_pc
       - name: Run pairing and shared conversation tests
         run: python -m unittest discover -s kimho_pc/tests -v
       - name: Run gateway firewall and TLS regression tests
@@ -103,7 +105,6 @@ jobs:
           }
           if (-not (Test-Path $env:KIMHO_SELF_TEST_LOG)) { throw "missing self-test log" }
           if (-not (Select-String -Path $env:KIMHO_SELF_TEST_LOG -SimpleMatch "Packaged MP4 self-test passed" -Quiet)) { throw "self-test completion not verified" }
-          if (-not (Select-String -Path $env:KIMHO_SELF_TEST_LOG -SimpleMatch "Packaged knowledge SQLite self-test passed" -Quiet)) { throw "SQLite knowledge self-test completion not verified" }
           if (-not (Select-String -Path $env:KIMHO_SELF_TEST_LOG -SimpleMatch "Packaged FFmpeg integrity recovery self-test passed" -Quiet)) { throw "FFmpeg integrity recovery not verified" }
           if (-not (Select-String -Path $env:KIMHO_SELF_TEST_LOG -SimpleMatch "Packaged saved conversation self-test passed" -Quiet)) { throw "Conversation storage not verified" }
       - name: Verify packaged desktop UI navigation
@@ -174,7 +175,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  publish-v040:
+  publish-v050:
     if: github.event_name == 'push' && ((github.ref == 'refs/heads/mobile/kimho-ai-s24-20261227' && github.event.head_commit.message == 'Kimho AI PC 0.4.0 shared source sync') || github.ref == 'refs/heads/kimho-pc-sync/live')
     needs: windows-x64
     runs-on: ubuntu-24.04
@@ -190,6 +191,7 @@ jobs:
       - name: Publish tested revision
         shell: bash
         env:
+          COMMIT_TITLE: ${{ github.event.head_commit.message }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
@@ -199,4 +201,7 @@ jobs:
           tag=kimho-ai-pc-v0.4.0
           if [[ "$GITHUB_REF" == refs/heads/kimho-pc-sync/live ]]; then tag="kimho-build-$GITHUB_SHA"; fi
           gh release create "$tag" Kimho_AI_PC.exe SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$tag (Windows x64)" --notes "Unsigned PC test build. Opt-in shared source integration, per-commit build verification, side-by-side startup and local session restore. Revision $GITHUB_SHA" --prerelease
+          if [[ "$GITHUB_REF" == refs/heads/kimho-pc-sync/live && "$COMMIT_TITLE" == "Kimho AI PC 0.5.0 project dashboard" ]]; then
+            gh release create kimho-ai-pc-v0.5.0 Kimho_AI_PC.exe SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Kimho AI PC 0.5.0 (Windows x64)" --notes "Unsigned test build. Four project areas, optional 20-second read sync, commit history and a simpler GitHub tab. Personal notes removed. Revision $GITHUB_SHA" --prerelease
+          fi
           gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json url,assets

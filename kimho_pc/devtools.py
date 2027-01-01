@@ -16,10 +16,10 @@ from pathlib import Path
 ORIGIN="https://github.com/kph4827-commits/kimhorepo.git"
 BASE_REF="refs/heads/mobile/kimho-ai-s24-20261227"
 BRANCH_RE=re.compile(r"kimho-pc-improve/[0-9]{8}-[0-9a-f]{8}\Z")
-ALLOWED_FILES=("kimho_pc/knowledge.py","kimho_pc/quality.py","kimho_pc/web_app.py","kimho_pc/inference.py","kimho_pc/research.py","kimho_pc/github_sync.py","kimho_pc/diagnostics.py","kimho_pc/desktop.py",
+from kimho_pc.areas import TARGETS
+ALLOWED_FILES=(*TARGETS,"kimho_pc/knowledge.py","kimho_pc/quality.py","kimho_pc/web_app.py","kimho_pc/inference.py","kimho_pc/research.py","kimho_pc/github_sync.py","kimho_pc/diagnostics.py","kimho_pc/desktop.py",
                "kimho_pc/tests/test_knowledge.py","kimho_pc/tests/test_recovery_update.py",
-               "kimho_pc/conversations.py","video_engine/camera.py","video_engine/storyboard.py",
-               "video_engine/interpolation.py","video_engine/quality_gate.py")
+               "kimho_pc/conversations.py")
 MAX_SOURCE=120_000
 MAX_SELECTION=2400
 MAX_REPLACEMENT=4000

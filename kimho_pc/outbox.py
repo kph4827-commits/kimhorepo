@@ -63,7 +63,8 @@ def prepare(root,offline=False):
         repo=None;notice=diagnose(exc)
     if repo:
         try:
-            base=git(repo,"rev-parse","--verify","FETCH_HEAD^{commit}")
+            try:base=git(repo,"rev-parse","--verify","refs/kimho-cache/latest^{commit}")
+            except RuntimeError:base=git(repo,"rev-parse","--verify","FETCH_HEAD^{commit}")
             w=workspace_from_base(repo,Path(root)/"dev-worktrees",base)
             w.source="마지막 수신 소스";w.notice=notice;return w
         except Exception:pass

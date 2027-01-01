@@ -32,9 +32,10 @@ def inspect_installation(root, knowledge, *, runtime_check=missing_vc_runtime, v
     except (ImportError,OSError,RuntimeError):
         lines.append("영상 FFmpeg: 검사 불가")
     lines.append(f"저장 공간: {shutil.disk_usage(root).free/1024**3:.1f} GiB 사용 가능")
-    with closing(knowledge.connect()) as con:
-        check = con.execute("PRAGMA quick_check").fetchone()[0]
-        count = con.execute("SELECT count(*) FROM notes").fetchone()[0]
-    lines.append(f"개인 지식 DB: {'정상' if check=='ok' else '점검 필요'} · {count}개 저장")
+    if knowledge is not None:
+        with closing(knowledge.connect()) as con:
+            check = con.execute("PRAGMA quick_check").fetchone()[0]
+            count = con.execute("SELECT count(*) FROM notes").fetchone()[0]
+        lines.append(f"개인 지식 DB: {'정상' if check=='ok' else '점검 필요'} · {count}개 저장")
     lines.append("AI 시작 시 검증된 엔진을 다시 압축 해제합니다. 불일치 모델은 공식 경로에서 다시 확인합니다.")
     return "\n".join(lines)

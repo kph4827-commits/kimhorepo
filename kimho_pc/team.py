@@ -15,14 +15,31 @@ def tip(repo):
     heads={k:v for v,k in (line.split() for line in rows.splitlines()) if SHA.fullmatch(v)}
     return heads[REF] if REF in heads else heads[BASE_REF]
 
-def fresh(root):
+def fetch_latest(root,interactive=False):
     repo=managed_repo(root,create=True)
     approved_origin(repo)
-    ref=REF if git(repo,"ls-remote","--heads","origin",REF,timeout=35) else BASE_REF
+    ref=REF if git(repo,"ls-remote","--heads","origin",REF,timeout=35,interactive=interactive) else BASE_REF
     local="refs/kimho-fetch/"+uuid.uuid4().hex
-    git(repo,"fetch","--no-write-fetch-head","--no-tags","--depth=1","origin",ref+":"+local,timeout=150)
+    git(repo,"fetch","--no-write-fetch-head","--no-tags","--depth=5","origin",ref+":"+local,timeout=150,interactive=interactive)
     base=git(repo,"rev-parse",local)
+    git(repo,"update-ref","refs/kimho-cache/latest",base)
     git(repo,"update-ref","-d",local)
+    return repo,base
+
+def describe(repo,base):
+    from kimho_pc.areas import SECTIONS,TARGETS
+    if not SHA.fullmatch(base):raise ValueError("잘못된 커밋")
+    paths=set(git(repo,"ls-tree","-r","--name-only",base,"--",*SECTIONS).splitlines())
+    history=git(repo,"log","-5","--format=%H %s",base).splitlines()
+    return dict(sha=base,counts={k:sum(p.startswith(k+"/") for p in paths) for k in SECTIONS},
+                available=[p for p in TARGETS if p in paths],
+                history=[x[:165] for x in history if SHA.fullmatch(x[:64])])
+
+def catalog(root):
+    return describe(*fetch_latest(root))
+
+def fresh(root,interactive=False):
+    repo,base=fetch_latest(root,interactive)
     w=workspace_from_base(repo,Path(root)/"dev-worktrees",base)
     w.source="GitHub";return w
 

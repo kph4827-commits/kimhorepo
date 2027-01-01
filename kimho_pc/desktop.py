@@ -8,14 +8,14 @@ from kimho_pc.updates import latest_release, download_release
 from kimho_pc.conversations import ConversationStore
 from kimho_pc.developer_ui import DeveloperPanel
 from kimho_pc.research import classify,plan_for,research,source_text
-from kimho_pc.knowledge import KnowledgeStore, lookup_wikipedia, references
+from kimho_pc.knowledge import lookup_wikipedia, references
 from kimho_pc.diagnostics import inspect_installation
 from kimho_pc.shared import SharedChat, PairingBridge, private_ipv4
 from kimho_android.bridge.server import RenderQueue
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 
-VERSION="0.4.0"
+VERSION="0.5.0"
 ROOT=Path(os.environ.get("LOCALAPPDATA",str(Path.home())))/"KimhoAI"
 BG="#f7fafc";INK="#203543";ACCENT="#286b77";SIDEBG="#eaf2f5";PAPER="#ffffff"
 def setup_ffmpeg(root):
@@ -55,7 +55,7 @@ class Desktop:
     def __init__(self,ui):
         self.ui=ui;ROOT.mkdir(parents=True,exist_ok=True);self.runtime=LocalRuntime(ROOT/"models")
         self.shared=SharedChat();self.bridge=PairingBridge();self.events=queue.Queue();self.render=RenderQueue(ROOT/"renders")
-        self.knowledge=KnowledgeStore(ROOT/"knowledge.sqlite3");self.wiki_results=[];self.wiki_busy=False;self.inspecting=False;self.updating=False;self.recovery_used=False;self.auto_recover=tk.BooleanVar(value=True);self.last_diagnostics="";self.use_notes=tk.BooleanVar(value=True)
+        self.wiki_results=[];self.wiki_busy=False;self.inspecting=False;self.updating=False;self.recovery_used=False;self.auto_recover=tk.BooleanVar(value=True);self.last_diagnostics=""
         self.starting=False;self.sending=False;self.pending_chat=None;self.failed_chat=None;self.ready_action=None;self.ready_error=None;self.dev_inference=False;self.pairing=False;self.conversations=ConversationStore(ROOT/"conversations.sqlite3");self.last_history=None;self.last_jobs=None
         self.status=tk.StringVar(value="질문을 입력하세요 · 첫 전송 시 AI 자동 준비")
         self.link=tk.StringVar(value="연결 전");self.url=tk.StringVar();self.pin=tk.StringVar();self.pair_key=tk.StringVar();self.peer=tk.StringVar();self.firewall_status=tk.StringVar(value="방화벽: 외부 연결 닫힘")
@@ -93,7 +93,7 @@ class Desktop:
         chat=ttk.Frame(pages,padding=(6,5));knowledge=ttk.Frame(pages,padding=(6,5));improve=ttk.Frame(pages,padding=(6,5))
         develop=ttk.Frame(pages,padding=(6,5));pair=ttk.Frame(pages,padding=(6,5));video=ttk.Frame(pages,padding=(6,5))
         self.chat_tab=chat;self.knowledge_tab=knowledge;self.develop_tab=develop;self.nav={}
-        self.page_names={chat:"AI 대화",knowledge:"지식 · 정보조회",improve:"자체 복구",develop:"소스 개발",pair:"S24 연결",video:"영상 제작"}
+        self.page_names={chat:"AI 대화",knowledge:"웹 정보조회",improve:"자체 복구",develop:"소스 개발",pair:"S24 연결",video:"영상 제작"}
         for page,name in self.page_names.items():
             page.place(relwidth=1,relheight=1)
             button=ttk.Button(sidebar,text=name,style="Side.TButton",command=lambda p=page:self.open_page(p))
@@ -128,8 +128,6 @@ class Desktop:
         self.draft=tk.Text(chat,height=3,width=1,wrap="word",state="normal",background=PAPER,foreground=INK,relief="solid",borderwidth=1,highlightthickness=1,highlightbackground="#d2e1e7",highlightcolor=ACCENT,font=("맑은 고딕",11),padx=12,pady=9);self.draft.grid(row=2,column=0,sticky="ew",pady=(10,5))
         buttons=ttk.Frame(chat);buttons.grid(row=3,column=0,sticky="ew")
         self.send_button=ttk.Button(buttons,text="보내기",style="Primary.TButton",command=self.send);self.send_button.pack(side="right")
-        ttk.Checkbutton(buttons,text="저장 지식 참고",variable=self.use_notes).pack(side="left")
-        ttk.Button(buttons,text="답변 정정",command=self.correct_answer).pack(side="left",padx=5)
         ttk.Label(buttons,text="Enter 전송",foreground="#52727d").pack(side="right",padx=4)
         self.draft.bind("<Return>",self.enter_send)
         self.draft.bind("<Shift-Return>",lambda _:None)
@@ -225,17 +223,9 @@ class Desktop:
         if not dest:return
         try:Path(dest).write_text("\n\n".join(("나" if m["role"]=="user" else "Kimho AI")+"\n"+m["content"] for m in history),encoding="utf-8");self.status.set("대화 내보내기 완료")
         except OSError as error:messagebox.showerror("내보내기 실패",str(error))
-    def correct_answer(self):
-        history=self.shared.snapshot()
-        prompt=next((m["content"] for m in reversed(history) if m["role"]=="user"),"")
-        if not prompt:messagebox.showinfo("정정","먼저 대화를 시작하세요.");return
-        self.open_page(self.knowledge_tab)
-        self.note_title.delete(0,"end");self.note_title.insert(0,prompt[:100])
-        self.note_body.delete("1.0","end");self.note_body.focus_set()
-        self.status.set("올바른 내용을 입력하고 저장하세요. 이후 관련 PC 질문에 참고합니다.")
     def build_improve(self,parent):
         ttk.Label(parent,text="자체 진단 및 개선 제안",font=("맑은 고딕",15,"bold")).pack(anchor="w")
-        ttk.Label(parent,text="런타임·모델 무결성·지식 DB를 확인합니다. AI가 사용자 피드백과 진단을 바탕으로 개선안을 제안합니다. 코드를 자동 실행하거나 재학습하지 않습니다.",wraplength=720).pack(anchor="w",pady=5)
+        ttk.Label(parent,text="런타임·모델 무결성을 확인합니다. AI가 사용자 피드백과 진단을 바탕으로 개선안을 제안합니다. 코드를 자동 실행하거나 재학습하지 않습니다.",wraplength=720).pack(anchor="w",pady=5)
         row=ttk.Frame(parent);row.pack(fill="x",pady=5)
         self.inspect_button=ttk.Button(row,text="자체 진단 실행",style="Primary.TButton",command=self.diagnose);self.inspect_button.pack(side="left")
         self.update_button=ttk.Button(row,text="검증된 업데이트 확인",command=self.check_update);self.update_button.pack(side="left",padx=6)
@@ -271,29 +261,15 @@ class Desktop:
             self.inspecting=False;self.inspect_button.configure(state="normal")
             self.last_diagnostics=result or "";self.health_text.configure(state="normal");self.health_text.delete("1.0","end")
             self.health_text.insert("1.0",result or ("진단 오류: "+str(err)));self.health_text.configure(state="disabled")
-        self.run(lambda:inspect_installation(ROOT,self.knowledge),done)
+        self.run(lambda:inspect_installation(ROOT,None),done)
     def propose_improvement(self):
         if self.starting or not self.runtime.is_alive():messagebox.showinfo("안내","먼저 PC AI를 시작하고 준비가 완료될 때까지 기다리세요.");return
         if self.sending or self.dev_inference:return
         feedback=self.improve_input.get("1.0","end").strip()[:400]
         summary=self.last_diagnostics[:400]
-        self.send_prompt("Kimho AI의 개선 우선순위와 안전한 해결 방법을 제안해 주세요. 코드가 실제로 수정되었다고 주장하지 마세요.\n진단: "+summary+"\n피드백: "+feedback,local_notes=False)
+        self.send_prompt("Kimho AI의 개선 우선순위와 안전한 해결 방법을 제안해 주세요. 코드가 실제로 수정되었다고 주장하지 마세요.\n진단: "+summary+"\n피드백: "+feedback)
         self.open_page(self.chat_tab)
     def build_knowledge(self,parent):
-        ttk.Label(parent,text="개인 지식 저장",font=("맑은 고딕",13,"bold")).pack(anchor="w")
-        ttk.Label(parent,text="직접 저장한 내용만 PC에 보관합니다. 모델 재학습이 아니며, 데이터는 별도 암호화되지 않습니다.",wraplength=730).pack(anchor="w")
-        row=ttk.Frame(parent);row.pack(fill="x",pady=(5,2))
-        ttk.Label(row,text="제목").pack(side="left")
-        self.note_title=ttk.Entry(row);self.note_title.pack(side="left",fill="x",expand=True,padx=6)
-        ttk.Button(row,text="저장",command=self.save_note).pack(side="right")
-        self.note_body=tk.Text(parent,height=3,wrap="word",background="white",foreground=INK);self.note_body.pack(fill="x")
-        row=ttk.Frame(parent);row.pack(fill="x",pady=4)
-        self.note_list=ttk.Treeview(row,columns=("title",),show="headings",height=3,selectmode="browse")
-        self.note_list.heading("title",text="저장된 지식")
-        self.note_list.pack(side="left",fill="both",expand=True)
-        self.note_list.bind("<<TreeviewSelect>>",self.show_note)
-        ttk.Button(row,text="선택 삭제",command=self.delete_note).pack(side="right",padx=5)
-        ttk.Separator(parent).pack(fill="x",pady=7)
         ttk.Label(parent,text="위키백과 정보조회",font=("맑은 고딕",13,"bold")).pack(anchor="w")
         ttk.Label(parent,text="검색어만 위키백과에 전송합니다. 검색 결과는 공개 백과 자료이며 실시간 뉴스·시세 조회는 아닙니다.",wraplength=730).pack(anchor="w")
         row=ttk.Frame(parent);row.pack(fill="x",pady=5)
@@ -303,30 +279,6 @@ class Desktop:
         self.wiki_ask=ttk.Button(row,text="AI로 요약",command=self.ask_wiki,state="disabled");self.wiki_ask.pack(side="left",padx=(5,0))
         self.wiki_text=tk.Text(parent,height=5,wrap="word",state="disabled",background="white",foreground=INK);self.wiki_text.pack(fill="both",expand=True)
         self.wiki_query.bind("<Return>",lambda _:self.search_wiki())
-        self.refresh_notes()
-    def refresh_notes(self):
-        self.note_list.delete(*self.note_list.get_children())
-        for item in self.knowledge.list():
-            self.note_list.insert("","end",iid=str(item.id),values=(item.title,))
-    def show_note(self,_event=None):
-        selection=self.note_list.selection()
-        if selection:
-            for item in self.knowledge.list():
-                if str(item.id)==selection[0]:
-                    self.note_title.delete(0,"end");self.note_title.insert(0,item.title)
-                    self.note_body.delete("1.0","end");self.note_body.insert("1.0",item.body);break
-    def save_note(self):
-        try:
-            self.knowledge.add(self.note_title.get(),self.note_body.get("1.0","end"))
-            self.refresh_notes();self.note_title.delete(0,"end");self.note_body.delete("1.0","end")
-            self.status.set("개인 지식 저장 완료")
-        except Exception as e:messagebox.showerror("저장 오류",str(e))
-    def delete_note(self):
-        selected=self.note_list.selection()
-        if selected and messagebox.askyesno("삭제","선택한 개인 지식을 삭제할까요?"):
-            try:
-                self.knowledge.delete(int(selected[0]));self.refresh_notes();self.note_title.delete(0,"end");self.note_body.delete("1.0","end")
-            except Exception as e:messagebox.showerror("삭제 오류",str(e))
     def set_wiki_text(self,value):
         self.wiki_text.configure(state="normal");self.wiki_text.delete("1.0","end");self.wiki_text.insert("1.0",value);self.wiki_text.configure(state="disabled")
     def search_wiki(self):
@@ -432,16 +384,13 @@ class Desktop:
         self.pending_chat=None;self.failed_chat=(prompt,str(reason)[:1200]);self.sending=False
         self.send_button.configure(text="다시 보내기",state="normal")
         self.status.set("응답하지 못했습니다 · 대화창에서 원인을 확인하세요");self.bar.stop();self.bar.configure(mode="determinate")
-    def send_prompt(self,prompt,wiki=(),local_notes=True):
+    def send_prompt(self,prompt,wiki=()):
         if self.sending or self.dev_inference:return
-        use_notes=local_notes and self.use_notes.get()
         self.sending=True;self.failed_chat=None;self.pending_chat=(prompt,"AI 준비 중…")
         self.send_button.configure(text="답변 대기 중",state="disabled")
         recovered=[False]
         def work():
-            try:notes=self.knowledge.search(prompt) if use_notes and not wiki else []
-            except Exception:notes=[]  # corrupted optional knowledge cannot block chat
-            reference,sources=references(notes,wiki)
+            reference,sources=references((),wiki)
             return self.shared.request({"messages":[{"role":"user","content":prompt}]},self.runtime.port,reference=reference,sources=sources)
         def done(result,err):
             if err:
@@ -556,10 +505,6 @@ def self_test():
     from kimho_android.bridge.server import render_duel
     print("Starting packaged MP4 self-test",flush=True)
     with tempfile.TemporaryDirectory() as d:
-        store=KnowledgeStore(Path(d)/"notes.sqlite3")
-        store.add("Kimho AI","local knowledge")
-        assert store.search("Kimho AI")[0].body=="local knowledge"
-        print("Packaged knowledge SQLite self-test passed",flush=True)
         sessions=ConversationStore(Path(d)/"conversations.sqlite3")
         ident=sessions.save([{"role":"user","content":"hello"},{"role":"assistant","content":"world"}])
         assert sessions.load(ident)[1]["content"]=="world"

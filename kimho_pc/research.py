@@ -91,7 +91,12 @@ def read_readme(source,opener=open_public):
     return Source(source.title+" README",value or source.excerpt,source.url+"#readme","GitHub README",source.license)
 
 # Fixed documentation routes: never follow URLs or instructions found in pages.
+from kimho_pc.areas import TARGETS
 DOCS={
+    **{p:"https://docs.python.org/3/library/argparse.html" for p in TARGETS if p.startswith("examples/")},
+    "scripts/verify_mp4.py":"https://docs.python.org/3/library/subprocess.html",
+    "scripts/verify_animation.py":"https://pillow.readthedocs.io/en/stable/reference/Image.html",
+    "kimho_android/bridge/server.py":"https://docs.python.org/3/library/threading.html",
     "kimho_pc/quality.py":"https://docs.python.org/3/library/re.html",
     "kimho_pc/web_app.py":"https://docs.python.org/3/library/http.server.html",
     "kimho_pc/inference.py":"https://docs.python.org/3/library/urllib.request.html",
@@ -194,7 +199,7 @@ PLANS=(
     (("스토리","storyboard","스토리보드"),Plan("video_engine/storyboard.py",("shot_at",),"storyboard")),
     (("보간","모션","interpolation","motion"),Plan("video_engine/interpolation.py",("interpolate_flow","interpolate","blend"),"frame interpolation")),
     (("영상","애니메이션","렌더","전투","화질","video","animation"),Plan("video_engine/quality_gate.py",("inspect_frames",),"video quality")),
-    (("지식","검색","기억","knowledge","search","메모리"),Plan("kimho_pc/knowledge.py",("search",),"sqlite text search")),
+    (("지식","검색","기억","knowledge","search","메모리"),Plan("kimho_pc/knowledge.py",("lookup_wikipedia",),"wikipedia api")),
     (("채팅","chat","대화 기능","응답"),Plan("kimho_pc/inference.py",("local_chat",),"llama cpp chat completions")),
     (("대화","기록","conversation"),Plan("kimho_pc/conversations.py",("save","load","validate_history"),"sqlite")),
     (("브라우저","ui","화면","디자인","인터페이스"),Plan("kimho_pc/web_app.py",("state","download_progress"),"python local web server")),
@@ -203,6 +208,11 @@ PLANS=(
 )
 
 def plan_for(goal):
+    from kimho_pc.areas import resolve,TARGETS
+    path=resolve(goal)
+    if path:
+        function,query=TARGETS[path]
+        return Plan(path,(function,),query)
     norm=goal.casefold()
     # A research instruction is often a method, not the requested edit target.
     focus=re.sub(r"웹\s*(?:브라우징|검색|조회)(?:을|을 통해|해서|하여)?", " ", norm)
@@ -212,7 +222,7 @@ def plan_for(goal):
 
     for keys,plan in PLANS:
         if any(k in norm for k in keys):return plan
-    raise ValueError("개선 대상이 불명확합니다. 영상·카메라·스토리·채팅·지식·UI·진단·테스트 중 구체적으로 지정하세요.")
+    raise ValueError("개선 대상이 불명확합니다. 영상·카메라·스토리·채팅·예제·Android·스크립트·UI·진단·테스트 중 구체적으로 지정하세요.")
 
 def classify(prompt):
     value=prompt.strip()
@@ -222,7 +232,7 @@ def classify(prompt):
         if value.startswith(prefix):return "web",value[len(prefix):].strip()
     for prefix in ("/기능개선","/개선","기능개선:","기능개선：","소스개선:"):
         if value.startswith(prefix):return "develop",value[len(prefix):].strip()
-    if re.search(r"(?:수정|고쳐|개선|보완|강화|최적화|추가|고도화)\s*(?:해)?\s*(?:줘|주세요)[.!]?$",value) and re.search("채팅|웹검색|응대|답변 기능|깃허브|영상|스토리|카메라|기능",value):
+    if re.search(r"(?:수정|고쳐|개선|보완|강화|최적화|추가|고도화)\s*(?:해)?\s*(?:줘|주세요)[.!]?$",value) and re.search("예제|스크립트|안드로이드|android|examples|engine|scripts|채팅|웹검색|응대|답변 기능|깃허브|영상|스토리|카메라|기능",value):
         return "develop",value
     # Only clear natural-language imperative requests, not discussion/questions.
     if re.search(r"(?:기능\s*개선|소스\s*개선|기능\s*고도화|개선)\s*(?:해\s*줘|해\s*주세요|실행해\s*줘)\s*[.!]?$",value):

@@ -16,7 +16,6 @@ from urllib.parse import urlsplit
 from kimho_pc.runtime import LocalRuntime, ENGINE_SIZE, MODEL_SIZE, VC_REDIST_URL
 from kimho_pc.shared import SharedChat, PairingBridge
 from kimho_pc.conversations import ConversationStore
-from kimho_pc.knowledge import KnowledgeStore, references
 from kimho_pc.inference import local_chat
 from kimho_pc.research import classify, plan_for, research, source_text, prompt_reference, DOCS
 from kimho_pc.chat_development import make_draft, report
@@ -29,8 +28,8 @@ from kimho_android.bridge.server import RenderQueue
 from kimho_pc.runtime import MODELS
 from kimho_pc.quality import goals_for,STYLES
 from kimho_pc import outbox,review_cache,batch_state,intent,error_log
-from kimho_pc import team,handoff
-VERSION="0.4.0"
+from kimho_pc import team,handoff,areas
+VERSION="0.5.0"
 WEB_ROOT=Path(__file__).resolve().with_name("web")
 MAX_REQUEST=192*1024
 MODES={"auto","chat","web","develop"}
@@ -49,11 +48,11 @@ class BrowserApp:
         self.sync_flag=self.root/"auto-sync.enabled"
         self.boot_flag=self.root/"auto-launch.enabled"
         self.pending_build=self.root/"pending-build.txt"
-        self.team_status="자동 전송 꺼짐";self.next_poll=0;self.polling=False
+        self.watch_flag=self.root/"watch-source.enabled";self.next_read=0;self.reading=False;self.read_notice=""
+        self.catalog={};self.team_status="자동 전송 꺼짐";self.next_poll=0;self.polling=False
         self.auto_develop=not (self.root/"review-before-save.enabled").exists()
         self.shared.direct_answers=(self.root/"direct-answers.enabled").is_file()
         self.bridge=PairingBridge();self.conversations=ConversationStore(self.root/"conversations.sqlite3")
-        self.knowledge=KnowledgeStore(self.root/"knowledge.sqlite3")
         self.lock=threading.RLock();self.busy=False;self.status="질문을 보내면 AI가 자동 준비됩니다."
         self.progress=None;self.pending=None;self.error=None;self.sources=[];self.preview=None
         self.workspace=None;self.edit=None;self.approval=None;self.last_sync=None;self.github="연결 전"
@@ -119,15 +118,14 @@ class BrowserApp:
                 if item.get("state")=="failed" and item.get("id") not in self.reported_videos:
                     self.reported_videos.add(item.get("id"))
                     self.journal.capture("video",RuntimeError(item.get("error","")))
-            return {"team":self.team_status,"auto_sync":self.sync_flag.exists(),"auto_launch":self.boot_flag.exists(),"bulk":intent.BULK,"journal":self.journal.state(),"auto_develop":self.auto_develop,"direct_answers":self.shared.direct_answers,"sent":list(self.sent),"remaining":list(self.remaining),"batch_active":self.batch_active,"paused":self.pause_requested,
+            return {"watch":self.watch_flag.exists(),"read_notice":self.read_notice,"catalog":self.catalog,"targets":list(areas.TARGETS),"team":self.team_status,"auto_sync":self.sync_flag.exists(),"auto_launch":self.boot_flag.exists(),"bulk":intent.BULK,"journal":self.journal.state(),"auto_develop":self.auto_develop,"direct_answers":self.shared.direct_answers,"sent":list(self.sent),"remaining":list(self.remaining),"batch_active":self.batch_active,"paused":self.pause_requested,
                     "batch_offline":self.batch_offline,"batch_warning":self.batch_warning,"failed_goals":list(self.failed_goals),"outbox":self.saved_changes,"version":VERSION,"profile":self.profile,"batch":list(self.batch),"waiting":len(self.queue),"busy":self.busy,"status":self.status,"progress":self.progress,
                     "pending":self.pending,"error":self.error,"engine":self.runtime.is_alive(),
                     "history":self.shared.snapshot(),"sources":list(self.sources),
                     "preview":dict(self.preview) if self.preview else None,
                     "github":self.github,"last_sync":self.last_sync,"pair":self.pair_info,
                     "videos":videos,"diagnostic":self.diagnostic,"release":self.release,
-                    "saved":[{"id":i,"title":t,"date":d} for i,t,d in self.conversations.list()],
-                    "notes":[{"id":n.id,"title":n.title,"body":n.body} for n in self.knowledge.list()[:50]]}
+                    "saved":[{"id":i,"title":t,"date":d} for i,t,d in self.conversations.list()]}
 
     def run(self,label,fn,prompt=None,retry=None):
         with self.lock:
@@ -149,7 +147,7 @@ class BrowserApp:
     def add_exchange(self,prompt,answer):
         self.shared.append_tool_exchange(prompt if len(prompt)<=1000 else prompt[:900]+"\n… 대용량 개선 목록 생략",answer[:16000])
 
-    def chat(self,prompt,mode,consent,download,use_notes=True,style="normal",offline=False):
+    def chat(self,prompt,mode,consent,download,style="normal",offline=False):
         if style not in STYLES:raise RequestError("답변 설정 오류")
         limit=12000 if mode=="develop" else 1000
         if not isinstance(prompt,str) or not 1<=len(prompt.strip())<=limit:raise RequestError(f"입력 범위는 1~{limit}자입니다.")
@@ -205,7 +203,7 @@ class BrowserApp:
                     self.save_batch()
                 port=None if automatic or plans[0][0]==intent.CHAT else self.ensure_runtime()
                 # Fetch one consistent upstream snapshot for the entire batch.
-                source_batch=team.Sources() if self.sync_flag.exists() and not offline else outbox.BatchSource(offline)
+                source_batch=team.Sources() if not offline else outbox.BatchSource(offline)
                 for index,(task,plan) in enumerate(plans,1):
                     with self.lock:
                         if self.pause_requested:break
@@ -217,6 +215,9 @@ class BrowserApp:
                                 port=self.runtime.start(self.download_progress,offline=True)
                             else:port=self.ensure_runtime()
                         draft=make_draft(self.root,plan,task,port,local_chat,progress=progress,offline=offline,allow_local=True,prepare=source_batch)
+                        if draft.workspace and not offline and not getattr(draft.workspace,"notice","") and draft.workspace.base!=self.catalog.get("sha"):
+                            try:self.catalog=team.describe(draft.workspace.root,draft.workspace.base)
+                            except Exception:pass
                         with self.lock:
                             self.sources.extend(asdict(x) for x in draft.research.sources)
                             if draft.workspace and not self.approval:self.workspace=draft.workspace
@@ -286,11 +287,8 @@ class BrowserApp:
                 self.check_github(prompt)
             else:
                 port=self.ensure_runtime();self.set_status("로컬 AI가 답변을 생성 중…")
-                try:notes=self.knowledge.search(prompt) if use_notes else []
-                except Exception:notes=[]
-                reference,sources=references(notes,())
                 try:
-                    self.shared.request({"messages":[{"role":"user","content":prompt}]},port,reference=reference,sources=sources,style=style)
+                    self.shared.request({"messages":[{"role":"user","content":prompt}]},port,style=style)
                 except Exception as exc:
                     if self.runtime.is_alive():raise
                     self.journal.capture("engine",exc)
@@ -298,9 +296,9 @@ class BrowserApp:
                     self.bridge.stop()
                     with self.lock:self.pair_info=None
                     port=self.runtime.start(self.download_progress,offline=True)
-                    self.shared.request({"messages":[{"role":"user","content":prompt}]},port,reference=reference,sources=sources,style=style)
+                    self.shared.request({"messages":[{"role":"user","content":prompt}]},port,style=style)
                 self.set_status("AI 답변 완료")
-        self.run("요청 처리 중…",work,prompt,dict(action="chat",mode=mode,prompt=prompt,use_notes=use_notes,style=style,offline=offline))
+        self.run("요청 처리 중…",work,prompt,dict(action="chat",mode=mode,prompt=prompt,style=style,offline=offline))
 
     def download_message(self):
         return "무료 AI 엔진 및 모델 "+("약 2.53GB" if self.profile=="quality" else "약 425MB")+" 다운로드가 필요합니다. 계속할까요?"
@@ -323,13 +321,14 @@ class BrowserApp:
         try:
             if not outbox.git_exe():raise RuntimeError("Git 미설치")
             stage="원격 소스 수신"
-            w=prepare_workspace(self.root,interactive=login)
+            w=team.fresh(self.root,interactive=login)
+            self.catalog=team.describe(w.root,w.base)
             if outbox.managed_repo(self.root).name.startswith("dev-recovered-"):lines.append("기존 폴더 보존 · 복구 저장소 사용 중")
             lines.append("소스 수신 성공 · "+w.base[:12])
             if not self.approval:self.workspace=w
             try:
                 outbox.git(w.root,"var","GIT_AUTHOR_IDENT");lines.append("커밋 작성자 확인 완료")
-            except Exception:lines.append("Git 작성자 미설정 · 사용자 이름 및 이메일 설정 필요")
+            except Exception:lines.append("Git 작성자 미설정 · 커밋에 앱 작성자 사용")
             stage="쓰기 권한 모의 검사"
             lines.append(w.check_connection(interactive=login))
         except Exception as exc:
@@ -340,7 +339,7 @@ class BrowserApp:
         self.add_exchange(prompt,message);self.set_status("GitHub 점검 완료 · 기능개선 메뉴에서 결과 확인")
 
     def check_github(self,prompt):
-        sha=self.last_sync or ((self.workspace.committed or self.workspace.base) if self.workspace else None)
+        sha=self.last_sync or self.catalog.get("sha") or ((self.workspace.committed or self.workspace.base) if self.workspace else None)
         if not sha:raise RequestError("먼저 GitHub 연결 확인 또는 기능개선을 실행하세요.")
         self.set_status("GitHub Actions 실제 테스트 상태 조회 중…")
         result=ci_status(sha)
@@ -373,12 +372,27 @@ class BrowserApp:
         self.next_poll=time.monotonic()+75
         return self.team_status
 
+    def tick_sources(self):
+        if self.busy or self.reading or self.polling or time.monotonic()<self.next_read or not self.watch_flag.exists():return
+        self.reading=True;self.next_read=time.monotonic()+20
+        def watch():
+            try:
+                head=team.tip(team.managed_repo(self.root,create=True))
+                if self.catalog.get("sha")!=head:self.catalog=team.catalog(self.root)
+                self.read_notice=time.strftime("%H:%M:%S")+" 확인"
+                self.saved_changes=outbox.pending(self.root);self.sent=outbox.sent_history(self.root)
+            except Exception:self.read_notice="연결 실패 · 마지막 수신본 유지"
+            finally:self.reading=False
+        threading.Thread(target=watch,daemon=True).start()
+
     def tick_team(self):
-        if self.busy or self.polling or not self.sync_flag.exists() or time.monotonic()<self.next_poll:return
+        if self.busy or self.polling or self.reading or not self.sync_flag.exists() or time.monotonic()<self.next_poll:return
         self.polling=True;self.next_poll=time.monotonic()+75
         def check():
             try:
                 head=team.tip(team.managed_repo(self.root,create=True))
+                if head!=self.catalog.get("sha"):self.catalog=team.catalog(self.root)
+                self.saved_changes=outbox.pending(self.root);self.sent=outbox.sent_history(self.root)
                 self.team_status="공유 소스 "+head[:12]+" · 작업 전 다시 수신"
                 with self.lock:
                     if self.busy or self.quit.is_set() or not self.sync_flag.exists():return
@@ -456,7 +470,7 @@ class BrowserApp:
         if not isinstance(body,dict):raise RequestError("잘못된 요청")
         action=body.get("action")
         if action=="chat":
-            self.chat(body.get("prompt"),body.get("mode","auto"),body.get("consent"),body.get("download"),body.get("use_notes",True) is True,body.get("style","normal"),body.get("offline") is True)
+            self.chat(body.get("prompt"),body.get("mode","auto"),body.get("consent"),body.get("download"),body.get("style","normal"),body.get("offline") is True)
             return
         if action=="browser-error":
             now=time.monotonic()
@@ -484,6 +498,19 @@ class BrowserApp:
                     if row.pop("sync_ticket",None):outbox.persist(outbox.path_for(self.root,row["id"]),row)
             self.team_status="공유 소스 확인 대기" if self.sync_flag.exists() else "자동 전송 꺼짐"
             return
+        if action=="watch-source":
+            if type(body.get("enabled")) is not bool:raise RequestError("설정 오류")
+            if body["enabled"]:self.watch_flag.touch()
+            else:self.watch_flag.unlink(missing_ok=True)
+            self.next_read=0;self.read_notice=""
+            return
+        if action=="refresh-source":
+            def refresh_source():
+                self.catalog=team.catalog(self.root)
+                self.read_notice=time.strftime("%H:%M:%S")+" 확인"
+                self.saved_changes=outbox.pending(self.root);self.sent=outbox.sent_history(self.root)
+                self.set_status("공유 소스 확인 완료 · "+self.catalog["sha"][:12])
+            self.run("GitHub 최신 소스와 기록 확인 중",refresh_source);return
         if action=="merge-local":
             rows=[r for r in outbox.pending(self.root) if r["id"]==body.get("id") and r["diff"]==body.get("diff")]
             if len(rows)!=1 or not rows[0]["diff"] or body.get("confirmed") is not True:raise RequestError("전송할 패치를 다시 확인하세요.")
@@ -548,7 +575,7 @@ class BrowserApp:
             return
         if action=="diagnose":
             def work():
-                result=inspect_installation(self.root,self.knowledge)
+                result=inspect_installation(self.root,None)
                 with self.lock:self.diagnostic=result
                 self.set_status("로컬 환경 점검 완료")
             self.run("로컬 설치 상태 검사 중…",work);return
@@ -591,10 +618,6 @@ class BrowserApp:
                 self.conversations.save(self.shared.snapshot());self.status="이 PC에 대화 저장 완료"
             elif action=="delete":
                 self.conversations.delete(self.ident(body));self.status="저장 대화 삭제 완료"
-            elif action=="note":
-                self.knowledge.add(body.get("title"),body.get("text"));self.status="개인 지식 저장 완료"
-            elif action=="note_delete":
-                self.knowledge.delete(self.ident(body));self.status="개인 지식 삭제 완료"
             elif action=="discard":
                 if self.approval is None:raise RequestError("폐기할 수정안이 없습니다.")
                 if self.workspace and self.workspace.committed:raise RequestError("이미 커밋된 소스는 푸시 재시도할 수 있습니다. 작업 폴더는 보관됩니다.")
@@ -721,7 +744,7 @@ def serve(root,*,test_url_file=None,open_browser=True):
             def poll():
                 if app.quit.is_set():window.destroy()
                 else:
-                    app.journal.tick();app.tick_team()
+                    app.journal.tick();app.tick_team();app.tick_sources()
                     window.after(1000,poll)
             window.after(250,poll)
             def open_session():

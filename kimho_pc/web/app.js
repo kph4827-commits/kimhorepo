@@ -9,7 +9,7 @@ const token = sessionStorage.getItem("kimho-session") || "";
 let state = null, mode = "auto", activePage = "chat", inFlight = "", pollBusy = false, videoUrl = null;
 let localAction = false, stopped = false;
 const rendered = new Map();
-const titles = {chat:"AI 대화", develop:"기능개선 · GitHub",knowledge:"개인 지식",pair:"S24 연결",video:"영상 제작",settings:"상태 · 설정"};
+const titles = {chat:"AI 대화", develop:"기능개선 · GitHub",pair:"S24 연결",video:"영상 제작",settings:"상태 · 설정"};
 function node(tag, text, cls) {
   const el = document.createElement(tag);
   if (text !== undefined) el.textContent = text;
@@ -66,7 +66,7 @@ function updateControls(){
   $("send").textContent=state?.busy?"처리 중…":"보내기 ↑";
   $("start-ai").disabled=busy || !!state?.engine;
   $("start-ai").textContent=state?.engine?"AI 준비 완료":"AI 준비";
-  ["failed-goals","batch-preset","local-check","login","local-save","new-chat","save-chat","develop-send","github-connect","github-status","note-save","pair-connect","pair-stop","diagnose","update","quit","approve","discard"].forEach(id=>$(id).disabled=busy);
+  ["failed-goals","batch-preset","local-check","login","local-save","new-chat","save-chat","develop-send","github-connect","github-status","refresh-source","pair-connect","pair-stop","diagnose","update","quit","approve","discard"].forEach(id=>$(id).disabled=busy);
   document.querySelectorAll(".video-create").forEach(b=>b.disabled=busy);
 }
 function inlineStatus(s){
@@ -142,6 +142,10 @@ function allowedLink(value){
 }
 function draw(s){
   state=s;
+  $("watch-source").checked=s.watch;setText("read-notice",s.read_notice);
+  setText("jump-queue","대기 "+s.outbox.length);
+  setText("jump-review","검토 "+(s.waiting+Number(Boolean(s.preview))));
+  if(changed("catalog",[s.catalog,s.targets]))drawCatalog(s);
   $("auto-sync").checked=s.auto_sync;$("auto-sync").disabled=s.busy;
   $("auto-launch").checked=s.auto_launch;$("auto-launch").disabled=s.busy||!s.auto_sync;
   setText("team-status",s.team);
@@ -279,14 +283,6 @@ function draw(s){
       row.append(open,del);$("saved-list").append(row);
     }
   }
-  if(changed("notes",s.notes)){
-    $("note-list").replaceChildren();
-    for(const item of s.notes){
-      const card=node("div",undefined,"note-card"),del=node("button","삭제","outline");
-      del.addEventListener("click",()=>{if(confirm("이 지식 기록을 삭제할까요?"))action({action:"note_delete",id:item.id});});
-      card.append(node("h3",item.title),node("p",item.body),del);$("note-list").append(card);
-    }
-  }
   if(changed("videos",s.videos)){
     $("video-list").replaceChildren();
     for(const item of [...s.videos].reverse()){
@@ -322,7 +318,7 @@ async function refresh(){
 async function submitPrompt(){
   const prompt=$("prompt").value.trim();if(!prompt||state?.busy||localAction)return;
   inFlight=prompt;
-  if(await action({action:"chat",prompt,mode,offline:$("offline").checked,style:$("style").value,use_notes:$("use-notes").checked})){
+  if(await action({action:"chat",prompt,mode,offline:$("offline").checked,style:$("style").value})){
     if($("prompt").value.trim()===prompt && !state?.error)$("prompt").value="";
     setText("input-count",$("prompt").value.length+"/1000");
   }else inFlight="";
@@ -353,7 +349,6 @@ $("approve").addEventListener("click",()=>{if(state?.preview&&confirm(state.auto
 $("discard").addEventListener("click",()=>{if(confirm("아직 적용하지 않은 수정안을 폐기할까요?"))action({action:"discard"});});
 $("github-connect").addEventListener("click",()=>action({action:"chat",mode:"auto",prompt:"/github 연결"}));
 $("github-status").addEventListener("click",()=>action({action:"chat",mode:"auto",prompt:"/github 상태"}));
-$("note-save").addEventListener("click",async()=>{if(await action({action:"note",title:$("note-title").value,text:$("note-text").value})){$("note-title").value="";$("note-text").value="";}});
 $("pair-connect").addEventListener("click",()=>{if(confirm("입력한 PC와 등록 S24 IP 사이의 보안 연결을 시작할까요?"))action({action:"pair",host:$("pc-ip").value.trim(),peer:$("phone-ip").value.trim(),key:$("phone-key").value.trim(),confirmed:true});});
 $("pair-stop").addEventListener("click",()=>action({action:"unpair"}));
 document.querySelectorAll(".video-create").forEach(b=>b.addEventListener("click",()=>action({action:"video",seconds:Number(b.dataset.seconds)})));
@@ -376,11 +371,11 @@ $("offline").onchange=()=>setText("develop-send",$("offline").checked?"로컬 �
 $("login").onclick=()=>{if(confirm("Git Credential Manager의 로그인 창을 허용하고 푸시 모의 검사를 실행합니다. 앱에 비밀번호를 입력하지 마세요."))action({action:"login",confirmed:true});};
 $("local-save").onclick=()=>{if(state.preview&&confirm("검토한 변경을 로컬에 보관할까요? 원격에는 전송하지 않습니다."))action({action:"publish",approval:state.preview.id,confirmed:true,local:true});};
 
-function fillGoals(items){
-  if($("goal").value.trim()&&!confirm("현재 입력한 목표를 교체할까요?"))return;
+function fillGoals(items,append=false){
+  if(!append&&$("goal").value.trim()&&!confirm("현재 입력한 목표를 교체할까요?"))return;
   $("goal").value=items.join("\n");$("goal").rows=Math.min(12,Math.max(3,items.length));$("goal").dispatchEvent(new Event("input"));$("goal").focus();
 }
-$("batch-preset").onclick=()=>fillGoals(["채팅 답변에서 핵심 결론 먼저 제시","대화 맥락에서 정정 내용 우선 반영","웹검색 자료 중복 줄이기","지식 검색 정확도 향상","GitHub 상태 오류 안내 구체화","스토리 시간 검증 개선","영상 보간 경계값 처리","카메라 좌표 유효성 검사"]);
+$("batch-preset").onclick=()=>fillGoals(["채팅 답변에서 핵심 결론 먼저 제시","대화 맥락에서 정정 내용 우선 반영","웹검색 자료 중복 줄이기","예제 GIF 프레임 수 검증","GitHub 상태 오류 안내 구체화","스토리 시간 검증 개선","영상 보간 경계값 처리","카메라 좌표 유효성 검사"]);
 $("failed-goals").onclick=()=>fillGoals(state.failed_goals);
 $("local-check").onclick=()=>action({action:"local-check"});
 
@@ -434,3 +429,47 @@ for(const key of ["auto-sync","auto-launch"]){
     await action({action:key,enabled,confirmed:true});
   };
 }
+
+const areas={examples:["예제","입력값 검사와 오류 안내 개선"],kimho_android:["Android","영상 작업 상태 조회 오류 처리 개선"],video_engine:["영상 엔진","입력 범위 검증 개선"],scripts:["스크립트","검증 실패 원인 안내 개선"]};
+let chosenArea="";
+const repoURL="https://github.com/kph4827-commits/kimhorepo";
+function chooseArea(key,keep=""){
+  chosenArea=key;
+  const files=$("source-file");
+  const options=(state.catalog.available||state.targets).filter(x=>x.startsWith(key+"/"));
+  files.replaceChildren(...options.map(path=>new Option(path,path)));
+  if(options.includes(keep))files.value=keep;
+  $("insert-goal").disabled=!options.length;
+  $("folder-link").href=repoURL+"/tree/"+(state.catalog.sha||"kimho-pc-sync/live")+"/"+key;
+  setText("area-info",key+" · 수정 가능 "+options.length+"개"+(key==="kimho_android"?" · Python 브리지의 영상 작업 상태 함수만 수정합니다. Kotlin 파일은 폴더에서 확인하세요.":" · 목표를 추가한 뒤 필요한 내용을 편집하세요."));
+  document.querySelectorAll("[data-area]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.area===key)));
+}
+function drawCatalog(s){
+  const grid=$("area-buttons");grid.replaceChildren();
+  for(const [key,[label]] of Object.entries(areas)){
+    const b=node("button");b.dataset.area=key;b.setAttribute("aria-pressed","false");
+    const count=s.catalog.counts?.[key];
+    b.append(node("strong",label),node("small",count==null?key:count+"개 파일"));
+    b.onclick=()=>chooseArea(key);grid.append(b);
+  }
+  if(chosenArea)chooseArea(chosenArea,$("source-file").value);
+  else $("insert-goal").disabled=true;
+  if(s.catalog.sha)setText("source-sha","수신 · "+s.catalog.sha.slice(0,12));
+  const log=$("source-log");log.replaceChildren();
+  for(const row of s.catalog.history||[]){
+    const a=node("a",row.slice(0,9)+"  "+row.slice(65));a.target="_blank";a.rel="noopener noreferrer";
+    a.href=repoURL+"/commit/"+row.slice(0,64);log.append(a);
+  }
+  if(!log.children.length)log.append(node("p","지금 동기화를 눌러 최근 변경을 확인하세요."));
+}
+$("watch-source").onchange=()=>action({action:"watch-source",enabled:$("watch-source").checked});
+$("refresh-source").onclick=()=>action({action:"refresh-source"});
+$("insert-goal").onclick=()=>{
+  const path=$("source-file").value;if(!path||!chosenArea)return;
+  const lines=$("goal").value.trim().split("\n").filter(Boolean);
+  const task=path+" "+areas[chosenArea][1];
+  if(!lines.includes(task))lines.push(task);
+  if(lines.length>50||lines.join("\n").length>12000){error("목표는 50개, 총 12,000자까지입니다.");return;}
+  fillGoals(lines,true);$("goals").scrollIntoView({block:"start"});
+};
+document.querySelectorAll("[data-jump]").forEach(b=>b.onclick=() => $(b.dataset.jump).scrollIntoView({block:"start"}));

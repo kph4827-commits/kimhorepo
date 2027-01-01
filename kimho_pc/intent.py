@@ -5,9 +5,9 @@ from kimho_pc.research import classify,plan_for
 CHAT="채팅 답변 품질 향상"
 DEFAULT=CHAT+"\n대화 맥락에서 마지막 정정 우선 반영\n웹검색 결과 중복 제거"
 BULK=(CHAT,"대화 맥락에서 마지막 정정 우선 반영","웹검색 중복 URL 제거","GitHub 연결 시간 초과 안내 개선",
-      "채팅 빈 메시지 오류 처리","지식 검색 관련도 정렬 개선","대화 저장 시 빈 제목 처리",
-      "화면 진행률 범위 검사","진단 결과에 재시도 방법 추가","스토리 시간 경계값 검사","영상 보간 입력 범위 검증",
-      "카메라 좌표 유효성 검사","영상 화질 측정의 빈 프레임 검사","테스트 경계값 검증 강화")
+      "채팅 빈 메시지 오류 처리","예제 GIF 프레임 수 검사","대화 저장 시 빈 제목 처리",
+      "화면 진행률 범위 검사","Android 영상 작업 상태 조회 개선","스토리 시간 경계값 검사","영상 보간 입력 범위 검증",
+      "카메라 좌표 유효성 검사","영상 화질 측정의 빈 프레임 검사","scripts MP4 검증 오류 안내 개선")
 def compact(value):
     return re.sub(r"\s+","",value.casefold()).rstrip(".!~ㅋㅎ")
 def command(prompt,mode,history):
@@ -33,7 +33,7 @@ def command(prompt,mode,history):
                 return "develop",target(prior)
     if re.match(r"^(?:응)?(?:실행|진행)해줘",value) and re.search("기능|개선|최신기능",value):
         return "develop",DEFAULT
-    if re.search(r"개선|고도화|업그레이드|최적화|보완|강화",value) and re.search(r"기능|채팅|답변|대화|응대|웹검색|웹브라우징|영상|깃허브|github|스토리|카메라|소스|모션|오류",value):
+    if re.search(r"개선|고도화|업그레이드|최적화|보완|강화",value) and re.search(r"examples|android|engine|endgine|scripts|예제|스크립트|안드로이드|기능|채팅|답변|대화|응대|웹검색|웹브라우징|영상|깃허브|github|스토리|카메라|소스|모션|오류",value):
         if re.search(r"(?:해줘|해주세요|해봐|해줄래|부탁해|부탁드려요|실행|진행|시작|적용|계속|하자|해라|해보자|해주라|해주세요|해주세용|개선|고도화|업그레이드|최적화)(?:좀|해|해줘|해주세요|해봐)?$",value):
             return "develop",target(prompt)
     return ("chat",prompt) if mode=="chat" else classify(prompt)
