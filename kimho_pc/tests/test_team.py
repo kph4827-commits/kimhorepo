@@ -141,3 +141,57 @@ class TeamTests(unittest.TestCase):
         self.assertIn("Time must be finite and nonnegative",change)
         automatic_candidate(root,rel,a,b,change)
         with self.assertRaises(ValueError):message_patch(goal,change)
+
+    def test_source_repair_preserves_concurrent_change(self):
+        with TemporaryDirectory() as d:
+            root=Path(d);rel="kimho_pc/quality.py";path=root/rel;path.parent.mkdir()
+            old="def f(x):\n    return x\n"
+            new="def f(x):\n    return x+2\n"
+            live="def f(x):\n    x = abs(x)\n    return x+1\n"
+            path.write_bytes(live.encode())
+            with self.assertRaises(team.Conflict):
+                team.reconcile(root,rel,old,new,live,lambda *_:new)
+            fixed,rebuilt=team.reconcile(root,rel,old,new,live,lambda *_:live.replace("return x+1","x += 2\n    return x+1"))
+            self.assertTrue(rebuilt)
+            self.assertIn("abs(x)",fixed)
+            self.assertIn("x += 2",fixed)
+            self.assertEqual(path.read_bytes(),live.encode())
+
+    def test_syntax_repair_and_contract(self):
+        with TemporaryDirectory() as d:
+            root=Path(d);rel="kimho_pc/quality.py";path=root/rel;path.parent.mkdir()
+            old="def calc(x):\n    return x\n"
+            path.write_bytes(old.encode())
+            for bad in ("return missing(x)","return x+"):
+                fixed,rebuilt=team.reconcile(root,rel,old,old.replace("return x",bad),old,lambda *_:"def calc(x):\n    return x+1")
+                self.assertTrue(rebuilt)
+                self.assertIn("return x+1",fixed)
+            with self.assertRaises(ValueError):
+                team.reconcile(root,rel,old,old.replace("return x","return x+"),old,lambda *_:"def calc(y):\n    return y+1")
+
+    def test_static_project_check_without_execution(self):
+        with TemporaryDirectory() as d:
+            root=Path(d);git(root,"init","--object-format=sha256",".")
+            (root/"m.py").write_text("def actual(): pass\nraise RuntimeError()\n")
+            (root/"use.py").write_text("from m import actual\n")
+            git(root,"add",".")
+            self.assertEqual(team.project_check(root),2)
+            with self.assertRaises(team.Conflict):team.project_check(root,("use.py","from m import gone\n"))
+            with self.assertRaises(team.Conflict):team.project_check(root,("m.py","def x(\n"))
+
+    def test_model_capacity_and_repair_consent(self):
+        from kimho_pc.runtime import check_capacity,MODELS,BOOT_LIMITS
+        self.assertEqual(MODELS["max"][2],19762149024)
+        self.assertEqual(MODELS["large"][2],5027783488)
+        self.assertEqual(set(MODELS),set(BOOT_LIMITS))
+        with TemporaryDirectory() as d:
+            root=Path(d)
+            with patch("kimho_pc.runtime.available_ram",return_value=4*2**30):
+                with self.assertRaises(RuntimeError):check_capacity(root,"max")
+            with patch("kimho_pc.runtime.available_ram",return_value=32*2**30),patch("kimho_pc.runtime.shutil.disk_usage",return_value=Mock(free=32*2**30)):
+                check_capacity(root,"max")
+            app=BrowserApp(root)
+            with self.assertRaises(RequestError):app.action(dict(action="repair",enabled=True))
+            app.action(dict(action="repair",enabled=True,confirmed=True))
+            self.assertTrue(app.state()["repair"])
+            app.close()

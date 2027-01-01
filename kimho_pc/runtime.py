@@ -294,9 +294,43 @@ def external_popen(command,**kwargs):
     return subprocess.Popen(command,env=clean_child_env(),**kwargs)
 
 MODELS={
+    "large":("qwen3-8b-q4km.gguf","https://huggingface.co/Qwen/Qwen3-8B-GGUF/resolve/main/Qwen3-8B-Q4_K_M.gguf",5027783488,"d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785"),
+    "max":("qwen3-32b-q4km.gguf","https://huggingface.co/Qwen/Qwen3-32B-GGUF/resolve/main/Qwen3-32B-Q4_K_M.gguf",19762149024,"efd971561896866f0e910cce52761ca77b1b138090c7f15fe284676d57d1f689"),
     "fast":("qwen3-06b-q4km.gguf",MODEL_URL,MODEL_SIZE,MODEL_SHA),
     "quality":("qwen3-4b-q4km.gguf","https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf",2497280256,"7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5")
 }
+
+BOOT_LIMITS={"fast":(8192,180),"quality":(4096,360),"large":(8192,600),"max":(8192,1000)}
+# Extra budget for KV cache, working buffers and other programs.
+RESERVE={"large":3,"max":5}
+
+def available_ram():
+    if os.name!="nt":return None
+    class Status(ctypes.Structure):
+        _fields_=[("length",ctypes.c_uint32),("load",ctypes.c_uint32),("total",ctypes.c_uint64),
+                  ("available",ctypes.c_uint64),("other",ctypes.c_uint64*5)]
+    info=Status();info.length=ctypes.sizeof(info)
+    return info.available if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(info)) else None
+
+def limits(root,profile):
+    name,_,size,_=MODELS[profile]
+    free=available_ram();disk=shutil.disk_usage(root if root.exists() else root.parent).free
+    model=Path(root)/name
+    def length(path):
+        try:return path.stat().st_size if path.is_file() else 0
+        except OSError:return 0
+    existing=length(model)
+    offset=length(model.with_suffix(".gguf.part"))
+    need=(0 if existing==size else size-min(offset,size))+512*1024**2
+    minimum=size+RESERVE.get(profile,1)*1024**3
+    return dict(ram=free,disk=disk,minimum=minimum,space=need,bytes=size,
+                fits=free is not None and free>=minimum and disk>=need)
+
+def check_capacity(root,profile):
+    if profile not in RESERVE:return
+    m=limits(root,profile)
+    if not m["fits"]:
+        raise RuntimeError(f"큰 모델을 시작하려면 사용 가능 RAM {m['minimum']/2**30:.1f} GiB, 디스크 {m['space']/2**30:.1f} GiB 이상이 필요합니다. 작은 모델을 선택하거나 다른 앱을 종료하세요.")
 
 class LocalRuntime:
     def __init__(self,root):
@@ -309,6 +343,7 @@ class LocalRuntime:
         with provisioning_lock(self.root,progress):
             return self._prepare_locked(progress,offline)
     def _prepare_locked(self,progress,offline):
+        check_capacity(self.root,self.profile)
         filename,url,size,digest=MODELS[self.profile]
         archive=self.root/"llama-b13638.zip";model=self.root/filename
         if offline:
@@ -326,14 +361,14 @@ class LocalRuntime:
     def start(self,progress,*,offline=False):
         self.stop();self.active_profile=self.profile
         exe,model=self.prepare(progress,offline=offline)
-        try:return self._boot(exe,model,progress,4096 if self.profile=="quality" else 8192,360 if self.profile=="quality" else 180)
+        try:return self._boot(exe,model,progress,*BOOT_LIMITS[self.profile])
         except TimeoutError:
             progress("AI 시작 지연 · 메모리 절약 모드로 재시도",0,1)
-            if self.profile=="quality":
+            if self.profile!="fast":
                 filename,_,size,digest=MODELS["fast"]
                 fast=self.root/filename
                 if valid(fast,size,digest):
-                    progress("4B 로딩 지연 · 검증된 0.6B로 이번 세션만 전환",0,1)
+                    progress("모델 로딩 지연 · 검증된 0.6B로 이번 세션만 전환",0,1)
                     self.active_profile="fast"
                     return self._boot(exe,fast,progress,4096,180)
             return self._boot(exe,model,progress,2048,240)

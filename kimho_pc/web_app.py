@@ -26,11 +26,11 @@ from kimho_pc.diagnostics import inspect_installation
 from kimho_pc.updates import latest_release
 from kimho_android.bridge.server import RenderQueue
 
-from kimho_pc.runtime import MODELS
+from kimho_pc.runtime import MODELS,limits,check_capacity
 from kimho_pc.quality import goals_for,STYLES
 from kimho_pc import outbox,review_cache,batch_state,intent,error_log
 from kimho_pc import team,handoff,areas
-VERSION="0.6.0"
+VERSION="0.7.0"
 WEB_ROOT=Path(__file__).resolve().with_name("web")
 MAX_REQUEST=192*1024
 MODES={"auto","chat","web","develop"}
@@ -46,6 +46,7 @@ class BrowserApp:
         self.reported_videos=set();self.browser_error_at=None
         self.runtime=runtime or LocalRuntime(self.root/"models")
         self.shared=shared or SharedChat();self.render=renderer or RenderQueue(self.root/"renders")
+        self.repair_flag=self.root/"repair-before-send.enabled"
         self.sync_flag=self.root/"auto-sync.enabled"
         self.boot_flag=self.root/"auto-launch.enabled"
         self.pending_build=self.root/"pending-build.txt"
@@ -153,7 +154,8 @@ class BrowserApp:
                 if item.get("state")=="failed" and item.get("id") not in self.reported_videos:
                     self.reported_videos.add(item.get("id"))
                     self.journal.capture("video",RuntimeError(item.get("error","")))
-            return {"bundle":self.bundle(self.saved_changes),"active_profile":getattr(self.runtime,"active_profile",None),"reading":self.reading,"watch":self.watch_flag.exists(),"read_notice":self.read_notice,"catalog":self.catalog,"targets":list(areas.TARGETS),"team":self.team_status,"auto_sync":self.sync_flag.exists(),"auto_launch":self.boot_flag.exists(),"bulk":intent.BULK,"journal":self.journal.state(),"auto_develop":self.auto_develop,"direct_answers":self.shared.direct_answers,"sent":list(self.sent),"remaining":list(self.remaining),"batch_active":self.batch_active,"paused":self.pause_requested,
+            capacity={key:limits(self.root/"models",key) for key in ("large","max")}
+            return {"capacity":capacity,"repair":self.repair_flag.exists(),"bundle":self.bundle(self.saved_changes),"active_profile":getattr(self.runtime,"active_profile",None),"reading":self.reading,"watch":self.watch_flag.exists(),"read_notice":self.read_notice,"catalog":self.catalog,"targets":list(areas.TARGETS),"team":self.team_status,"auto_sync":self.sync_flag.exists(),"auto_launch":self.boot_flag.exists(),"bulk":intent.BULK,"journal":self.journal.state(),"auto_develop":self.auto_develop,"direct_answers":self.shared.direct_answers,"sent":list(self.sent),"remaining":list(self.remaining),"batch_active":self.batch_active,"paused":self.pause_requested,
                     "batch_offline":self.batch_offline,"batch_warning":self.batch_warning,"failed_goals":list(self.failed_goals),"outbox":self.saved_changes,"version":VERSION,"profile":self.profile,"batch":list(self.batch),"waiting":len(self.queue),"busy":self.busy,"status":self.status,"progress":self.progress,
                     "pending":self.pending,"error":self.error,"engine":self.runtime.is_alive(),
                     "history":self.shared.snapshot(),"sources":list(self.sources),
@@ -340,7 +342,7 @@ class BrowserApp:
         self.run("요청 처리 중…",work,prompt,dict(action="chat",mode=mode,prompt=prompt,style=style,offline=offline))
 
     def download_message(self):
-        return "무료 AI 엔진 및 모델 "+("약 2.53GB" if self.profile=="quality" else "약 425MB")+" 다운로드가 필요합니다. 계속할까요?"
+        return "무료 AI 엔진 및 모델 "+f"약 {(MODELS[self.profile][2]+ENGINE_SIZE)/1e9:.2f}GB"+" 다운로드가 필요합니다. 계속할까요?"
 
     def activate(self,item):
         self.workspace,self.edit,task=item
@@ -382,14 +384,23 @@ class BrowserApp:
         with self.lock:self.github=result
         self.add_exchange(prompt,result);self.set_status("CI 결과 조회 완료")
 
+    def repair_change(self,root,rel,a,b,delta,problem):
+        from kimho_pc.devtools import propose
+        self.set_status("최신 소스에 맞춰 해당 함수 재작성 중 · 로컬 AI")
+        if not self.runtime.is_alive() and not self.model_cached():
+            raise team.Conflict("로컬 모델을 먼저 준비한 후 전체 병합을 다시 눌러 주세요.")
+        port=self.ensure_runtime()
+        return propose(root,rel,a,b,"Apply the intended change in the reference diff to the latest function. Keep all upstream changes. Fix validation errors with the smallest edit.",port,local_chat,delta,problem)
+
     def integrate(self,rows,failed=0):
-        self.set_status("GitHub 최신 변경과 병합 · 전송 중")
+        self.set_status("공유 소스 수신 · 전체 Python 검사 및 병합 중")
         try:
             with provisioning_lock(self.root,self.download_progress,name=".publish.lock",label="GitHub 병합"):
                 pending={r["id"]:r for r in outbox.pending(self.root)}
                 if any(r["id"] not in pending or team.fingerprint(pending[r["id"]])!=team.fingerprint(r) for r in rows):
                     raise team.Conflict("다른 창에서 대기 목록 변경 · 다시 확인하세요.")
-                sha,changed=team.send(self.root,rows,failed)
+                repair=self.repair_change if self.repair_flag.exists() else None
+                sha,changed=team.send(self.root,rows,failed,repair=repair)
             self.next_read=0;self.next_poll=0
             try:self.catalog=team.describe(team.managed_repo(self.root),sha)
             except Exception:pass
@@ -399,6 +410,8 @@ class BrowserApp:
             if changed and self.boot_flag.exists() and self.sync_flag.exists():
                 self.pending_build.write_text(sha)
             self.team_status="GitHub "+sha[:12]+(" · Windows 빌드 대기" if changed else " · 이미 반영됨")
+            if changed:
+                self.team_status+=f" · Python {rows[0].get('checked',0)}개 검사 · 재작성 {sum(bool(r.get('rebuilt')) for r in rows)}건"
             self.github=self.team_status
         except Exception as exc:
             self.journal.capture("github-push",exc)
@@ -512,6 +525,12 @@ class BrowserApp:
                 self.journal.capture("web",RuntimeError("browser-ui"))
                 self.browser_error_at=now
             return
+        if action=="repair":
+            enabled=body.get("enabled")
+            if self.busy or type(enabled)!=bool or (enabled and body.get("confirmed") is not True):raise RequestError("재작성 설정 확인 필요")
+            if enabled:self.repair_flag.touch()
+            else:self.repair_flag.unlink(missing_ok=True)
+            return
         if action=="share-errors":
             if type(body.get("enabled"))!=bool:raise RequestError("설정 오류")
             self.journal.enable(body["enabled"]);return
@@ -600,6 +619,7 @@ class BrowserApp:
             new=body.get("profile")
             if new not in MODELS or body.get("confirmed") is not True:raise RequestError("모델 선택 승인 필요")
             def switch():
+                check_capacity(self.root/"models",new)
                 self.bridge.stop();self.runtime.stop()
                 with self.lock:
                     self.pair_info=None;self.profile=new;self.runtime.profile=new

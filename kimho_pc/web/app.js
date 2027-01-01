@@ -153,6 +153,10 @@ function draw(s){
   $("auto-develop").checked=s.auto_develop;$("auto-develop").disabled=s.busy;
   hide("outbox-link",!s.outbox.length);
   setText("outbox-link","업로드 대기 "+s.outbox.length+"건 보기");
+  $("repair").checked=s.repair;$("repair").disabled=s.busy;
+  const cap=s.capacity, gb=n=>n==null?"확인 불가":(n/2**30).toFixed(1)+" GiB";
+  setText("ram-info","여유 RAM "+gb(cap.large.ram)+" · 여유 디스크 "+gb(cap.large.disk));
+  setText("model-info",["large","max"].map(k=>(k==="large"?"8B":"32B")+" · 필요 여유 RAM "+gb(cap[k].minimum)+(cap[k].fits?" · 선택 가능":" · 여유 공간 확인 필요")).join(" / "));
   $("profile").value=s.profile;$("profile").disabled=s.busy;
   const remaining=s.remaining||[], failed=s.failed_goals||[];
   hide("batch-tools",!(s.batch_active||remaining.length||failed.length||s.batch_warning));
@@ -178,7 +182,7 @@ function draw(s){
   setText("apply-rule",s.direct_answers?"기본 답변으로 복원":"이 PC 답변에 적용");
   hide("batch",!s.batch.length);setText("batch",s.batch.join("\n\n"));
 
-  setText("version","v"+s.version);setText("engine",s.engine?(s.profile==="quality"&&s.active_profile==="fast"?"0.6B 임시 연결":"로컬 AI 연결됨"):"AI 준비 전");$("engine").classList.toggle("ready",s.engine);
+  setText("version","v"+s.version);setText("engine",s.engine?(s.profile!=="fast"&&s.active_profile==="fast"?"0.6B 임시 연결":"로컬 AI 연결됨"):"AI 준비 전");$("engine").classList.toggle("ready",s.engine);
   setText("status-text",s.status);$("status-led").classList.toggle("live",s.busy||s.engine);
   hide("progress",!s.busy);
   if(s.progress===null)$("progress").removeAttribute("value");else $("progress").value=s.progress;
@@ -369,7 +373,9 @@ else{refresh();setInterval(refresh,850);$("prompt").focus();}
 $("profile").onchange=async()=>{
   const profile=$("profile").value;
   if(!state)return;
-  const tip=profile==="quality"?"고급 Qwen3 4B 모델은 약 2.5GB이며 CPU 응답이 느려질 수 있습니다.":"빠른 Qwen3 0.6B 모델로 변경합니다.";
+  const cap=state.capacity[profile];
+  if(cap&&!cap.fits){error("여유 RAM "+(cap.minimum/2**30).toFixed(1)+" GiB, 디스크 "+(cap.space/2**30).toFixed(1)+" GiB 이상을 확보하세요.");$("profile").value=state.profile;return;}
+  const tip=cap?"Qwen3 "+(profile==="large"?"8B":"32B")+" · 모델 "+(cap.bytes/1e9).toFixed(2)+"GB. CPU에서 느릴 수 있습니다.":profile==="quality"?"고급 Qwen3 4B 모델은 약 2.5GB이며 CPU 응답이 느려질 수 있습니다.":"빠른 Qwen3 0.6B 모델로 변경합니다.";
   if(confirm(tip+" 현재 AI와 S24 연결을 종료하고 다음 질문부터 사용할까요?")){
     await action({action:"profile",profile,confirmed:true});
   }else $("profile").value=state.profile;
@@ -429,10 +435,10 @@ $("backup-all").onclick=async()=>{
   }catch{error("대기 소스 백업 실패 · 파일을 확인하세요.");}
 };
 
-for(const key of ["auto-sync","auto-launch"]){
+for(const key of ["auto-sync","auto-launch","repair"]){
   $(key).onchange=async()=>{
     const enabled=$(key).checked;
-    const msg=key==="auto-sync"?"새 온라인 자동 개발 소스와 건수를 공개 GitHub에 자동 전송하고 병합할까요?":"공유 브랜치의 AI 코드가 포함된 서명 없는 EXE를 테스트 후 자동 실행할까요? 현재 대화는 이 PC에 저장됩니다.";
+    const msg=key==="repair"?"병합 실패 시 검토했던 코드가 달라질 수 있습니다. 로컬 AI가 다시 작성한 함수를 재검사 후 공개 공유 브랜치로 전송할까요?":key==="auto-sync"?"새 온라인 자동 개발 소스와 건수를 공개 GitHub에 자동 전송하고 병합할까요?":"공유 브랜치의 AI 코드가 포함된 서명 없는 EXE를 테스트 후 자동 실행할까요? 현재 대화는 이 PC에 저장됩니다.";
     if(enabled&&!confirm(msg)){$(key).checked=false;return;}
     await action({action:key,enabled,confirmed:true});
   };

@@ -50,7 +50,7 @@ def git(root,*args,timeout=60,interactive=False,raw=False):
         env.update(GIT_TERMINAL_PROMPT="0",GCM_INTERACTIVE="true" if interactive else "Never")
         command=[executable,"-c",f"core.hooksPath={hooks}","-c","core.fsmonitor=false",
                  "-c","protocol.version=2","-c","protocol.file.allow=never","-c","submodule.recurse=false",
-                 "-c","push.followTags=false","-c","core.autocrlf=false",*args]
+                 "-c","core.longpaths=true","-c","push.followTags=false","-c","core.autocrlf=false",*args]
         try:
             result=subprocess.run(command,cwd=str(root),stdin=subprocess.DEVNULL,
                                   stdout=subprocess.PIPE,stderr=subprocess.PIPE,
@@ -58,9 +58,12 @@ def git(root,*args,timeout=60,interactive=False,raw=False):
         except subprocess.TimeoutExpired as e:raise RuntimeError("Git 작업 시간이 초과되었습니다.") from e
         if result.returncode:
             detail=result.stderr.decode("utf-8",errors="replace").strip()[-1600:]
+            sub=next((a for a in args if a in ("diff","merge-file","fetch","ls-remote","push","worktree","commit","add","update-ref","show","status","init","rev-parse")), "git")
+            if sub=="diff" and "--check" in args and result.returncode==2:
+                raise ValueError("변경 줄 끝 공백 또는 충돌 표식이 있습니다.")
             # Never display URLs containing embedded credentials.
             detail=re.sub(r"https?://[^\s/@]+:[^\s/@]+@", "https://<redacted>@",detail)
-            raise RuntimeError("Git 작업 실패: "+detail)
+            raise RuntimeError(f"Git [{sub}] 종료 코드 {result.returncode}: "+detail)
         if raw:return result.stdout.decode("utf-8")
         return result.stdout.decode("utf-8",errors="strict").strip()
 

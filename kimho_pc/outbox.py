@@ -12,6 +12,12 @@ def diagnose(exc):
     if isinstance(exc,ValueError) and any(k in msg for k in ("변경","패치","커밋 범위","일치하지")):
         return "승인 내용과 저장 파일을 확인하세요. 변경 감지로 업로드를 중단했습니다."
     if not git_exe():return "Git 미설치 · Git for Windows 설치 후 다시 연결하세요."
+    if isinstance(exc,ValueError) and "공백" in msg:return "변경 줄 끝 공백 또는 충돌 표식을 확인하세요."
+    if "cannot lock ref" in msg or "index.lock" in msg or "shallow.lock" in msg:return "다른 Git 작업이 진행 중입니다. 종료 후 전체 병합을 다시 실행하세요."
+    if "filename too long" in msg or "path too long" in msg:return "Windows 파일 경로 길이 초과 · Git for Windows의 긴 경로 지원을 확인하세요."
+    if "couldn't find remote ref" in msg or "not our ref" in msg or "unadvertised object" in msg:return "원격 기준 커밋을 찾을 수 없습니다. 지금 동기화 후 해당 파일의 수정안을 다시 생성하세요."
+    if "dubious ownership" in msg:return "작업 폴더 소유자와 Windows 실행 계정을 확인하세요."
+    if "no space left" in msg or "disk full" in msg:return "저장 공간이 부족합니다. 공간을 확보하고 재시도하세요."
     if "not a git repository" in msg:return "Git 저장소 인식 실패 · 로컬 소스를 유지합니다. 연결 확인으로 새 작업 저장소를 준비하세요."
     if any(x in msg for x in ("403","denied","permission","access rights")):return "접근 거부 · kimhorepo 쓰기 권한과 로그인 계정을 확인하세요."
     if any(x in msg for x in ("authentication","401","username","credential","terminal prompts","cancelled")):return "인증 필요 · GitHub 로그인 버튼에서 Git Credential Manager로 로그인하세요."
@@ -19,7 +25,14 @@ def diagnose(exc):
     if "sha256" in msg or "object format" in msg:return "SHA-256 저장소 지원이 필요합니다. Git for Windows를 업데이트하세요."
     if "author identity" in msg or "auto-detect email" in msg:return "Git 작성자 확인 실패 · 전체 병합으로 앱 작성자 설정을 다시 적용하세요."
     if "non-fast-forward" in msg or "rejected" in msg:return "원격 브랜치가 변경됐습니다. 강제 푸시 없이 로컬 커밋을 유지합니다."
-    return "Git 작업 실패 · Git 버전, origin 설정 및 작업 폴더 상태를 확인하세요."
+    step=re.search(r"Git \[([a-z-]+)\] 종료 코드 (-?\d+)",str(exc))
+    if step:
+        part,code=step.groups()
+        advice={"fetch":"지금 동기화로 공유 브랜치 수신을 확인하세요.","ls-remote":"GitHub 연결 및 인증을 확인하세요.",
+                "push":"GitHub 로그인과 공유 브랜치 쓰기 권한을 확인하세요.","worktree":"작업 폴더 권한과 여유 공간을 확인하세요.",
+                "commit":"로컬 커밋과 Git 설치 상태를 확인하세요.","show":"기준 커밋에 원본 파일이 있는지 확인하세요."}
+        return f"Git {part} 실패 ({code}) · "+advice.get(part,"로컬 저장 점검 후 전체 병합으로 재시도하세요.")
+    return "로컬 저장 점검과 GitHub 연결 확인 후 전체 병합으로 재시도하세요."
 
 def from_seed(root,seed=None):
     if git_exe():

@@ -3,18 +3,21 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 from kimho_pc.runtime import (
-    missing_vc_runtime, valid, sha, ENGINE_SIZE, ENGINE_SHA, MODEL_SIZE, MODEL_SHA
+    missing_vc_runtime, valid, sha, ENGINE_SIZE, ENGINE_SHA, MODELS
 )
 
 def inspect_installation(root, *, runtime_check=missing_vc_runtime, verify=valid):
     root = Path(root)
     lines = []
     missing = runtime_check()
-    lines.append("Windows C++: " + (", ".join(missing) if missing else "필수 DLL 확인 완료"))
+    lines.append("Windows C++: " + (", ".join(missing)+" 누락 · 공식 런타임 설치 필요" if missing else "필수 DLL 확인 완료"))
     models = root/"models"
+    try:profile=(root/"model-profile.txt").read_text(encoding="ascii").strip()
+    except (OSError,UnicodeError):profile="fast"
+    filename,_,model_size,model_sha=MODELS.get(profile,MODELS["fast"])
     for label, filename, size, digest in (
         ("실행 엔진", "llama-b13638.zip", ENGINE_SIZE, ENGINE_SHA),
-        ("AI 모델", "qwen3-06b-q4km.gguf", MODEL_SIZE, MODEL_SHA),
+        ("AI 모델 "+filename,filename,model_size,model_sha),
     ):
         path = models/filename
         try:
