@@ -23,7 +23,7 @@ def forget(root,w):
     except (OSError,ValueError):pass
 
 def restore(root):
-    root=Path(root);valid=[];errors=0
+    root=Path(root).resolve();valid=[];errors=0
     for f in (root/"reviews").glob("*.json"):
         try:
             if f.is_symlink() or f.stat().st_size>50000:raise ValueError()
@@ -32,7 +32,7 @@ def restore(root):
             if not re.fullmatch("[0-9a-f]{64}",d["base"]) or not isinstance(d["goal"],str) or len(d["goal"])>500:raise ValueError()
             if (root/"outbox"/f.stem/"record.json").exists():continue
             work=root/"dev-worktrees"/f.stem
-            if work.resolve()!=work.absolute():raise ValueError()
+            if work.resolve(strict=True)!=work:raise ValueError("작업 폴더 재지정 감지")
             w=Workspace(work,d["branch"],d["base"]);w.source=d["source"]
             target=pick_target(work,plan_for(d["goal"]))
             edit=automatic_candidate(work,*target,d["replacement"])

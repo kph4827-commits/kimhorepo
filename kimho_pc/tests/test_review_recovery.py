@@ -23,7 +23,7 @@ class Recovery(unittest.TestCase):
         return path
     def test_restart_and_stale_approval(self):
         self.checkpoint(1);self.checkpoint(2)
-        app=BrowserApp(self.root);old=app.approval;app.close()
+        app=BrowserApp(self.root);old=app.approval;self.assertIsNotNone(old,app.status);app.close()
         app=BrowserApp(self.root);self.addCleanup(app.close)
         self.assertNotEqual(old,app.approval)
         self.assertEqual(len(app.queue),1)
@@ -75,3 +75,9 @@ class Recovery(unittest.TestCase):
         def read(_):return b'<div class="memitem"><td class="memname">void cv::remap</td><p>This function transforms image coordinates using the supplied maps.</p></div>'
         result=augment(Research(()),"영상 보간 경계값","import cv2","cv2.remap()",read)
         self.assertIn("cv2.remap",[x.title for x in result.sources])
+    def test_equivalent_root(self):
+        self.checkpoint(1)
+        child=self.root/"child";child.mkdir()
+        recovered,errors=cache.restore(child/"..")
+        self.assertEqual(errors,0)
+        self.assertEqual(len(recovered),1)
