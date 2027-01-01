@@ -64,6 +64,17 @@ def main():
                 print("Packaged browser public web research and local notes passed",flush=True)
                 page.locator('button[data-page="develop"]').click()
                 page.locator("#goal").fill("스토리 시간 검증: Keep the same function signature and original logic. Improve the ValueError message 'Negative time' to 'Time must be nonnegative'. Return only the whole function.")
+                page.locator("#offline").check()
+                page.locator("#develop-send").click()
+                expect(page.locator("#status-text")).to_contain_text("수정안 검토 필요",timeout=240000)
+                page.locator('button[data-page="develop"]').click()
+                expect(page.locator("#batch")).to_contain_text("EXE 내장 소스")
+                page.locator("#local-save").click()
+                expect(page.locator("#outbox summary")).to_have_count(1,timeout=30000)
+                assert len(list((app_root/"outbox").glob("*/change.patch")))==1
+                print("Packaged offline source, AI draft and durable outbox passed",flush=True)
+                page.locator("#offline").uncheck()
+                expect(page.locator("#develop-send")).to_be_enabled()
                 page.locator("#develop-send").click()
                 expect(page.locator("#status-text")).to_contain_text("수정안 검토 필요",timeout=240000)
                 page.locator('button[data-page="develop"]').click()
@@ -77,15 +88,6 @@ def main():
                 page.locator("#github-status").click()
                 expect(page.locator("#github-result")).to_contain_text("GitHub CI · 커밋",timeout=60000)
                 print("Packaged browser real GitHub retrieval AI draft approval guard and CI lookup passed",flush=True)
-                page.locator("#offline").check()
-                page.locator("#develop-send").click()
-                expect(page.locator("#status-text")).to_contain_text("수정안 검토 필요",timeout=240000)
-                page.locator('button[data-page="develop"]').click()
-                expect(page.locator("#batch")).to_contain_text("EXE 내장 소스")
-                page.locator("#local-save").click()
-                expect(page.locator("#outbox summary")).to_have_count(1,timeout=30000)
-                assert len(list((app_root/"outbox").glob("*/change.patch")))==1
-                print("Packaged offline source, AI draft and durable outbox passed",flush=True)
                 page.locator('button[data-page="video"]').click()
                 page.locator('.video-create[data-seconds="2"]').click()
                 expect(page.locator("#video-list").get_by_role("button",name="미리보기")).to_be_visible(timeout=180000)
@@ -112,6 +114,8 @@ def main():
             if process.returncode!=0:raise RuntimeError(f"EXE exited {process.returncode}")
             print("Packaged browser end-to-end self-test passed",flush=True)
         finally:
-            if process.poll() is None:process.terminate();process.wait(timeout=20)
+            if process.poll() is None:
+                subprocess.run(["taskkill","/PID",str(process.pid),"/T","/F"],check=False)
+                process.wait(timeout=20)
 
 if __name__=="__main__":main()
