@@ -20,6 +20,9 @@ class TeamTests(unittest.TestCase):
             git(seed,"init","--object-format=sha256",".")
             rel="kimho_pc/quality.py";file=seed/rel;file.parent.mkdir()
             file.write_bytes(b"def a():\n    return 1\n\n\ndef b():\n    return 2\n")
+            other="scripts/verify_mp4.py"
+            (seed/other).parent.mkdir()
+            (seed/other).write_bytes(b"def c():\n    return 1\n")
             git(seed,"add",".");git(seed,"-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","-m","seed")
             git(seed,"-c","protocol.file.allow=always","push",str(remote),"HEAD:"+BASE_REF)
             def fake(repo,*args,**kw):
@@ -44,6 +47,15 @@ class TeamTests(unittest.TestCase):
                 with self.assertRaises(team.Conflict):team.send(root/"2",[rows[2]])
                 self.assertEqual(len(outbox.pending(root/"2")),1)
                 self.assertEqual(team.send(root/"3",[rows[3]]),(sha,False))
+                client=root/"2"
+                w=team.fresh(client)
+                edit=automatic_candidate(w.root,other,1,2,"def c():\n    return 9")
+                extra=outbox.save(client,w,edit,automatic=True)
+                _,changed=team.send(client,[rows[2],extra],isolate=True)
+                self.assertTrue(changed)
+                self.assertEqual([x["file"] for x in outbox.pending(client)],[rel])
+                self.assertEqual(git(remote,"show",team.REF+":"+rel),src)
+                self.assertIn("return 9",git(remote,"show",team.REF+":"+other))
 
     def test_flags(self):
         with TemporaryDirectory() as tmp:

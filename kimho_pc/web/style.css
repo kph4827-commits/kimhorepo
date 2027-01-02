@@ -107,3 +107,4 @@ input:focus-visible,textarea:focus-visible,select:focus-visible{outline:2px soli
 #dash-saved{font-size:12px}
 #dash-push{font-size:13px}
 @media(max-width:600px){.dash-source{flex-direction:column}.dash-sync .button-row{flex-wrap:wrap}}
+#worker-error{white-space:pre-wrap;overflow-wrap:anywhere;max-height:22vh;overflow:auto;flex:none;color:#9c221b;background:#fff0ed;border-left:4px solid #c83226;padding:10px 14px} #cpu-stats{font-weight:600}

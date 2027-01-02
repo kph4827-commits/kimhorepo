@@ -369,7 +369,9 @@ class LocalRuntime:
             self.active_profile="fast"
             exe,model=self.prepare(progress,offline=True)
             return self._boot(exe,model,progress,*BOOT_LIMITS["fast"])
-        try:return self._boot(exe,model,progress,*BOOT_LIMITS[self.profile])
+        context,seconds=BOOT_LIMITS[self.profile]
+        if self.profile=="quality":context=getattr(self,"quality_context",context)
+        try:return self._boot(exe,model,progress,context,seconds)
         except (TimeoutError,RuntimeError) as exc:
             if "DLL" in str(exc) or "종료 요청" in str(exc):raise
             progress("AI 시작 실패 · 메모리 절약 모드로 재시도",0,1)
@@ -383,16 +385,25 @@ class LocalRuntime:
             return self._boot(exe,model,progress,2048,240)
 
     @staticmethod
-    def worker_threads():
-        # Leave one logical CPU for the web UI. Respect process affinity when available.
-        cpu=getattr(os,"process_cpu_count",os.cpu_count)() or 4
-        return max(1,min(cpu-1,32))
+    def available_cpus():
+        count=getattr(os,"process_cpu_count",os.cpu_count)() or 1
+        if os.name=="nt" and count<=64:
+            mask=ctypes.c_size_t();system=ctypes.c_size_t()
+            if ctypes.windll.kernel32.GetProcessAffinityMask(ctypes.c_void_p(-1),ctypes.byref(mask),ctypes.byref(system)) and mask.value:
+                count=min(count,mask.value.bit_count())
+        return max(1,count)
+
+    @staticmethod
+    def worker_threads(percent=100):
+        return max(1,LocalRuntime.available_cpus()*percent//100)
 
     def _boot(self,exe,model,progress,context,limit):
         with socket.socket() as s:s.bind(("127.0.0.1",0));port=s.getsockname()[1]
         flags=getattr(subprocess,"CREATE_NO_WINDOW",0)
         log_path=self.root/f"engine-start-{os.getpid()}-{context}-{model.stem}.log"
-        args=[str(exe),"-m",str(model),"--alias","local","--host","127.0.0.1","--port",str(port),"-c",str(context),"--parallel","1","-t",str(self.worker_threads()),"--reasoning","off"]
+        threads=self.worker_threads(getattr(self,"cpu_percent",100))
+        self.active_threads=threads;self.active_context=context
+        args=[str(exe),"-m",str(model),"--alias","local","--host","127.0.0.1","--port",str(port),"-c",str(context),"--parallel","1","-t",str(threads),"--threads-batch",str(threads),"--reasoning","off"]
         with log_path.open("wb") as log:
             self.process=external_popen(args,cwd=str(exe.parent),stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,creationflags=flags)
         # Publish the port only once the model is healthy.

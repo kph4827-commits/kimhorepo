@@ -27,7 +27,7 @@ class ConversationStore:
     def save(self,messages):
         messages=validate_history(messages)
         if not messages:raise ValueError("저장할 대화가 없습니다.")
-        titles=(" ".join(m["content"].replace("\u200b","").replace("\ufeff","").split()) for m in messages[::2])
+        titles=(" ".join(m["content"].translate({0x200b:None,0xfeff:None,0x2060:None}).split()) for m in messages[::2])
         title=next((s[:80] for s in titles if s),"새 대화")
         payload=json.dumps(messages,ensure_ascii=False)
         with closing(sqlite3.connect(self.path,timeout=5)) as con,con:

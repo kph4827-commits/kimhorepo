@@ -171,7 +171,10 @@ def research(query,*,technical=False,wiki=lookup_wikipedia,github=github_search,
     unique={}
     for source in sources:
         parsed=urllib.parse.urlsplit(source.url)
-        key=(parsed.scheme.lower(),parsed.netloc.lower(),parsed.path or "/",parsed.query,parsed.fragment)
+        host=parsed.netloc.lower()
+        if parsed.scheme.lower()=="https":host=host.removesuffix(":443")
+        if parsed.scheme.lower()=="http":host=host.removesuffix(":80")
+        key=(parsed.scheme.lower(),host,parsed.path or "/",parsed.query)
         unique.setdefault(key,source)
     return Research(tuple(unique.values())[:7],tuple(errors))
 

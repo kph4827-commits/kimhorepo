@@ -40,3 +40,28 @@ def patch(work,target,goal):
         if original.lstrip().startswith("def responsive(self):") and original.count(anchor)==1:
             return original.replace(anchor,"        try:\n    "+anchor+"\n"+rule)
     raise ValueError("최신 소스의 함수 구조가 바뀌었습니다. 해당 기능 이름으로 개선을 요청하세요.")
+
+# Reviewed function bodies in 0.19. A changed target requires a fresh draft.
+REVIEWED={
+    "대화 맥락에서 마지막 정정 우선 반영":("kimho_pc/quality.py","40505e5b5bdc9e375e644d2f8d0c712fd3a2d37a53896e90923e2f5ad3ab7f84"),
+    "웹검색 중복 URL 제거":("kimho_pc/research.py","e7e866cfb9070c50ca7f9910eb73290ca720ab91742e6de6d287abada26b82d8"),
+    "GitHub 연결 시간 초과 안내 개선":("kimho_pc/github_sync.py","9dd845a927acc69be476d2d17954c35416fa5d639d3ccd10906a8d0f20a283ec"),
+    "채팅 빈 메시지 오류 처리":("kimho_pc/inference.py","5df84a19ffcf6cdd0b02d3a2d7b5214cd0c9143e4a048076632fedaa2f57b6de"),
+    "예제 GIF 프레임 수 검사":("examples/sparring.py","3a91a14a7bcce0f6bf1bf063298a4bacb152497886657ff0f8af523b381b1fd1"),
+    "대화 저장 시 빈 제목 처리":("kimho_pc/conversations.py","4e33e2eda9736b8722798fee870a6f9c4d7be9dbd55034acfeec560d35e41756"),
+    "화면 진행률 범위 검사":("kimho_pc/web_app.py","18e4f703b96ac15be97ee83ebf59924156431c526be85776a64bf5296aa3636c"),
+    "Android 영상 작업 상태 조회 개선":("kimho_android/bridge/server.py","8c4edf2fc96cc8fe068a14087213c90dda146005b86538ae852bbfc2650169c8"),
+    "스토리 시간 경계값 검사":("video_engine/storyboard.py","2cf6812e8d84710e8b8c8e44bc35552fd48bb9ca01afdd96bf1aee4cfbbe9a54"),
+    "영상 보간 입력 범위 검증":("video_engine/interpolation.py","65eed4e34d3aca59673e9d8b9b5ade03510ac3b53238a0652784a5a8712ecd4f"),
+    "카메라 좌표 유효성 검사":("video_engine/camera.py","ed8d3e32886d32be7bff72d75675d996690e780425593ab0ad05bd6755d39c1e"),
+    "scripts MP4 검증 오류 안내 개선":("scripts/verify_mp4.py","1281cc6351066197181d9aed100f86b7c85201ca5c2852b397c2308aa67a534c"),
+}
+
+def matches(root,goal,plan):
+    import hashlib
+    from kimho_pc.research import pick_target
+    try:
+        rel,a,b=pick_target(root,plan)
+        body=selection(read_source(root,rel),a,b)
+        return REVIEWED.get(goal)==(rel,hashlib.sha256(body.encode()).hexdigest())
+    except (ValueError,OSError,SyntaxError):return False

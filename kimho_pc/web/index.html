@@ -40,6 +40,7 @@
     </header>
     <div class="status-band" role="status"><span id="status-led" class="dot"></span><span id="status-text">연결 확인 중…</span><progress id="progress" class="hidden" max="100"></progress></div>
     <div id="global-error" class="global-error hidden" role="alert"></div>
+    <div id="worker-error" class="global-error hidden" role="alert"></div>
     <section id="page-dashboard" class="page content-page" aria-label="작업 대시보드">
       <div class="dash-head"><div><h1>작업 현황</h1><p id="dash-summary" class="small"></p></div><button type="button" id="dash-chat" class="outline">AI 대화 열기</button></div>
       <div class="metrics" role="group" aria-label="결과 필터">
@@ -114,7 +115,7 @@
        <button data-jump="projects">소스</button><button data-jump="goals">개발</button><button id="jump-review" data-jump="review">검토</button><button data-jump="queue" id="jump-queue">대기</button><button data-jump="connection">연결</button><button data-jump="sharing">자동화</button><button data-jump="errors">오류</button>
       </nav>
       <div class="panel" id="delivery">
-       <div class="button-row"><button class="primary" id="publish-all">전체 소스 맞춤 병합·푸시</button><span id="bundle-count"></span></div>
+       <div class="button-row"><button class="primary" id="publish-all">전체 소스 맞춤 병합·푸시</button><button id="publish-compatible" class="outline">충돌 파일 제외하고 병합</button><span id="bundle-count"></span></div>
        <p class="small">파일 이동과 함수 이름 변경을 찾아 관련 import까지 수정합니다. 전체 Python 검사 후 한 번에 올리며 충돌이 남으면 PC에 보관합니다. 채팅에서 ‘전송 대기 목록’ 또는 ‘전체 병합 후 푸시’를 입력하세요.</p>
        <label><input id="repair" type="checkbox"> 직접 검토한 코드까지 AI 재작성 및 재전송 허용</label>
        <p class="small">기존 패치는 보존합니다. 다른 PC의 변경을 보존하지 못하거나 재검사에 실패하면 전송을 중지합니다.</p>
@@ -161,6 +162,15 @@
     </section>
     <section id="page-settings" class="page content-page">
       <div class="page-heading"><div><h1>상태 · 설정</h1><p>로컬 AI 모델과 런타임을 확인합니다.</p></div></div>
+      <div class="panel"><h2>CPU · 고급 4B</h2>
+        <p id="cpu-stats"></p>
+        <div class="button-row">
+          <label>CPU 스레드 비율 <select id="cpu-share"><option>25</option><option>50</option><option>75</option><option>100</option></select> %</label>
+          <label>4B 문맥 길이 <select id="cpu-context"><option>4096</option><option>8192</option><option>16384</option><option>32768</option></select> 토큰</label>
+          <button class="primary" id="cpu-save">설정 적용</button>
+        </div>
+        <p class="small">비율은 사용할 논리 CPU 수를 정합니다. 실제 점유율은 작업에 따라 달라집니다. 긴 문맥은 RAM을 더 사용하며 설정 적용 시 엔진을 다시 준비합니다.</p>
+      </div>
       <div class="panel"><h2>로컬 AI 자동 복구</h2><label><input type="checkbox" id="keep-hot"> 시작할 때 설치된 모델 미리 준비 · 대기 중 자동 복구</label><p class="small">대기 중 15초마다 응답을 확인합니다. 채팅에서 ‘AI 엔진 상태’ 또는 ‘엔진 복구’로 관리하세요.</p><p id="health-note"></p></div>
       <div class="panel"><h2>PC 메모리와 모델 크기</h2><p id="ram-info"></p><p id="model-info" class="small"></p><p>AI 대화의 모델 메뉴에서 선택하세요. 여유 메모리 기준은 앱의 추정치이며 실제 사용량은 달라질 수 있습니다.</p></div>
       <div class="panel"><h2>설치 및 진단</h2><div class="button-row"><button class="primary" id="diagnose">설치 상태 검사</button><a class="outline link-button" href="https://aka.ms/vc14/vc_redist.x64.exe" target="_blank" rel="noopener noreferrer">공식 C++ 설치 ↗</a></div><pre id="diagnostic" class="result">아직 점검하지 않았습니다.</pre></div>

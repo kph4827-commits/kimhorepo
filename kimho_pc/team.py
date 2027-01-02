@@ -352,7 +352,7 @@ def recover_push(root,rows,repo,head):
         else:remaining.append(row)
     return remaining
 
-def send(root,records,failed=0,repair=None,progress=lambda message:None):
+def send(root,records,failed=0,repair=None,progress=lambda message:None,*,isolate=False):
     if not records:raise ValueError("병합할 파일 없음")
     if len({r["id"] for r in records})!=len(records):raise Conflict("중복된 작업 번호")
     if any(r.get("publish_candidate") for r in records):
@@ -374,15 +374,29 @@ def send(root,records,failed=0,repair=None,progress=lambda message:None):
         if stale:progress(f"기준 버전이 다른 {stale}건 · 최신 전체 소스에 맞춰 변경 재구성")
         paths=realign.Sources(w.root)
         moves=set()
-        errors=[]
+        errors=[];blocked={}
         for index,row in enumerate(records,1):
             for field in ("rebuilt","resolved_file","dependencies"):row.pop(field,None)
             progress(f"{index}/{len(records)} · {row['file']} 병합 중")
             try:stage(root,w,row,repair,paths=paths,moves=moves)
             except (ValueError,SyntaxError) as exc:
+                blocked[row["file"]]=str(exc)[:160]
                 errors.append(row["file"]+" · "+str(exc)[:160])
         if errors:
             if attempt<4 and tip(w.root)!=w.base:continue
+            if isolate:
+                # Never keep staged fragments of a failed file or a dependent chain.
+                good=[r for r in records if r["file"] not in blocked]
+                if good:
+                    progress("충돌 파일 제외 · 깨끗한 최신 소스에서 전체 재검사")
+                    result=send(root,good,failed+len(records)-len(good),repair,progress)
+                    for r in records:
+                        if r["file"] in blocked:
+                            r["blocked_at"]=w.base
+                            for key in ("sync_ticket","sync_group","sync_size","sync_index"):r.pop(key,None)
+                            outbox.persist(outbox.path_for(root,r["id"]),r)
+                            outbox.note_failure(root,r["id"],blocked[r["file"]])
+                    return result
             raise RevisionConflict(w.base,f"{len(errors)}건 충돌 · 전체 보류 · "+" / ".join(errors[:4]))
         if moves:progress("변경된 파일·함수 이름에 맞춰 전체 소스의 참조 정리 중")
         try:dependencies=realign.fix_imports(w.root,paths,moves)

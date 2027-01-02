@@ -15,8 +15,8 @@ def ci_status(sha, opener=open_public):
     try:
         with opener(req,15) as response:raw=response.read(MAX_JSON+1)
     except OSError as exc:
-        if isinstance(getattr(exc,"reason",exc),TimeoutError):
-            raise TimeoutError("GitHub 빌드 상태 조회 시간 초과 · 푸시 성공 여부는 별도로 확인하세요. 잠시 후 GitHub 상태를 다시 요청하세요.") from exc
+        if isinstance(getattr(exc,"reason",exc),TimeoutError) or "timed out" in str(exc).lower():
+            raise TimeoutError("GitHub 빌드 상태 조회 시간 초과 (15초) · 푸시 성공 여부는 별도로 확인하세요. 잠시 후 GitHub 상태를 다시 요청하세요.") from exc
         raise
     if len(raw)>MAX_JSON:raise ValueError("CI 응답 크기 초과")
     obj=json.loads(raw)

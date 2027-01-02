@@ -66,6 +66,7 @@ function setMode(next){
 }
 function updateControls(){
   const busy=!state || state.busy || localAction;
+  $("publish-compatible").disabled=busy||!state?.bundle?.files.length;
   $("publish-all").disabled=busy||!state?.bundle?.files.length;
   $("backup-all").disabled=busy||!state?.outbox.length;
   $("bulk-plan").disabled=busy;$("goal-file").disabled=busy;
@@ -219,7 +220,7 @@ function drawDashboard(s){
   };
   s.remaining.forEach((task,i)=>add(task,"",i<running?"진행 중":"대기",i<running?"처리 중":"순서 "+(completed+i+1),"—"));
   for(const r of [...s.run_rows].reverse())add(r.task,r.file,r.status,r.note,r.time);
-  for(const task of s.failed_goals)if(!s.run_rows.some(r=>r.task===task&&r.status==="실패"))add(task,"","실패","이전 실행에서 복원","—");
+  for(const task of s.failed_goals)if(!s.run_rows.some(r=>r.task===task&&r.status==="실패"))add(task,"","실패","이전 기록에 원인과 시각이 없습니다. 실패만 재시도로 현재 소스를 확인하세요.","—");
   setText("dash-empty",query||resultFilter!=="total"?"조건에 맞는 작업이 없습니다.":"실행할 작업을 선택하면 여기에 결과가 표시됩니다.");
   hide("dash-empty",rows.childElementCount>0);
 }
@@ -288,6 +289,14 @@ function draw(s){
   hide("batch",!s.batch.length);setText("batch",s.batch.join("\n\n"));
 
   setText("version","v"+s.version);setText("engine",s.engine?(s.profile!=="fast"&&s.active_profile==="fast"?"0.6B 임시 연결":"로컬 AI 연결됨"):s.warming?"AI 준비 중":"AI 준비 전");$("engine").classList.toggle("ready",s.engine);
+  const reason=s.error?.message||"";
+  setText("worker-error",reason);hide("worker-error",!reason);
+  if(changed("cpu-config",[s.cpu_percent,s.quality_context])){
+    $("cpu-share").value=String(s.cpu_percent);$("cpu-context").value=String(s.quality_context);
+  }
+  $("cpu-save").disabled=s.busy||s.warming||!!s.pair;
+  const threads=Math.max(1,Math.floor(s.cpu_count*s.cpu_percent/100));
+  setText("cpu-stats","사용 가능 "+s.cpu_count+"개 · 설정 "+threads+"개"+(s.engine&&s.active_threads?" · 실행 중 "+s.active_threads+"개 / "+s.active_context+" 토큰":""));
   setText("status-text",s.status);$("status-led").classList.toggle("live",s.busy||s.engine);
   hide("progress",!s.busy);
   if(s.progress===null)$("progress").removeAttribute("value");else $("progress").value=s.progress;
@@ -677,6 +686,12 @@ function drawHistory(){
 }
 $("older-prev").onclick=()=>{historyPage--;drawHistory();};
 $("older-next").onclick=()=>{historyPage++;drawHistory();};
+$("cpu-save").onclick=()=>action({action:"cpu",percent:Number($("cpu-share").value),context:Number($("cpu-context").value)});
+$("publish-compatible").onclick=()=>{
+  const b=state.bundle;
+  if(b.files.length&&confirm(b.files.length+"건 중 충돌한 파일은 PC에 남기고 나머지 변경을 재검사한 뒤 공개 공유 브랜치에 올릴까요?\n"+[...new Set(b.files)].join("\n")))
+    action({action:"publish-all",isolate:true,token:b.token,confirmed:true});
+};
 $("publish-all").onclick=()=>{
   const b=state.bundle;
   if(b.files.length&&confirm("수정안과 업로드 대기 "+b.files.length+"건을 최신 소스와 병합하고 연관 파일의 import까지 검증해 공개 kimho-pc-sync/live에 한 번에 전송할까요?\n"+[...new Set(b.files)].join("\n")))

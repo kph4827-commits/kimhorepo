@@ -254,7 +254,7 @@ jobs:
             done
             return 1
           }
-          if [[ "$GITHUB_REF" == refs/heads/kimho-pc-sync/live && "$COMMIT_TITLE" == "Kimho AI PC 0.18.0 durable sync and engine quality" ]]; then
-            publish_revision kimho-ai-pc-v0.18.0 "Unsigned test build. Verified push recovery, persistent results, chat quality checks and dashboard controls."
+          if [[ "$GITHUB_REF" == refs/heads/kimho-pc-sync/live && "$COMMIT_TITLE" == "Kimho AI PC 0.19.0 CPU controls and recovery" ]]; then
+            publish_revision kimho-ai-pc-v0.19.0 "Unsigned test build. CPU tuning, failure details, verified maintenance checks and selective local merge."
           fi
           publish_revision "$tag" "Unsigned PC test build. Opt-in shared source integration and local session restore."

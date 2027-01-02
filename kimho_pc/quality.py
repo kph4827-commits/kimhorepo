@@ -34,10 +34,11 @@ def guidance(prompt,style):
 
 def recent(history, budget=8400):
     pairs = []
+    scale = max(1, min(4, budget // 8400))
     for i in range(len(history) - 2, max(-1, len(history) - 13), -2):
         if budget < 160: break
         pair = []
-        for msg, share in zip(history[i:i+2], (min(900, budget // 3), min(1750, budget * 2 // 3))):
+        for msg, share in zip(history[i:i+2], (min(900*scale, budget // 3), min(1750*scale, budget * 2 // 3))):
             raw = msg["content"].encode()
             if len(raw) <= share:
                 content = msg["content"]
@@ -45,7 +46,7 @@ def recent(history, budget=8400):
                 cut = max(0, share - 5)
                 correction = msg["role"]=="user" and re.search("정정|수정할게|아니라|바꿀게",msg["content"])
                 front = cut // (5 if correction else 2)
-                content = raw[:front].decode(errors="ignore") + "\n…\n" + raw[-(front - 1):].decode(errors="ignore")
+                content = raw[:front].decode(errors="ignore") + "\n…\n" + raw[-(cut-front):].decode(errors="ignore")
             pair.append({"role": msg["role"], "content": content})
             budget -= len(content.encode())
         if len(pair) == 2:

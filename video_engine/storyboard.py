@@ -14,7 +14,7 @@ class Shot:
         if self.transition not in ("cut","fade","wipe"):raise ValueError("Invalid transition")
 
 def shot_at(shots,t):
-    if not isfinite(t) or t < 0:
+    if isinstance(t,bool) or not isinstance(t,(float,int)) or t < 0 or (isinstance(t,float) and not isfinite(t)):
         raise ValueError("Negative or non-finite time")
     from decimal import Decimal
     point=Decimal(str(t))

@@ -24,9 +24,10 @@ AI 엔진 및 채팅 인식 성능을 극대화하세요.
         self.assertEqual(intent.command("자체 기능개선 끄기","auto",[])[0],"self_off")
     def test_threads(self):
         from kimho_pc.runtime import LocalRuntime
-        for cpus,n in [(1,1),(8,7),(24,23),(64,32)]:
-            with patch("os.process_cpu_count",return_value=cpus,create=True):
-                self.assertEqual(LocalRuntime.worker_threads(),n)
+        for cpus in (1,8,24,64,128):
+            with patch.object(LocalRuntime,"available_cpus",return_value=cpus):
+                self.assertEqual(LocalRuntime.worker_threads(),cpus)
+                self.assertEqual(LocalRuntime.worker_threads(50),max(1,cpus//2))
     def test_reordered_dictionary(self):
         old="def f(): return {'a': 10, 'b': 20}\n"
         live="def f(): return {'extra': 5, 'b': 25, 'a': 10}\n"

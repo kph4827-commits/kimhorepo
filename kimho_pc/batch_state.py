@@ -1,11 +1,18 @@
 """Persist unfinished goals and the latest local processing report."""
-import json,os,uuid
+import json,os,uuid,re
+
+def failure(exc):
+    raw=str(exc).strip() or "상세 메시지 없음 · 로컬 설치 상태와 연결을 확인하세요."
+    raw=re.sub(r"(?i)https?://[^/\s]*@","https://***@",raw)
+    raw=re.sub(r"(?i)(?:gh[pousr]_|github_pat_)\w+|bearer\s+\S+","[숨김]",raw)
+    return f"{type(exc).__name__} · {raw[:1100]}"
+
 from pathlib import Path
 
 def load(root,*,tickets=None,progress=None):
     path=Path(root)/"unfinished.json"
     try:
-        if path.is_symlink() or path.stat().st_size>160000:raise ValueError()
+        if path.is_symlink() or path.stat().st_size>400000:raise ValueError()
         data=json.loads(path.read_text(encoding="utf8"))
         remaining,failed,offline=data["remaining"],data["failed"],data["offline"]
         if type(offline)!=bool or not all(isinstance(x,list) for x in (remaining,failed)):raise ValueError()
@@ -31,12 +38,17 @@ def atomic_json(path,data):
     finally:tmp.unlink(missing_ok=True)
 
 def save_report(root,remaining,failed,completed,rows,results):
-    atomic_json(Path(root)/"last-run.json",dict(remaining=remaining,failed=failed,completed=completed,rows=rows[-50:],results=results[-50:]))
+    atomic_json(Path(root)/"last-run.json",dict(remaining=remaining,failed=failed,completed=completed,rows=rows[-50:],results=[x[:2500] for x in results[-50:]]))
 
 def load_report(root,remaining,failed,progress):
-    path=Path(root)/"last-run.json"
+    rows,results=_report(Path(root)/"last-run.json",remaining,failed,progress)
+    if failed and not rows:
+        rows,_=_report(Path(root)/"unfinished.json",remaining,failed,progress)
+    return rows,results
+
+def _report(path,remaining,failed,progress):
     try:
-        if path.is_symlink() or path.stat().st_size>250000:return [],[]
+        if path.is_symlink() or path.stat().st_size>1200000:return [],[]
         data=json.loads(path.read_text(encoding="utf8"))
         if data["remaining"]!=remaining or data["failed"]!=failed:return [],[]
         completed=data["completed"];rows=data["rows"];results=data["results"]
@@ -49,9 +61,11 @@ def load_report(root,remaining,failed,progress):
         return rows,results
     except (OSError,ValueError,KeyError,TypeError):return [],[]
 
-def write(root,remaining,failed,offline,*,tickets=None,completed=0):
+def write(root,remaining,failed,offline,*,tickets=None,completed=0,failure_rows=()):
     path=Path(root)/"unfinished.json"
     if not remaining and not failed:
         path.unlink(missing_ok=True)
         return
-    atomic_json(path,dict(remaining=remaining,failed=failed,offline=offline,completed=completed,saved=tickets if not offline else {}))
+    rows=[{k:r[k][:limit] for k,limit in (("task",2000),("status",20),("file",250),("time",20),("note",350))}
+          for r in failure_rows if r["status"]=="실패" and r["task"] in failed][-50:]
+    atomic_json(path,dict(rows=rows,results=[],remaining=remaining,failed=failed,offline=offline,completed=completed,saved=tickets if not offline else {}))

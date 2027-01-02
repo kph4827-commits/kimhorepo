@@ -30,7 +30,7 @@ def local_chat(body,port,*,opener=None,timeout=300):
     messages=body.get("messages")
     if not isinstance(messages,list) or not 1<=len(messages)<=14:raise ValueError("Invalid messages")
     if any(not isinstance(m,dict) or m.get("role") not in ("system","user","assistant") or not isinstance(m.get("content"),str) or len(m["content"])>16000 for m in messages):raise ValueError("Invalid messages")
-    if any(not m["content"].strip(" \t\r\n\u200b\ufeff").strip() for m in messages):
+    if any(not m["content"].translate({0x200b:None,0xfeff:None,0x2060:None}).strip() for m in messages):
         raise ValueError("빈 메시지는 전송할 수 없습니다.")
     # Disable Qwen thinking at the chat template and reserve the output budget for final text.
     payload={"model":"local","messages":messages,"max_tokens":1536,"temperature":0.3,

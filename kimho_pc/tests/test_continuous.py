@@ -70,6 +70,29 @@ class CommandCenter(unittest.TestCase):
             self.assertEqual(seen[3:],[seen[1]])
             self.assertFalse(other.failed_goals)
             self.assertTrue(other.batch_offline)
+    def test_reviewed_retry(self):
+        from kimho_pc import maintenance,batch_state
+        goals=list(maintenance.REVIEWED)
+        batch_state.write(self.root,[],goals,True,completed=len(goals))
+        app=self.app()
+        w=Mock(root=Path(__file__).resolve().parents[2],base="a"*64,notice="")
+        with patch("kimho_pc.outbox.BatchSource",return_value=Mock(return_value=w)):
+            app.action(dict(action="chat",prompt="실패만 재시도"))
+            app.worker.join(6)
+        self.assertEqual(len(app.run_rows),12)
+        self.assertEqual({r["status"] for r in app.run_rows},{"반영됨"})
+        app.ensure_runtime.assert_not_called()
+    def test_failure_backup(self):
+        from kimho_pc import batch_state
+        app=self.app()
+        app.remaining=["test"]
+        note=batch_state.failure(ValueError("ghp_secret timed out"))
+        app.finish_item(["error"],"test",Mock(relative="a.py"),"실패",note)
+        (self.root/"last-run.json").unlink()
+        row=self.app().run_rows[0]
+        self.assertTrue(row["time"])
+        self.assertIn("timed out",row["note"])
+        self.assertNotIn("secret",row["note"])
     def test_help(self):
         app=self.app()
         app.action(dict(action="chat",prompt="/help"))
