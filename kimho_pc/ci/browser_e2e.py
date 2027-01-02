@@ -282,7 +282,9 @@ def main():
                 expect(page.locator("#prompt")).to_have_value("작업 추가: 영상 화질 개선")
                 page.locator("#prompt").fill("최근 결과")
                 page.locator("#send").click()
-                expect(page.locator("#messages .message.assistant").last).to_contain_text("최신 소스에 이미 반영됨")
+                latest=page.locator("#messages .message.assistant").last
+                expect(latest).to_contain_text("기존 저장본 유지")
+                assert latest.inner_text().count("기존 저장본 유지")==3,latest.inner_text()
                 assert not unexpected and not errors,(unexpected,errors)
                 print("Command menu, three consecutive checks, duplicate prevention and progress report passed",flush=True)
                 page.locator("#quit").click()
