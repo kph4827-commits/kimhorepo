@@ -168,7 +168,12 @@ def research(query,*,technical=False,wiki=lookup_wikipedia,github=github_search,
         lang="ko" if re.search(r"[가-힣]",query) else "en"
         sources.extend(Source(r.title,r.excerpt,r.url,"위키백과","CC BY-SA") for r in wiki(query,lang))
     except Exception:errors.append("위키백과 조회 실패")
-    return Research(tuple(sources[:7]),tuple(errors))
+    unique={}
+    for source in sources:
+        parsed=urllib.parse.urlsplit(source.url)
+        key=(parsed.scheme.lower(),parsed.netloc.lower(),parsed.path or "/",parsed.query,parsed.fragment)
+        unique.setdefault(key,source)
+    return Research(tuple(unique.values())[:7],tuple(errors))
 
 def source_text(result):
     if not result.sources:

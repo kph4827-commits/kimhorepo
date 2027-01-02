@@ -12,7 +12,8 @@ def disjoint(current,old,new):
             change=i,j,lines[k:l]
             if change in changes:continue
             for a,b,_ in changes:
-                if max(a,i)<min(b,j) or a==i or a<i<b or i<a<j:return None
+                # An insertion at either edge survives a neighboring replacement.
+                if max(a,i)<min(b,j) or a==b==i==j or a<i<b or i<a<j:return None
             changes.append(change)
     for a,b,repl in sorted(changes,reverse=True):source[a:b]=repl
     return "".join(source)

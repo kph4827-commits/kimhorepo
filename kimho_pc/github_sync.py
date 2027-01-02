@@ -12,10 +12,15 @@ def ci_status(sha, opener=open_public):
     if not isinstance(sha, str) or not SHA.fullmatch(sha):raise ValueError("잘못된 커밋 ID")
     url=f"https://api.github.com/repos/{REPO}/actions/runs?head_sha={sha}&event=push&per_page=10"
     req=urllib.request.Request(url,headers={"User-Agent":"KimhoAI-PC/0.1.6","Accept":"application/vnd.github+json","Accept-Encoding":"identity"})
-    with opener(req,15) as response:raw=response.read(MAX_JSON+1)
+    try:
+        with opener(req,15) as response:raw=response.read(MAX_JSON+1)
+    except OSError as exc:
+        if isinstance(getattr(exc,"reason",exc),TimeoutError):
+            raise TimeoutError("GitHub 빌드 상태 조회 시간 초과 · 푸시 성공 여부는 별도로 확인하세요. 잠시 후 GitHub 상태를 다시 요청하세요.") from exc
+        raise
     if len(raw)>MAX_JSON:raise ValueError("CI 응답 크기 초과")
     obj=json.loads(raw)
-    if not isinstance(obj,dict) or not isinstance(obj.get("workflow_runs"),list):raise ValueError("CI 음답 형식 오류")
+    if not isinstance(obj,dict) or not isinstance(obj.get("workflow_runs"),list):raise ValueError("CI 응답 형식 오류")
     rows=[]
     for run in obj["workflow_runs"][:10]:
         if not isinstance(run,dict) or run.get("head_sha")!=sha or run.get("event")!="push":continue

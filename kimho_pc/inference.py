@@ -26,9 +26,12 @@ def answer_text(value):
 
 def local_chat(body,port,*,opener=None,timeout=300):
     if type(port) is not int or not 1<=port<=65535:raise ChatError("로컬 AI 연결이 준비되지 않았습니다.")
+    if not isinstance(body,dict):raise ValueError("Invalid messages")
     messages=body.get("messages")
     if not isinstance(messages,list) or not 1<=len(messages)<=14:raise ValueError("Invalid messages")
     if any(not isinstance(m,dict) or m.get("role") not in ("system","user","assistant") or not isinstance(m.get("content"),str) or len(m["content"])>16000 for m in messages):raise ValueError("Invalid messages")
+    if any(not m["content"].strip(" \t\r\n\u200b\ufeff").strip() for m in messages):
+        raise ValueError("빈 메시지는 전송할 수 없습니다.")
     # Disable Qwen thinking at the chat template and reserve the output budget for final text.
     payload={"model":"local","messages":messages,"max_tokens":1536,"temperature":0.3,
              "stream":False,"chat_template_kwargs":{"enable_thinking":False}}

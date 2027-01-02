@@ -5,9 +5,12 @@ def inspect_frames(frames):
     previous = None
     count = static = 0
     total = 0.0
-    for frame in frames:
+    if frames is None:raise ValueError("Missing frames")
+    for index,frame in enumerate(frames,1):
+        if isinstance(getattr(frame,"size",None),tuple) and 0 in frame.size:
+            raise ValueError(f"Empty frame at position {index}")
         if not callable(getattr(frame, "convert", None)):
-            raise ValueError("Invalid frame format")
+            raise ValueError(f"Invalid frame format at position {index}")
         # Pillow objects have size, not shape. Signed arithmetic prevents uint8 wrap.
         pixels = np.asarray(frame.convert("RGB"), dtype=np.int16)
         if not pixels.size:

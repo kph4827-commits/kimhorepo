@@ -59,6 +59,9 @@ def control(text):
 
 def parse(text):
     from kimho_pc import intent,maintenance
+    from kimho_pc.phrasing import normalize_korean
+    if ":" not in text and "：" not in text:
+        text=normalize_korean(text)
     kind=control(text)
     if kind:return kind,""
     value=key(text)

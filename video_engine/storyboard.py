@@ -16,9 +16,12 @@ class Shot:
 def shot_at(shots,t):
     if not isfinite(t) or t < 0:
         raise ValueError("Negative or non-finite time")
-    start = 0
+    from decimal import Decimal
+    point=Decimal(str(t))
+    start=Decimal(0)
     for shot in shots:
-        if t < start + shot.seconds:
-            return shot, t - start
-        start += shot.seconds
+        end=start+Decimal(str(shot.seconds))
+        if point < end:
+            return shot, float(point-start)
+        start=end
     return None, 0

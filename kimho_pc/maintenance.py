@@ -29,6 +29,11 @@ def patch(work,target,goal):
         if original.startswith("def normalize_korean(") and original.count(anchor)==1:
             return original.replace(anchor,rule+"\n"+anchor)
     if goal==ENGINE and rel=="kimho_pc/web_app.py":
+        if 'except OSError:' in original:
+            line='            return bool(self.runtime.is_alive() and getattr(self.runtime,"healthy",lambda:True)())'
+            guard='            if self.quit.is_set():return False'
+            if guard in original:return None
+            if original.count(line)==1:return original.replace(line,guard+"\n"+line)
         anchor='        return self.runtime.is_alive() and getattr(self.runtime,"healthy",lambda:True)()'
         rule='        except (OSError,TimeoutError):return False'
         if rule in original:return None

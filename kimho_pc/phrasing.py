@@ -14,6 +14,8 @@ def normalize_korean(text):
     value=re.sub(r"인식기능|인식 기능|인식력|인식률","인식",value)
     value=re.sub(r"해\s*(?:죠|주라|쥐|줘요|주세용|주세여|줘봐|줘유)(?=[.!,\s]|$)","해줘",value)
     value=re.sub(r"기능\s*개션|기능\s*게선","기능개선",value)
+    value=re.sub(r"기능\s*(계선|개산|개썬)", "기능개선",value)
+    value=re.sub(r"(?:연속|연쏙)\s*(개션|계선|개산)", "연속개선",value)
     return value.strip()
 
 def numbered(text):

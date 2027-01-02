@@ -122,8 +122,11 @@ class RenderQueue:
 
     def status(self, ident):
         with self.lock:
-            if ident not in self.jobs: raise KeyError(ident)
-            return dict(self.jobs[ident])
+            if not isinstance(ident,str) or ident not in self.jobs: raise KeyError(ident)
+            job=dict(self.jobs[ident])
+            job["ready"]=job["state"]=="done"
+            job["finished"]=job["state"] in ("done","failed","error")
+            return job
 
     def video(self, ident):
         if self.status(ident)["state"] != "done": raise RuntimeError("render not ready")

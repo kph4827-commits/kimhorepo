@@ -31,7 +31,7 @@ from kimho_pc.runtime import MODELS,limits,check_capacity
 from kimho_pc.quality import goals_for,STYLES
 from kimho_pc import outbox,review_cache,batch_state,intent,error_log
 from kimho_pc import team,handoff,areas
-VERSION="0.14.0"
+VERSION="0.15.0"
 WEB_ROOT=Path(__file__).resolve().with_name("web")
 MAX_REQUEST=192*1024
 MODES={"auto","chat","web","develop"}
@@ -112,14 +112,20 @@ class BrowserApp:
 
     def download_progress(self,name,n,total):
         if self.quit.is_set():raise RuntimeError("종료 요청")
+        n=max(0,n)
+        total=max(0,total)
+        if total:n=min(total,n)
         if total==1:
             self.set_status("AI 엔진 시작 중…" if n else name+"…")
             return
         self.set_status(f"{name}: {n/1e6:.1f}/{total/1e6:.1f} MB",min(100,round(n*100/total)) if total else None)
-        if name=="AI 모델" and n==total:self.set_status("AI 모델 준비 완료 · 엔진 시작 중…")
+        if name=="AI 모델" and total and n==total:self.set_status("AI 모델 준비 완료 · 엔진 시작 중…")
 
     def responsive(self):
-        return self.runtime.is_alive() and getattr(self.runtime,"healthy",lambda:True)()
+        try:
+            return bool(self.runtime.is_alive() and getattr(self.runtime,"healthy",lambda:True)())
+        except OSError:
+            return False
 
     def ensure_runtime(self,offline=False,force=False):
         with self.engine_guard:
@@ -247,7 +253,7 @@ class BrowserApp:
                     self.journal.capture("video",RuntimeError(item.get("error","")))
             capacity={key:limits(self.root/"models",key) for key in ("large","max")}
             return {"live_commands":[name for name,_ in commands.CATALOG if commands.control(name) in commands.LIVE],"commands":commands.CATALOG,"completed":self.batch_counts["completed"],"sample_summary":self.health_summary(),"warming":self.warming,"keep_hot":not self.cold_flag.exists(),"health_note":self.health_note,"restarts":self.restarts,"capacity":capacity,"repair":self.repair_flag.exists(),"bundle":self.bundle(self.saved_changes),"active_profile":getattr(self.runtime,"active_profile",None),"reading":self.reading,"watch":self.watch_flag.exists(),"read_notice":self.read_notice,"catalog":self.catalog,"targets":list(areas.TARGETS),"team":self.team_status,"auto_sync":self.sync_flag.exists(),"auto_launch":self.boot_flag.exists(),"bulk":intent.BULK,"journal":self.journal.state(),"auto_develop":self.auto_develop,"direct_answers":self.shared.direct_answers,"sent":list(self.sent),"remaining":list(self.remaining),"batch_active":self.batch_active,"paused":self.pause_requested,
-                    "batch_offline":self.batch_offline,"batch_warning":self.batch_warning,"failed_goals":list(self.failed_goals),"outbox":self.saved_changes,"version":VERSION,"profile":self.profile,"batch":list(self.batch),"waiting":len(self.queue),"busy":self.busy,"status":self.status,"progress":self.progress,
+                    "batch_offline":self.batch_offline,"batch_warning":self.batch_warning,"failed_goals":list(self.failed_goals),"outbox":self.saved_changes,"version":VERSION,"profile":self.profile,"batch":list(self.batch),"waiting":len(self.queue),"busy":self.busy,"status":self.status,"progress":max(0,min(100,self.progress)) if type(self.progress) in (int,float) and float("-inf")<self.progress<float("inf") else None,
                     "pending":self.pending,"error":self.error,"engine":self.runtime.is_alive(),
                     "history":self.shared.snapshot(),"sources":list(self.sources),
                     "preview":dict(self.preview) if self.preview else None,
