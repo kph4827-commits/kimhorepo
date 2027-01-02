@@ -111,7 +111,7 @@ function message(role,text,cls="",question=""){
   const first=report?text.split("\n")[0].replace("기능개선 실행 결과 · ","기능개선 · "):longList?text.split("\n")[0].slice(0,90)+" …":text;
   box.append(node("div",role==="user"?"나":cls==="error"?"시스템 오류":"Kimho AI","message-name"),node("div",first,"message-body"));
   if(report){
-    const notice=text.split("\n").filter(x=>/^(GitHub |내장 핵심|남은 목표|이번 작업만|응답 규칙은)/.test(x));
+    const notice=text.split("\n").filter(x=>/^(GitHub |내장 |자체 기능개선 |실패한 목표|남은 목표|이번 작업만|응답 규칙은)/.test(x));
     if(notice.length)box.append(node("div",notice.join(" · "),"small"));
     collapsedText(box,"항목별 결과 보기",text.slice(text.indexOf("\n")+1).trim());
     const open=node("button","기능개선 열기","mode");open.onclick=()=>goPage("develop");box.append(open);
@@ -157,6 +157,8 @@ function draw(s){
   $("auto-sync").checked=s.auto_sync;$("auto-sync").disabled=s.busy;
   $("auto-launch").checked=s.auto_launch;$("auto-launch").disabled=s.busy||!s.auto_sync;
   setText("team-status",s.team);
+  $("self-run").disabled=s.busy||s.remaining.length>0||!!s.preview;
+  setText("self-note",(s.auto_develop?"자동 저장 켜짐":"검토 후 저장")+" · "+(s.auto_sync?"GitHub 자동 전송 켜짐":"GitHub 자동 전송 꺼짐")+" · 답변, 채팅 인식, 엔진 점검 3건을 모델 없이 실행합니다.");
   $("auto-develop").checked=s.auto_develop;$("auto-develop").disabled=s.busy;
   hide("outbox-link",!s.outbox.length);
   setText("outbox-link","업로드 대기 "+s.outbox.length+"건 보기");
@@ -417,6 +419,9 @@ $("chat-open-review").onclick=()=>goPage("develop");
 $("apply-rule").onclick=()=>action({action:"direct-answers",enabled:!state.direct_answers});
 $("direct-answers").onchange=()=>action({action:"direct-answers",enabled:$("direct-answers").checked});
 
+$("self-run").onclick=async()=>{
+  if(await action({action:"chat",prompt:"자체 기능개선 실행",mode:"auto",offline:$("offline").checked}))goPage("chat");
+};
 $("auto-develop").onchange=()=>action({action:"auto-develop",enabled:$("auto-develop").checked});
 $("outbox-link").onclick=()=>{goPage("develop");$("outbox").scrollIntoView({block:"center"});};
 

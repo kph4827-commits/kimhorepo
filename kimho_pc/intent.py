@@ -1,6 +1,7 @@
 """Explicit Korean improvement commands, independent of model generation."""
 import re, unicodedata
 from kimho_pc.research import classify,plan_for
+from kimho_pc import maintenance
 from kimho_pc.phrasing import normalize_korean,numbered,topics
 
 CHAT="채팅 답변 품질 향상"
@@ -19,6 +20,7 @@ def grouped(text):
     result=[]
     for item in items:
         if not item or len(item)>450:return None
+        if maintenance.ON.fullmatch(compact(item)):continue
         if re.fullmatch(r"(?:그리고)?(?:전반적으로|전체적으로)?(?:간소화및)?기능개선(?:적용|해줘|실행)?",compact(item)):
             result.append("화면 진행률 표시 간소화")
             continue
@@ -33,7 +35,7 @@ def grouped(text):
                 if idx is not None and len(result[idx])+len(detail)<495:result[idx]+=" / "+detail
                 else:result.append(goal)
         except ValueError:return None
-    return "\n".join(result) if len(result)<=50 else None
+    return "\n".join(result) if 0<len(result)<=50 else None
 
 def preview_selection(key,history):
     match=re.fullmatch(r"(?:미리보기|인식결과)([0-9]{1,2}(?:번?(?:,|와|과|및)[0-9]{1,2})*)번(?:만|을)?(?:실행|진행|적용)(?:해줘|해주세요|해)?",key)
@@ -62,6 +64,15 @@ def command(prompt,mode,history):
     if mode in ("chat","auto") and (re.search(r"[`“”‘’「」]|[\"']",text) and not text.startswith("/")):
         return "chat",prompt
     normalized=normalize_korean(text)
+    switch=compact(normalized)
+    if mode in ("auto","chat","develop"):
+        if maintenance.STATUS.fullmatch(switch):return "self_status",prompt
+        if maintenance.ON.fullmatch(switch):return "self_on",prompt
+        if maintenance.OFF.fullmatch(switch):return "self_off",prompt
+        if maintenance.RUN.fullmatch(switch):return "develop","\n".join((CHAT,*maintenance.GOALS))
+        if mode=="develop" and numbered(normalized) and maintenance.activates(text):
+            goals=grouped(normalized)
+            if goals:return "develop",goals
     query=compact(normalized).rstrip("?？")
     if mode in ("chat","auto"):
         if re.fullmatch(r"(?:로컬)?(?:ai|인공지능)?엔진(?:상태|가동[률율]|상태확인|연결상태|점검)(?:확인|조회|보여|알려)?(?:해줘|주세요|해주세요|줘)?",query):

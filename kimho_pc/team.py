@@ -81,6 +81,9 @@ def combine(current,old,new):
         except RuntimeError as e:
             value=align.disjoint(current,old,new)
             if value is not None:return value
+            from kimho_pc.merge_text import named_options
+            value=named_options(current,old,new)
+            if value is not None:return value
             try:value=align.merge_expressions(current,old,new)
             except (ValueError,SyntaxError):value=None
             if value is not None:return value
@@ -342,6 +345,17 @@ def send(root,records,failed=0,repair=None,progress=lambda message:None):
 
 def fingerprint(row):
     return hashlib.sha256((row["base"]+"\0"+row["file"]+"\0"+row["diff"]).encode()).hexdigest()
+
+def resumed_rows(root,tickets):
+    if not tickets:return []
+    entries={r["id"]:r for r in outbox.pending(root)}
+    rows=[]
+    for key,fingerprint_at_save in tickets.items():
+        row=entries.get(key)
+        if not row or not row.get("automatic") or fingerprint(row)!=fingerprint_at_save:
+            raise Conflict("재개한 작업의 로컬 저장본이 변경되었습니다. 전체 병합에서 확인하세요.")
+        rows.append(row)
+    return rows
 
 def retry_rows(root,head=None):
     groups={}

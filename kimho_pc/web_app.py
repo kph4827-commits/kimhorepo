@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 
 from kimho_pc.runtime import provisioning_lock, LocalRuntime, ENGINE_SIZE, MODEL_SIZE, VC_REDIST_URL
 from kimho_pc.shared import SharedChat, PairingBridge
+from kimho_pc import maintenance
 from kimho_pc.conversations import ConversationStore
 from kimho_pc.inference import local_chat,TransportError
 from kimho_pc.research import classify, plan_for, research, source_text, prompt_reference, DOCS
@@ -30,7 +31,7 @@ from kimho_pc.runtime import MODELS,limits,check_capacity
 from kimho_pc.quality import goals_for,STYLES
 from kimho_pc import outbox,review_cache,batch_state,intent,error_log
 from kimho_pc import team,handoff,areas
-VERSION="0.11.0"
+VERSION="0.12.0"
 WEB_ROOT=Path(__file__).resolve().with_name("web")
 MAX_REQUEST=192*1024
 MODES={"auto","chat","web","develop"}
@@ -52,13 +53,15 @@ class BrowserApp:
         self.pending_build=self.root/"pending-build.txt"
         self.watch_flag=self.root/"watch-source.enabled";self.next_read=0;self.reading=False;self.read_notice=""
         self.catalog={};self.team_status="자동 전송 꺼짐";self.next_poll=0;self.polling=False
+        self.local_rules=self.root/"maintained-rules.enabled"
         self.auto_develop=not (self.root/"review-before-save.enabled").exists()
         self.shared.direct_answers=(self.root/"direct-answers.enabled").is_file()
         self.bridge=PairingBridge();self.conversations=ConversationStore(self.root/"conversations.sqlite3")
         self.lock=threading.RLock();self.busy=False;self.status="질문을 보내면 AI가 자동 준비됩니다."
         self.progress=None;self.pending=None;self.error=None;self.sources=[];self.preview=None
         self.workspace=None;self.edit=None;self.approval=None;self.last_sync=None;self.github="연결 전"
-        self.remaining,self.failed_goals,self.batch_offline=batch_state.load(self.root)
+        self.batch_tickets={}
+        self.remaining,self.failed_goals,self.batch_offline=batch_state.load(self.root,tickets=self.batch_tickets)
         self.batch_active=False;self.pause_requested=False;self.batch_warning=""
         self.sent=outbox.sent_history(self.root);self.saved_changes=outbox.pending(self.root);self.queue=[];self.batch=[];self.profile="fast"
         try:
@@ -73,6 +76,7 @@ class BrowserApp:
         self.warming=False;self.next_health=0;self.failures=0;self.restarts=0
         self.health_note="자동 점검 대기"
         self.samples=0;self.successes=0
+        self.request_count=0;self.request_ok=0;self.request_recovered=0;self.last_latency=None
         try:
             cached=(self.root/"last-github-sync.txt").read_text(encoding="ascii").strip()
             if SHA.fullmatch(cached):self.last_sync=cached
@@ -92,7 +96,7 @@ class BrowserApp:
 
     def save_batch(self):
         try:
-            batch_state.write(self.root,self.remaining,self.failed_goals,self.batch_offline)
+            batch_state.write(self.root,self.remaining,self.failed_goals,self.batch_offline,tickets=self.batch_tickets)
             self.batch_warning=""
         except OSError:self.batch_warning="진행 내역 저장 실패 · 디스크와 폴더 권한을 확인하세요."
 
@@ -119,7 +123,13 @@ class BrowserApp:
     def ensure_runtime(self,offline=False,force=False):
         with self.engine_guard:
             if self.quit.is_set():raise RuntimeError("종료 요청")
-            if not force and self.responsive():return self.runtime.port
+            if not force:
+                for _ in range(2):
+                    if not self.runtime.is_alive():break
+                    try:
+                        if self.responsive():return self.runtime.port
+                    except OSError:
+                        if not self.local_rules.exists():raise
             recovering=force or self.runtime.is_alive()
             self.set_status("로컬 AI 준비 중…")
             self.bridge.stop()
@@ -130,6 +140,17 @@ class BrowserApp:
             return port
 
     def infer(self,request,body,port,**kwargs):
+        started=time.monotonic()
+        previous=self.restarts
+        self.request_count+=1
+        try:
+            result=self._infer_once_or_recover(request,body,port,**kwargs)
+            self.request_ok+=1
+            self.request_recovered+=int(self.restarts>previous)
+            return result
+        finally:self.last_latency=round(time.monotonic()-started,1)
+
+    def _infer_once_or_recover(self,request,body,port,**kwargs):
         """Retry inference only. Never replay a save, merge, or remote submission."""
         try:
             return request(body,port,**kwargs)
@@ -148,8 +169,10 @@ class BrowserApp:
         return self.infer(local_chat,body,port)
 
     def health_summary(self):
-        if not self.samples:return "대기 중 점검 기록 없음"
-        return f"대기 중 정상 응답 {self.successes}/{self.samples}회 ({100*self.successes/self.samples:.1f}%)"
+        idle=f"대기 점검 {self.successes}/{self.samples}회" if self.samples else "대기 점검 전"
+        if not self.request_count:return idle+" · AI 요청 전"
+        return (f"실제 요청 성공 {self.request_ok}/{self.request_count}회 ({100*self.request_ok/self.request_count:.1f}%)"
+                f" · 복구 성공 {self.request_recovered}회 · 최근 처리 {self.last_latency if self.last_latency is not None else '진행 중'}초 · "+idle)
 
     def tick_engine(self):
         if (self.busy or self.warming or self.quit.is_set() or self.pair_info or
@@ -257,14 +280,29 @@ class BrowserApp:
         if not isinstance(prompt,str) or not 1<=len(prompt.strip())<=limit:raise RequestError(f"입력 범위는 1~{limit}자입니다.")
         prompt=prompt.strip()
         if mode not in MODES:raise RequestError("지원하지 않는 채팅 모드")
-        detected,goal=intent.command(prompt,mode,self.shared.snapshot())
+        def recognize(text,choice):
+            if self.local_rules.exists() and choice in ("auto","chat") and not text.startswith("/"):
+                text=re.sub(r"기능개션|기능계선|기능개산|기능개선좀요","기능개선",text)
+            return intent.command(text,choice,self.shared.snapshot())
+        detected,goal=recognize(prompt,mode)
+        if detected in ("self_on","self_off","self_status"):
+            if detected!="self_status":
+                self.dispatch({"action":"auto-develop","enabled":detected=="self_on"})
+            def report_mode():
+                status="자체 기능개선 "+("켜짐" if self.auto_develop else "꺼짐 · 검토 후 저장")
+                detail="GitHub 자동 전송 "+("켜짐" if self.sync_flag.exists() else "꺼짐")
+                self.add_exchange(prompt,status+" · "+detail+"\n‘자체 기능개선 실행’으로 답변·채팅 인식·엔진을 한 번 점검합니다. 반복 예약은 시작하지 않습니다.")
+                self.set_status(status)
+            self.run("설정 확인 중",report_mode,prompt)
+            return
         if detected=="inspect":
             if not goal:raise RequestError("확인할 문장을 입력해 주세요.")
-            kind,value=intent.command(goal,"auto",self.shared.snapshot())
-            labels={"develop":"기능개선","web":"웹 조사","publish_queue":"병합·푸시 확인","queue_status":"전송 대기 조회","engine_status":"엔진 점검","recover_engine":"엔진 재시작","github_connect":"GitHub 연결","github_status":"GitHub 상태","chat":"일반 대화"}
+            kind,value=recognize(goal,"auto")
+            labels={"self_on":"자체 기능개선 켜기","self_off":"자체 기능개선 끄기","self_status":"자체 기능개선 상태","develop":"기능개선","web":"웹 조사","publish_queue":"병합·푸시 확인","queue_status":"전송 대기 조회","engine_status":"엔진 점검","recover_engine":"엔진 재시작","github_connect":"GitHub 연결","github_status":"GitHub 상태","chat":"일반 대화"}
             result="인식 결과 · "+labels.get(kind,"미리보기")+" (실행 안 함)"
             if kind=="develop":
                 result+="\n"+"\n".join(f"{i}. {task} → {plan.relative}" for i,(task,plan) in enumerate(goals_for(value),1))
+            if kind=="develop" and maintenance.activates(goal):result+="\n전체 요청 실행 시 자체 기능개선을 켭니다."
             if kind=="develop":result+="\n예시 · 미리보기 1번만 실행해줘"
             self.run("인식 확인 중",lambda:(self.add_exchange(prompt,result),self.set_status("인식 확인 완료")),prompt)
             return
@@ -299,6 +337,12 @@ class BrowserApp:
                 self.set_status("AI 엔진 상태 확인 완료")
             self.run("엔진 확인 중…",report_engine,prompt)
             return
+        activate=detected=="develop" and maintenance.activates(prompt)
+        if activate:
+            if self.approval:raise RequestError("기존 검토 항목을 먼저 승인하거나 폐기하세요.",409)
+            check=goals_for(goal)
+            if self.remaining and [x[0] for x in check]!=self.remaining:raise RequestError("미완료 작업을 먼저 이어서 실행하세요.",409)
+            self.dispatch({"action":"auto-develop","enabled":True})
         automatic=detected=="develop" and self.auto_develop
         if detected=="develop" and mode in ("auto","chat") and self.approval and not automatic:
             self.set_status("이미 생성한 수정안이 있습니다 · 검토 후 다음 작업을 실행하세요.")
@@ -306,7 +350,7 @@ class BrowserApp:
             return
         if detected=="develop" and mode in ("auto","chat") and self.remaining and "계속" in prompt:
             goal="\n".join(self.remaining);offline=self.batch_offline
-        rule_only=detected=="develop" and goal==intent.CHAT
+        rule_only=detected=="develop" and all(t in (intent.CHAT,*maintenance.GOALS) for t in goal.splitlines())
         if detected in ("web","develop","github_connect","github_status") and consent is not True and not automatic and not (offline and detected=="develop"):
             if detected=="develop":
                 plans=goals_for(goal)
@@ -339,9 +383,11 @@ class BrowserApp:
                 else:self.add_exchange(prompt,answer)
                 self.set_status("공개 웹 조회 완료")
             elif detected=="develop":
-                sync_rows=[];results=[];saved_count=0;reused=0;live_applied=False
+                results=[];saved_count=0;reused=0;live_applied=False
+                if not self.remaining or not automatic or offline or not self.sync_flag.exists():self.batch_tickets.clear()
+                sync_rows=team.resumed_rows(self.root,self.batch_tickets)
                 port=None
-                if not automatic and plans[0][0]!=intent.CHAT:
+                if not automatic and plans[0][0] not in (intent.CHAT,*maintenance.GOALS):
                     port=self.ensure_runtime(offline=True) if offline else self.ensure_runtime()
                 with self.lock:
                     self.batch=[];self.batch_active=True
@@ -356,7 +402,7 @@ class BrowserApp:
                         if self.pause_requested:break
                     def progress(label):self.set_status(f"{index}/{len(plans)} · {label}",round((index-1)*100/len(plans)))
                     try:
-                        if task!=intent.CHAT and (index>1 or port is None):
+                        if task not in (intent.CHAT,*maintenance.GOALS) and (index>1 or port is None):
                             port=self.ensure_runtime(offline=True) if offline else self.ensure_runtime()
                         draft=make_draft(self.root,plan,task,port,self.code_relay,progress=progress,offline=offline,allow_local=True,prepare=source_batch)
                         if draft.workspace and not offline and not getattr(draft.workspace,"notice","") and draft.workspace.base!=self.catalog.get("sha"):
@@ -371,7 +417,7 @@ class BrowserApp:
                         libraries="로컬 전용" if offline else "참고 API · "+(", ".join(refs) or "문서 미확인")
                         if getattr(draft,"already_applied",False):
                             reused+=1
-                            results.append(f"{index}. {task} · 최신 소스에 이미 반영됨")
+                            results.append(f"{index}. {task} · {plan.relative} · 최신 소스에 이미 반영됨")
                             with self.lock:
                                 self.batch=list(results);self.remaining.pop(0);self.save_batch()
                             continue
@@ -389,8 +435,9 @@ class BrowserApp:
                                 reused+=1
                                 checkpoint="기존 저장본 유지 · "+record["id"]
                             with self.lock:self.saved_changes=outbox.pending(self.root)
-                            if self.sync_flag.exists() and not offline and not getattr(draft.workspace,"notice","") and is_new:
+                            if self.sync_flag.exists() and not offline and is_new:
                                 sync_rows.append(record)
+                                self.batch_tickets[record["id"]]=team.fingerprint(record)
                             if getattr(draft,"rule_based",False):
                                 try:
                                     (self.root/"direct-answers.enabled").touch(exist_ok=True)
@@ -407,7 +454,7 @@ class BrowserApp:
                         plus=sum(line.startswith("+") and not line.startswith("+++") for line in edit.diff.splitlines())
                         minus=sum(line.startswith("-") and not line.startswith("---") for line in edit.diff.splitlines())
                         origin=getattr(draft.workspace,"source","GitHub")
-                        kind="오류 문구 변경" if getattr(draft,"direct_edit",False) else "기본 규칙 수정안" if getattr(draft,"rule_based",False) else "AI 수정안"
+                        kind="규칙 기반 수정" if getattr(draft,"direct_edit",False) else "기본 규칙 수정안" if getattr(draft,"rule_based",False) else "AI 수정안"
                         result=f"{index}. {task} · {kind} · {origin} · {libraries} · 웹 출처 {len(draft.research.sources)}개\n{edit.relative} · +{plus} / −{minus}줄 · 검사 통과 · {checkpoint}"
                     except Exception as exc:
                         self.journal.capture("development",exc)
@@ -419,8 +466,14 @@ class BrowserApp:
                 summary=f"기능개선 실행 결과 · 수정안 {int(bool(self.approval))+len(self.queue)}건 · 이번 실패 {sum('개선안 생성 실패' in x for x in results)}건\n\n"+"\n\n".join(results)
                 if automatic:
                     summary=f"기능개선 실행 결과 · 로컬 저장 {saved_count}건 · 중복 {reused}건 · 실패 {sum('개선안 생성 실패' in x for x in results)}건\n\n"+"\n\n".join(results)
+                    if all(x in [t for t,_ in plans] for x in (intent.CHAT,*maintenance.GOALS)) and not self.remaining and not self.failed_goals:
+                        self.local_rules.touch(exist_ok=True)
+                        summary+="\n내장 명령 인식 및 엔진 복구 규칙 적용 완료"
+                    if activate:summary+="\n자체 기능개선 켜짐 · 새 명령부터 자동 저장합니다."
                     if live_applied:summary+="\n내장 핵심 답변 규칙 적용 완료 · 다음 질문부터 사용합니다."
-                    if sync_rows and not self.remaining and not self.pause_requested and self.sync_flag.exists():
+                    if sync_rows and self.failed_goals:
+                        summary+="\n실패한 목표가 있어 묶음 전송을 보류했습니다. 저장된 항목은 전체 병합에서 확인하세요."
+                    elif sync_rows and not self.remaining and not self.pause_requested and self.sync_flag.exists():
                         message=self.integrate(sync_rows,len(self.failed_goals))
                         summary=summary.replace("\n","\n"+message+"\n",1)
                     else:summary+="\n이번 작업은 자동 전송하지 않았습니다. 기능개선 → 업로드 대기에서 확인하세요."
@@ -431,7 +484,9 @@ class BrowserApp:
                 if len(summary)>15000:summary=summary[:14500]+"\n… 전체 결과는 기능개선 메뉴에서 확인하세요."
                 self.add_exchange(prompt,summary)
                 if automatic and not self.remaining:
-                    self.set_status(f"자동 개발 완료 · 저장 {saved_count}건 · 중복 {reused}건 · 실패 {sum('개선안 생성 실패' in x for x in results)}건")
+                    failed=sum("개선안 생성 실패" in x for x in results)
+                    label="자동 개발 완료" if not failed else ("자동 개발 일부 실패" if saved_count or reused else "자동 개발 실패")
+                    self.set_status(f"{label} · 저장 {saved_count}건 · 중복 {reused}건 · 실패 {failed}건")
                     return
                 if reused and not self.remaining and not self.approval and not self.failed_goals:
                     self.set_status("최신 소스에 이미 반영됨");return
@@ -670,6 +725,8 @@ class BrowserApp:
                 flag.unlink(missing_ok=True);self.boot_flag.unlink(missing_ok=True);self.pending_build.unlink(missing_ok=True)
             self.next_poll=0
             if action=="auto-sync" and not enabled:
+                self.batch_tickets.clear()
+                if self.remaining:self.save_batch()
                 for row in outbox.pending(self.root):
                     if row.pop("sync_ticket",None):outbox.persist(outbox.path_for(self.root,row["id"]),row)
             self.team_status="공유 소스 확인 대기" if self.sync_flag.exists() else "자동 전송 꺼짐"
@@ -714,7 +771,7 @@ class BrowserApp:
         if action=="clear-batch":
             if self.busy or body.get("confirmed") is not True:raise RequestError("목록 삭제 확인 필요",409)
             batch_state.write(self.root,[],[],False)
-            self.failed_goals=[];self.remaining=[];self.batch_warning=""
+            self.failed_goals=[];self.remaining=[];self.batch_tickets.clear();self.batch_warning=""
             self.status="미완료 목록만 비웠습니다. 검토 중인 수정안과 로컬 저장본은 유지됩니다."
             return
         if action=="local-check":

@@ -54,6 +54,15 @@ def make_draft(app_root,plan:Plan,goal,port,relay,*,search=research,prepare=prep
             source=read_source(draft.workspace.root,relative)
             found=augment(found,goal,source,selection(source,first,last))
             draft.research=found
+        from kimho_pc import maintenance
+        if goal in maintenance.GOALS:
+            replacement=maintenance.patch(draft.workspace.root,draft.target,goal)
+            if replacement is None:
+                draft.already_applied=True
+                return draft
+            automatic_candidate(draft.workspace.root,relative,first,last,replacement)
+            draft.replacement=replacement;draft.valid=True;draft.direct_edit=True
+            return draft
         from kimho_pc.intent import quality_patch,CHAT
         if goal==CHAT and relative=="kimho_pc/quality.py":
             replacement=quality_patch(draft.workspace.root,draft.target)
