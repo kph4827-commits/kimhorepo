@@ -19,6 +19,7 @@ def tip(repo):
     approved_origin(repo)
     rows=git(repo,"ls-remote","--heads","origin",REF,BASE_REF,timeout=35)
     heads={k:v for v,k in (line.split() for line in rows.splitlines()) if SHA.fullmatch(v)}
+    if REF not in heads and BASE_REF not in heads:raise Conflict("GitHub에서 공유 브랜치와 초기 기준 브랜치를 찾지 못했습니다. 연결과 읽기 권한을 확인하세요.")
     return heads[REF] if REF in heads else heads[BASE_REF]
 
 def fetch_latest(root,interactive=False):
@@ -175,13 +176,15 @@ def reconcile(root,rel,old,new,current,repair):
     try:
         merged=combine(current,old,new)
         if merged==current:return current,False
-        check_globals(current,merged,rel)
         compile(merged,rel,"exec")
         name,_,proposed=changed_function(current,merged)
         previous=function_map(current)[name]
         first,last=bounds(previous)
-        if automatic_candidate(root,rel,first,last,function_text(merged,proposed)).result!=merged:
-            raise Conflict("선택 범위 밖에 변경이 있습니다.")
+        validated=automatic_candidate(root,rel,first,last,function_text(merged,proposed)).result
+        if validated!=merged:
+            changed_function(current,validated)
+            check_globals(current,validated,rel)
+            return validated,True
         if repair and "import " in function_text(merged,proposed):project_check(root,(rel,merged))
         return merged,False
     except (SyntaxError,ValueError) as exc:
@@ -208,7 +211,9 @@ def reconcile(root,rel,old,new,current,repair):
         try:composed=align.merge_expressions(latest,original,intended)
         except (SyntaxError,ValueError):composed=None
         if composed:
-            return automatic_candidate(root,rel,a,b,composed).result,True
+            if composed.strip()==latest.strip():return current,False
+            try:return automatic_candidate(root,rel,a,b,composed).result,True
+            except (ValueError,SyntaxError):pass
     # Reapply just the function when only neighbouring code moved.
     if after and ast.dump(active)==ast.dump(before):
         try:
@@ -221,8 +226,13 @@ def reconcile(root,rel,old,new,current,repair):
     if len(delta)>6000:raise Conflict("수정 범위가 큽니다. 함수를 나눠 검토하세요.")
     for attempt in range(2):
         try:
-            replacement=repair(root,rel,a,b,delta,problem)
-            revised=automatic_candidate(root,rel,a,b,replacement).result
+            try:replacement=repair(root,rel,a,b,delta,problem)
+            except (RuntimeError,OSError) as exc:
+                from kimho_pc.batch_state import failure
+                raise Conflict("AI 재작성 실패 · "+failure(exc)[:240]) from exc
+            from kimho_pc.devtools import NoChange
+            try:revised=automatic_candidate(root,rel,a,b,replacement).result
+            except NoChange as exc:raise Conflict("AI가 현재 소스를 그대로 반환해 로컬 수정안을 보존했습니다.") from exc
             if ast.dump(active)!=ast.dump(before):
                 # Keep remote edits in order, including repeated lines. A set would
                 # silently lose duplicate guards or allow a deleted line to reappear.
@@ -238,7 +248,7 @@ def reconcile(root,rel,old,new,current,repair):
                         raise Conflict("다른 PC에서 삭제한 코드가 다시 추가되었습니다.")
             return revised,True
         except (ValueError,SyntaxError) as exc:
-            if attempt:raise
+            if attempt or "AI 재작성 실패" in str(exc):raise
             problem=str(exc)[:240]
     raise Conflict("수정안 재검사 실패")
 
@@ -389,12 +399,14 @@ def send(root,records,failed=0,repair=None,progress=lambda message:None,*,isolat
         moves=set()
         errors=[];blocked={}
         for index,row in enumerate(records,1):
+            if isolate and row["file"] in blocked:continue
             for field in ("rebuilt","resolved_file","dependencies"):row.pop(field,None)
             progress(f"{index}/{len(records)} · {row['file']} 병합 중")
             try:stage(root,w,row,repair,paths=paths,moves=moves)
             except (FileNotFoundError,ValueError,SyntaxError) as exc:
-                blocked[row["file"]]=str(exc)[:160]
-                errors.append(row["file"]+" · "+str(exc)[:160])
+                from kimho_pc.batch_state import failure
+                blocked[row["file"]]=failure(exc)[:260]
+                errors.append(row["file"]+" · "+blocked[row["file"]])
         if errors:
             if attempt<4 and tip(w.root)!=w.base:continue
             if isolate:
@@ -454,7 +466,7 @@ def send(root,records,failed=0,repair=None,progress=lambda message:None,*,isolat
         except RuntimeError:pass  # An independent refresh may already have moved the cache.
         for item in records:mark_sent(root,item,sha)
         return sha,bool(files)
-    raise RuntimeError("다른 PC 변경이 계속되어 전송 대기 · 자동 전송 설정 시 재시도합니다.")
+    raise Conflict("다른 PC 변경이 계속되어 전송 대기 · 자동 전송 설정 시 재시도합니다.")
 
 def fingerprint(row):
     return hashlib.sha256((row["base"]+"\0"+row["file"]+"\0"+row["diff"]).encode()).hexdigest()
@@ -489,3 +501,43 @@ def retry_rows(root,head=None):
         if all(r.get("sync_size",1)==count for r in group):
             return sorted(group,key=lambda r:r.get("sync_index",0))
     return []
+
+def preview_merge(root,records,progress=lambda message:None):
+    """Try the actual patch chain on a detached checkout, never commit or publish."""
+    from types import SimpleNamespace
+    from kimho_pc.batch_state import failure
+    if not records:raise Conflict("전송 대기 중인 로컬 저장본이 없습니다.")
+    progress("사전 검사 · 공유 브랜치 수신 중")
+    repo,head=fetch_latest(root)
+    lines=["기준 "+head[:12]+" · 전송 없음 · AI 재작성 제외"]
+    groups={}
+    for row in records:groups.setdefault(row["file"],[]).append(dict(row))
+    passed=0
+    with tempfile.TemporaryDirectory(prefix="kimho-check-") as tmp:
+        path=Path(tmp)/"check"
+        git(repo,"worktree","add","--detach",str(path),head,timeout=120)
+        try:
+            w=SimpleNamespace(root=path,base=head)
+            paths=realign.Sources(path)
+            moves=set()
+            for rel,group in groups.items():
+                progress("사전 검사 · "+rel)
+                try:
+                    for row in ordered_changes(root,group):
+                        stage(root,w,row,None,paths=paths,moves=moves)
+                    lines.append("적용 가능 · "+rel+f" · {len(group)}건")
+                    passed+=1
+                except (OSError,SyntaxError,ValueError) as exc:
+                    lines.append("확인 필요 · "+rel+" · "+failure(exc)[:300])
+            if passed==len(groups):
+                try:
+                    realign.fix_imports(path,paths,moves)
+                    checked=project_check(path)
+                    git(path,"diff","--cached","--check")
+                    lines.append(f"Python {checked}개 정적 검사 통과 · 실제 쓰기 권한은 전송 시 확인")
+                except (ValueError,SyntaxError,OSError) as exc:
+                    lines.append("전체 검사 실패 · "+failure(exc)[:300])
+            else:lines.append("전체 검사는 보류했습니다. 충돌 파일 제외하고 병합 시 나머지를 다시 검사합니다.")
+        finally:
+            git(repo,"worktree","remove","--force",str(path),timeout=120)
+    return "\n".join(lines)

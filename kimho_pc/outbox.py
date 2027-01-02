@@ -34,7 +34,15 @@ def diagnose(exc):
                 "push":"GitHub 로그인과 공유 브랜치 쓰기 권한을 확인하세요.","worktree":"작업 폴더 권한과 여유 공간을 확인하세요.",
                 "commit":"로컬 커밋과 Git 설치 상태를 확인하세요.","show":"기준 커밋에 원본 파일이 있는지 확인하세요."}
         return f"Git {part} 실패 ({code}) · "+advice.get(part,"로컬 저장 점검 후 전체 병합으로 재시도하세요.")
-    return "로컬 저장 점검과 GitHub 연결 확인 후 전체 병합으로 재시도하세요."
+    from kimho_pc.batch_state import failure
+    return failure(exc)[:360]+" · 기능개선에서 병합 사전 검사를 실행하세요."
+
+def detail(exc):
+    from kimho_pc.batch_state import failure
+    message=diagnose(exc)
+    cause=failure(exc)[:400]
+    return message if cause in message else message+" · "+cause
+
 
 def from_seed(root,seed=None):
     if git_exe():
@@ -255,6 +263,7 @@ def note_failure(root,ident,reason):
         row=json.loads((folder/"record.json").read_text(encoding="utf8"))
         if row["state"] in ("patch","commit"):
             row["reason"]=reason
+            row["failed_at"]=datetime.now(timezone.utc).isoformat()
             row["attempts"]=int(row.get("attempts",0))+1
             persist(folder,row)
     except (ValueError,OSError,KeyError,TypeError):pass

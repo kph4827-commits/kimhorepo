@@ -94,6 +94,11 @@ def make_draft(app_root,plan:Plan,goal,port,relay,*,search=research,prepare=prep
                 draft.valid=True;draft.error=""
                 break
             except (SyntaxError,ValueError) as exc:
+                from kimho_pc.devtools import NoChange
+                if isinstance(exc,NoChange):
+                    draft.unchanged=True
+                    draft.error=""
+                    return draft
                 draft.error=str(exc)[:1200]
     except Exception as exc:
         from kimho_pc.batch_state import failure

@@ -81,6 +81,7 @@ class RenderQueue:
         self.render = render
         self.jobs: dict[str, dict] = {}
         self.lock = threading.Lock()
+        self.stop_event=threading.Event()
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="kimho-render")
 
     def submit(self, seconds, captions=None):
@@ -93,19 +94,23 @@ class RenderQueue:
                 old = next(iter(self.jobs))
                 self.jobs.pop(old)
                 (self.directory / (old+".mp4")).unlink(missing_ok=True)
+            self.stop_event.clear()
             ident = uuid.uuid4().hex
             self.jobs[ident] = {"id": ident, "state": "queued", "seconds": seconds}
         self.pool.submit(self._run, ident, seconds, captions)
         return self.status(ident)
+
+    def cancel(self):
+        self.stop_event.set()
 
     def _run(self, ident, seconds, captions=None):
         target = self.directory / (ident+".mp4")
         with self.lock:
             self.jobs[ident]["state"] = "running"
         try:
-            if captions:
+            if captions or self.render is render_duel:
                 from video_engine.duel_movie import make_duel
-                frames=make_duel(str(target),seconds=seconds,captions=captions)
+                frames=make_duel(str(target),seconds=seconds,captions=captions,cancel=self.stop_event)
             else:frames = self.render(target,seconds)
             size = target.stat().st_size
             if not 0 < size <= MAX_VIDEO:
@@ -118,6 +123,9 @@ class RenderQueue:
             update = {"state":"failed","error":"Video engine render failed; inspect local PC dependencies (Pillow, NumPy, FFmpeg)."}
             if captions:update["error"]="자막 렌더링 실패 · "+type(exc).__name__+" · 한글 글꼴과 FFmpeg 설치 상태를 확인하세요."
         with self.lock:
+            if self.stop_event.is_set():
+                target.unlink(missing_ok=True)
+                update={"state":"cancelled"}
             self.jobs[ident].update(update)
 
     def snapshot(self):

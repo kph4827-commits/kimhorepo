@@ -49,7 +49,7 @@ REVIEWED={
     "채팅 빈 메시지 오류 처리":("kimho_pc/inference.py","1874c3297f8c59ac99ff9905171798fd5447e81b8e6e6ba6954a45482aa7dc75"),
     "예제 GIF 프레임 수 검사":("examples/sparring.py","3a91a14a7bcce0f6bf1bf063298a4bacb152497886657ff0f8af523b381b1fd1"),
     "대화 저장 시 빈 제목 처리":("kimho_pc/conversations.py","4e33e2eda9736b8722798fee870a6f9c4d7be9dbd55034acfeec560d35e41756"),
-    "화면 진행률 범위 검사":("kimho_pc/web_app.py","18e4f703b96ac15be97ee83ebf59924156431c526be85776a64bf5296aa3636c"),
+    "화면 진행률 범위 검사":("kimho_pc/web_app.py","ae3449461ccad954d923da97738ed56056cf3fe2f31ef833d256b6901f1d8d1e"),
     "Android 영상 작업 상태 조회 개선":("kimho_android/bridge/server.py","8c4edf2fc96cc8fe068a14087213c90dda146005b86538ae852bbfc2650169c8"),
     "스토리 시간 경계값 검사":("video_engine/storyboard.py","2cf6812e8d84710e8b8c8e44bc35552fd48bb9ca01afdd96bf1aee4cfbbe9a54"),
     "영상 보간 입력 범위 검증":("video_engine/interpolation.py","65eed4e34d3aca59673e9d8b9b5ade03510ac3b53238a0652784a5a8712ecd4f"),

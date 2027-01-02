@@ -410,7 +410,11 @@ class LocalRuntime:
         log_path=self.root/f"engine-start-{os.getpid()}-{context}-{model.stem}.log"
         threads=self.worker_threads(getattr(self,"cpu_percent",100))
         self.active_threads=threads;self.active_context=context
-        args=[str(exe),"-m",str(model),"--alias","local","--host","127.0.0.1","--port",str(port),"-c",str(context),"--parallel","1","-t",str(threads),"--threads-batch",str(threads),"--reasoning","off"]
+        ram=available_ram() or 0
+        # llama-server divides the context pool across slots. Preserve per-chat budget.
+        slots=2 if self.active_profile in ("fast","quality") and context>=8192 and threads>=4 and ram>=(6 if self.active_profile=="fast" else 10+context//4096)*1024**3 else 1
+        self.active_slots=slots
+        args=[str(exe),"-m",str(model),"--alias","local","--host","127.0.0.1","--port",str(port),"-c",str(context*slots),"--parallel",str(slots),"-t",str(threads),"--threads-batch",str(threads),"--reasoning","off"]
         with log_path.open("wb") as log:
             self.process=external_popen(args,cwd=str(exe.parent),stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,creationflags=flags)
         # Publish the port only once the model is healthy.

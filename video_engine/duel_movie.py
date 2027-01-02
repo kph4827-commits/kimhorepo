@@ -46,12 +46,13 @@ def caption_layers(data,p):
         y=p.height//10 if data["style"]=="title" else p.height-layer.height-p.height//10
         yield cue["start"],cue["end"],layer,((p.width-layer.width)//2,y)
 
-def make_duel(destination,seconds=4,preset="preview",blur_samples=1,captions=None):
+def make_duel(destination,seconds=4,preset="preview",blur_samples=1,captions=None,cancel=None):
     if not 0<seconds<=60 or not 1<=blur_samples<=8:raise ValueError("Invalid settings")
     p=profile(preset)
     layers=list(caption_layers(validate_captions(captions,seconds),p)) if captions else []
     def scene(t):return duel_frame(t,p.width,p.height)
     def render(i,t):
+        if cancel and cancel.is_set():raise InterruptedError("영상 작업 중지")
         image=scene(t) if blur_samples==1 else motion_blur(scene,t,p.fps,blur_samples)
         for start,end,layer,pos in layers:
             if start*p.fps<=i*1000<end*p.fps:

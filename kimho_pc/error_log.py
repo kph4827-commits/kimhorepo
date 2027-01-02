@@ -6,9 +6,12 @@ from kimho_pc.devtools import ORIGIN,git,approved_origin
 
 REF="refs/heads/kimho-pc-logs"
 AREAS={"chat","development","github-read","github-push","startup","engine","web","app","video"}
-CODES={"merge-conflict","git-rejected","source-mismatch","ai-timeout","folder-exists","git-folder","auth","network","runtime-dll","timeout","model","disk","syntax","validation","other","permission"}
+CODES={"git-push","git-fetch","git-worktree","git-commit","git-remote","git-index","git-ref","ai-merge","git-unknown","git-busy","missing-file","merge-conflict","git-rejected","source-mismatch","ai-timeout","folder-exists","git-folder","auth","network","runtime-dll","timeout","model","disk","syntax","validation","other","permission"}
 def classify(exc):
     text=str(exc).lower()
+    if isinstance(exc,FileNotFoundError):return "missing-file"
+    if "ai 재작성 실패" in text:return "ai-merge"
+    if "다른 창" in text or "index.lock" in text:return "git-busy"
     if any(x in text for x in ("충돌","merge conflict")):return "merge-conflict"
     if any(x in text for x in ("non-fast-forward","[rejected]")):return "git-rejected"
     if any(x in text for x in ("패치가 변경","기준 소스 손상","패치와 소스")):return "source-mismatch"
@@ -24,6 +27,8 @@ def classify(exc):
     if isinstance(exc,SyntaxError):return "syntax"
     if isinstance(exc,ValueError):return "validation"
     if isinstance(exc,OSError):return "disk"
+    step=re.search(r"git \[([a-z-]+)\]",text)
+    if step:return {"push":"git-push","fetch":"git-fetch","worktree":"git-worktree","commit":"git-commit","ls-remote":"git-remote","add":"git-index","update-ref":"git-ref"}.get(step[1],"git-unknown")
     return "other"
 
 def record(root,version,area,exc):

@@ -108,6 +108,37 @@ class CommandCenter(unittest.TestCase):
         self.assertFalse(app.shared.snapshot())
         for key,tab in app.state()["tabs"].items():
             self.assertEqual(tab["history"][0]["content"],key)
+    def test_parallel_side_tab(self):
+        app=self.app();event=threading.Event();reply=threading.Event()
+        app.model_chat=lambda b,p:{"choices":[{"message":{"content":"추가 답변"}}]}
+        app.runtime.active_slots=2;app.runtime.port=1011
+        app.runtime.is_alive=Mock(return_value=True)
+        app.run("작업",lambda:event.wait(6),"첫 대화")
+        try:
+            key="e"*16
+            app.action(dict(action="tab-new",tab=key))
+            app.action(dict(action="tab-chat",tab=key,prompt="다른 탭",offline=True))
+            for _ in range(100):
+                if not app.state()["tabs"][key]["pending"]:break
+                reply.wait(.02)
+            self.assertEqual(app.state()["tabs"][key]["history"][0]["content"],"다른 탭")
+            self.assertTrue(app.busy)
+            app.action(dict(action="stop-work"))
+            self.assertTrue(app.stopping)
+        finally:event.set();app.worker.join(5)
+    def test_instance_sync(self):
+        import time,json,os
+        folder=self.root/"sessions";folder.mkdir()
+        (folder/"12345678.json").write_text(json.dumps(dict(at=time.time(),busy=True)))
+        app=BrowserApp(self.root,session=True);self.addCleanup(app.close)
+        self.assertNotEqual(app.batch_root,self.root)
+        self.assertTrue(app.state()["auto_sync"])
+        self.assertTrue(app.state()["watch"])
+        self.assertTrue(app.peers[0]["busy"])
+        tmp=self.root/("cpu."+"a"*32+".tmp")
+        tmp.touch();os.utime(tmp,(1,1))
+        keep=self.root/"user.tmp";keep.touch();os.utime(keep,(1,1))
+        app.tick_local();self.assertFalse(tmp.exists());self.assertTrue(keep.exists())
     def test_new_phrases(self):
         for prompt,expected in [("실패했던 작업들만 다시 실행해줘","retry"),("왜 실패했어?","failures"),("오류 메세지 좀 보여줘","failures"),("깃허브 빌드 결과 알려줘","github_status"),("로컬에서 만든 소스 깃허브에 합쳐서 올려줘","publish_queue"),("로컬에서 만든 파일 병합하지 마","chat")]:
             self.assertEqual(intent.command(prompt,"auto",[])[0],expected)

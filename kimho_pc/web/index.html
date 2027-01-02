@@ -29,7 +29,7 @@
     </nav>
     <div class="saved-head"><h2>저장한 대화</h2><button id="save-chat" class="icon-button" title="현재 대화 저장">＋</button></div>
     <div id="saved-list" class="saved-list"></div>
-    <div class="sidebar-footer"><span class="dot"></span> <span id="local-label">이 PC 전용</span><small id="version">v0.18.0</small></div>
+    <div class="sidebar-footer"><span class="dot"></span> <span id="local-label">이 PC 전용</span><small id="version">v0.21.0</small></div>
     <button class="quiet wide" id="quit">프로그램 종료</button>
   </aside>
   <main>
@@ -38,7 +38,7 @@
       <div><strong id="page-title">AI 대화</strong><div class="subline" id="mode-summary">Kimho AI Studio</div></div>
       <div class="header-actions"><span class="engine-pill" id="engine">AI 준비 전</span><button class="outline" id="start-ai">AI 준비</button><button class="outline" id="export-chat">TXT 저장</button></div>
     </header>
-    <div class="status-band" role="status"><span id="status-led" class="dot"></span><span id="status-text">연결 확인 중…</span><progress id="progress" class="hidden" max="100"></progress></div>
+    <div class="status-band" role="status"><button class="outline" id="stop-work">작업 중지</button><span id="live-count"></span><span id="status-led" class="dot"></span><span id="status-text">연결 확인 중…</span><progress id="progress" class="hidden" max="100"></progress></div>
     <div id="global-error" class="global-error hidden" role="alert"></div>
     <div id="worker-error" class="global-error hidden" role="alert"></div>
     <section id="page-dashboard" class="page content-page" aria-label="작업 대시보드">
@@ -116,16 +116,18 @@
        <button data-jump="projects">소스</button><button data-jump="goals">개발</button><button id="jump-review" data-jump="review">검토</button><button data-jump="queue" id="jump-queue">대기</button><button data-jump="connection">연결</button><button data-jump="sharing">자동화</button><button data-jump="errors">오류</button>
       </nav>
       <div class="panel" id="delivery">
-       <div class="button-row"><button class="primary" id="publish-all">전체 소스 맞춤 병합·푸시</button><button id="publish-compatible" class="outline">충돌 파일 제외하고 병합</button><span id="bundle-count"></span></div>
+       <div class="button-row"><button class="primary" id="direct-send">검토·대기분 바로 병합 및 전송</button><button class="outline" id="merge-check">병합 사전 검사</button><button class="primary" id="publish-all">전체 소스 맞춤 병합·푸시</button><button id="publish-compatible" class="outline">충돌 파일 제외하고 병합</button><span id="bundle-count"></span></div>
        <p class="small">파일 이동과 함수 이름 변경을 찾아 관련 import까지 수정합니다. 전체 Python 검사 후 한 번에 올리며 충돌이 남으면 PC에 보관합니다. 채팅에서 ‘전송 대기 목록’ 또는 ‘전체 병합 후 푸시’를 입력하세요.</p>
        <label><input id="repair" type="checkbox"> 직접 검토한 코드까지 AI 재작성 및 재전송 허용</label>
        <p class="small">기존 패치는 보존합니다. 다른 PC의 변경을 보존하지 못하거나 재검사에 실패하면 전송을 중지합니다.</p>
        <details><summary>전송할 변경 보기</summary><div id="bundle-list"></div></details>
+       <p class="small">바로 전송은 추가 확인 없이 검토안과 대기분을 공개 공유 브랜치에 보냅니다. 충돌한 파일은 로컬에 남깁니다. 사전 검사는 업로드 대기 파일만 최신 GitHub 소스와 대조합니다. 커밋하거나 전송하지 않습니다.</p>
+       <pre class="result hidden" id="merge-report" aria-live="polite"></pre>
        <p id="publish-result" role="status"></p>
       </div>
       <div class="panel" id="projects">
        <div class="button-row"><h2>공유 소스</h2><button class="outline" id="refresh-source">지금 동기화</button><span id="source-sha" class="small">온라인 개발 전에 최신 커밋을 읽습니다.</span></div>
-       <div class="button-row"><label><input type="checkbox" id="watch-source"> 20초마다 자동 수신 · 전송은 별도 설정</label><span class="small" id="read-notice"></span></div>
+       <div class="button-row"><label><input type="checkbox" id="watch-source"> 15초마다 자동 수신 · 전송은 별도 설정</label><span class="small" id="read-notice"></span></div>
        <div id="area-buttons"></div>
        <div class="button-row"><select aria-label="수정할 파일" id="source-file"><option value="">개선 목표로 파일 자동 선택</option></select><a id="file-link" target="_blank" rel="noopener noreferrer" class="outline link-button" hidden>파일 보기 ↗</a><button class="primary" id="insert-goal">목표에 추가</button><a id="folder-link" target="_blank" rel="noopener noreferrer" class="outline link-button" href="https://github.com/kph4827-commits/kimhorepo/tree/kimho-pc-sync/live">폴더 열기 ↗</a></div>
        <p class="small" id="area-info">폴더와 파일을 고르거나 채팅에서 바로 개선을 요청하세요.</p>
@@ -134,7 +136,7 @@
        <div id="source-log"></div>
       </div>
       <div class="panel" id="sharing"><h2>PC 간 소스 공유</h2>
-      <label><input type="checkbox" id="auto-sync"> GitHub 자동 전송 · 공유 브랜치 병합</label>
+      <label><input type="checkbox" id="auto-sync"> GitHub 자동 전송 · 새 온라인 작업은 검사 후 검토 없이 공개 공유 브랜치에 병합</label>
       <p class="small">20초 자동 수신을 함께 켭니다. 온라인 자동 개발 중 이번 작업의 변경을 한 커밋으로 묶어 공개 브랜치 kimho-pc-sync/live에 올립니다. 연결이 끊기면 앱 실행 중 75초 간격으로 최대 3회 재전송합니다. 충돌한 전송 묶음은 PC에 보관하고 새 원격 커밋이 도착할 때만 다시 병합합니다. 재시도 한도는 연결 오류와 공유합니다.</p>
       <label><input type="checkbox" id="auto-launch"> 내 전송분의 Windows 빌드 통과 후 새 EXE 실행</label>
       <p class="small">공유 코드와 AI 수정안이 이 PC에서 실행됩니다. 신뢰하는 공동 작업자만 쓰기 가능한 저장소에서 사용하세요. 이전 EXE는 그대로 보존합니다.</p>
@@ -158,13 +160,14 @@
       <div class="panel"><label for="pc-ip">PC Wi-Fi IPv4</label><input id="pc-ip" placeholder="192.168.0.10"><label for="phone-ip">S24 Wi-Fi IPv4</label><input id="phone-ip" placeholder="192.168.0.11"><label for="phone-key">S24 기기 공개키 (앱 설정에서 확인)</label><textarea id="phone-key" rows="3" maxlength="1000"></textarea><div class="button-row"><button class="primary" id="pair-connect">보안 연결 시작</button><button class="outline" id="pair-stop">연결 종료</button></div><pre id="pair-result" class="result">연결 전</pre></div>
     </section>
     <section id="page-video" class="page content-page">
-      <div class="page-heading"><div><h1>영상 제작</h1><p>대본을 입력해 장면별 자막을 만들고 MP4에 넣거나 SRT로 저장하세요.</p></div></div>
+      <div class="page-heading"><div><h1>영상 제작</h1><p>대본을 입력하거나 채팅에서 ‘자막 만들기: 대본’을 보내 장면별 자막을 만들고 MP4에 넣거나 SRT로 저장하세요.</p></div></div>
       <div class="panel">
         <h2>자막 편집</h2>
         <textarea id="script-text" maxlength="750" rows="3" placeholder="대본을 입력하세요. 줄바꿈과 문장 끝에서 나눕니다." aria-label="자막 대본"></textarea>
         <div class="button-row">
           <label>길이 <select id="cue-length"><option>2</option><option>4</option><option selected>8</option></select>초</label>
           <select id="cue-style" aria-label="자막 스타일"><option value="white">하단 · 흰색</option><option value="yellow">하단 · 노랑</option><option value="title">상단 · 제목</option></select>
+          <label class="outline">SRT 가져오기<input id="srt-import" class="hidden" type="file" accept=".srt"></label>
           <button id="split-script" class="outline">자동 분할</button><button class="outline" id="srt">SRT 저장</button>
           <button class="primary" id="caption-video">자막 포함 MP4 생성</button>
         </div>
@@ -176,13 +179,13 @@
     <section id="page-settings" class="page content-page">
       <div class="page-heading"><div><h1>상태 · 설정</h1><p>로컬 AI 모델과 런타임을 확인합니다.</p></div></div>
       <div class="panel"><h2>CPU · 고급 4B</h2>
-        <p id="cpu-stats"></p>
+        <p id="cpu-stats"></p><p id="peer-stats"></p><p class="small">작업 중지는 현재 창의 AI 요청과 영상 생성을 멈춥니다. 진행 중인 Git 전송은 결과를 확인한 뒤 종료합니다. 임시 파일과 종료된 엔진 로그는 24시간이 지나면 매분 정리합니다.</p>
         <div class="button-row">
           <label>CPU 스레드 비율 <select id="cpu-share"><option>25</option><option>50</option><option>75</option><option>100</option></select> %</label>
           <label>4B 문맥 길이 <select id="cpu-context"><option>4096</option><option>8192</option><option>16384</option><option>32768</option></select> 토큰</label>
           <button class="primary" id="cpu-save">설정 적용</button>
         </div>
-        <p class="small">고급 4B는 16,384 토큰 이상에서 답변을 최대 4,096 토큰까지 생성합니다. 비율은 사용할 논리 CPU 수를 정합니다. 실제 점유율은 작업에 따라 달라집니다. 긴 문맥은 RAM을 더 사용하며 설정 적용 시 엔진을 다시 준비합니다.</p>
+        <p class="small">고급 4B는 문맥 16,384에서 답변 최대 4,096토큰, 문맥 32,768에서 최대 8,192토큰을 사용합니다. 답변은 16,000자까지 표시합니다. 비율은 사용할 논리 CPU 수를 정합니다. 실제 점유율은 작업에 따라 달라집니다. 긴 문맥은 RAM을 더 사용하며 설정 적용 시 엔진을 다시 준비합니다.</p>
       </div>
       <div class="panel"><h2>로컬 AI 자동 복구</h2><label><input type="checkbox" id="keep-hot"> 시작할 때 설치된 모델 미리 준비 · 대기 중 자동 복구</label><p class="small">대기 중 15초마다 응답을 확인합니다. 채팅에서 ‘AI 엔진 상태’ 또는 ‘엔진 복구’로 관리하세요.</p><p id="health-note"></p></div>
       <div class="panel"><h2>PC 메모리와 모델 크기</h2><p id="ram-info"></p><p id="model-info" class="small"></p><p>AI 대화의 모델 메뉴에서 선택하세요. 여유 메모리 기준은 앱의 추정치이며 실제 사용량은 달라질 수 있습니다.</p></div>

@@ -51,12 +51,34 @@ class TeamTests(unittest.TestCase):
                 w=team.fresh(client)
                 edit=automatic_candidate(w.root,other,1,2,"def c():\n    return 9")
                 extra=outbox.save(client,w,edit,automatic=True)
-                _,changed=team.send(client,[rows[2],extra],isolate=True)
+                head=git(remote,"rev-parse",team.REF)
+                report=team.preview_merge(client,[rows[2],extra])
+                self.assertIn("확인 필요 · "+rel,report)
+                self.assertIn("적용 가능 · "+other,report)
+                self.assertEqual(head,git(remote,"rev-parse",team.REF))
+                self.assertEqual(len(outbox.pending(client)),2)
+                _,changed=team.send(client,[rows[2],extra],repair=Mock(side_effect=RuntimeError("model offline")),isolate=True)
                 self.assertTrue(changed)
                 self.assertEqual([x["file"] for x in outbox.pending(client)],[rel])
                 self.assertEqual(git(remote,"show",team.REF+":"+rel),src)
                 self.assertIn("return 9",git(remote,"show",team.REF+":"+other))
 
+    def test_indent_math(self):
+        with TemporaryDirectory() as d:
+            root=Path(d);rel="video_engine/storyboard.py"
+            path=root/rel;path.parent.mkdir()
+            old="class Story:\n    def check(self, x):\n        return x\n    def next(self):\n        return 1\n"
+            path.write_bytes(old.encode())
+            fixed=automatic_candidate(root,rel,2,3,"def check(self, x):\n    return math.isfinite(x)")
+            self.assertIn("        import math",fixed.result)
+            self.assertTrue(fixed.result.endswith("    def next(self):\n        return 1\n"))
+            with self.assertRaises(ValueError):automatic_candidate(root,rel,2,3,"def check(self, x):\n    return missing(x)")
+    def test_merge_details(self):
+        from kimho_pc import error_log
+        exc=RuntimeError("Git [push] 종료 코드 128: failure token=secretcode")
+        self.assertNotIn("secretcode",outbox.detail(exc))
+        self.assertIn("128",outbox.detail(exc))
+        self.assertEqual(error_log.classify(exc),"git-push")
     def test_local_preimage(self):
         from kimho_pc import align
         import hashlib

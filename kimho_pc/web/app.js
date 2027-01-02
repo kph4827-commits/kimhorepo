@@ -33,7 +33,7 @@ function showTabs(s){
       b.onclick=()=>selectTab(key);$("chat-tabs").append(b);
     }
     setText("close-tab",currentTab?"탭 닫기":"대화 비우기");
-    setText("composer-help",currentTab?"독립 로컬 대화 · AI가 사용 중이면 순서대로 답변합니다. 개발 명령은 기본 탭에서 입력하세요.":"Enter 전송 · Shift+Enter 줄바꿈 · 명령어 미리보기 가능");
+    setText("composer-help",currentTab?"독립 로컬 대화 · 메모리가 충분하면 두 탭이 동시에 답변합니다. 개발 명령은 기본 탭에서 입력하세요.":"Enter 전송 · Shift+Enter 줄바꿈 · 명령어 미리보기 가능");
     for(const el of document.querySelectorAll(".mode-row [data-mode],#commands-open,#preview-command"))el.hidden=!!currentTab;
   }
 }
@@ -97,6 +97,9 @@ function setMode(next){
 }
 function updateControls(){
   const busy=!state || state.busy || localAction;
+  $("direct-send").disabled=busy||!state?.bundle?.files.length;
+  $("stop-work").disabled=!state||localAction||state.stopping||!(state.busy||state.warming||state.side_tab||state.videos.some(v=>["queued","running"].includes(v.state)));
+  $("merge-check").disabled=busy||!state?.outbox.length;
   $("publish-compatible").disabled=busy||!state?.bundle?.files.length;
   $("publish-all").disabled=busy||!state?.bundle?.files.length;
   $("backup-all").disabled=busy||!state?.outbox.length;
@@ -275,6 +278,9 @@ $("dash-go").onclick=async()=>{
 };
 function draw(s){
   state=s;showTabs(s);
+  setText("live-count","실행 창 "+(s.peers.length+1)+" · AI "+s.slots+"슬롯");
+  setText("peer-stats","같은 PC의 다른 창 "+s.peers.length+"개 · 작업 중 "+s.peers.filter(p=>p.busy).length+"개 · 임시 파일 정리 "+s.cleaned+"개");
+  setText("stop-work",s.stopping?"중지 중…":"작업 중지");
   drawDashboard(s);
   $("watch-source").checked=s.watch;setText("read-notice",s.reading?"확인 중…":s.read_notice);
   setText("jump-queue","대기 "+s.outbox.length);
@@ -402,6 +408,7 @@ function draw(s){
     setText("error-events",j.events.map(e=>[e.utc,e.version,e.area,e.code,e.id].join(" · ")).join("\n")||"대기 기록 없음");
   }
   setText("bundle-count","검토 "+s.bundle.reviews.length+"건 · 업로드 대기 "+s.outbox.length+"건");
+  hide("merge-report",!s.merge_report);setText("merge-report",s.merge_report);
   setText("publish-result",s.busy?s.status:s.team);
   if(changed("bundle",s.bundle.token)){
     const list=$("bundle-list");list.replaceChildren();
@@ -426,7 +433,10 @@ function draw(s){
     for(const item of s.outbox){
       const card=node("details",undefined,"note-card");
       card.append(node("summary",(item.automatic?"자동 저장 · ":"")+item.file+" · "+(item.sha?"커밋 "+item.sha.slice(0,12):"Git 패치")+" · "+item.id),node("pre",item.diff,"diff"));
-      if(item.reason)card.append(node("p",(item.attempts?"전송 실패 "+item.attempts+"회 · ":"")+item.reason));
+      if(item.reason){
+        const when=item.failed_at?new Date(item.failed_at).toLocaleString("ko-KR")+" · ":"";
+        list.append(node("p",item.file+" · "+when+(item.attempts?"전송 실패 "+item.attempts+"회 · ":"")+item.reason,"global-error"));
+      }
       const backup=node("button","소스와 패치 ZIP 저장","outline");
       backup.onclick=async()=>{
         try {
@@ -456,7 +466,7 @@ function draw(s){
   if(changed("videos",s.videos)){
     $("video-list").replaceChildren();
     for(const item of [...s.videos].reverse()){
-      const row=node("div",undefined,"video-row"),label=node("span",item.seconds+"초 · "+({done:"완료",queued:"대기",running:"생성 중",failed:"실패"}[item.state]||item.state));
+      const row=node("div",undefined,"video-row"),label=node("span",item.seconds+"초 · "+({done:"완료",queued:"대기",running:"생성 중",failed:"실패",cancelled:"중지됨"}[item.state]||item.state));
       row.append(label);
       if(item.state==="done"){const play=node("button","미리보기","outline");play.addEventListener("click",()=>previewVideo(item.id));row.append(play);}
       if(item.error)label.append(node("small"," · "+item.error));
@@ -542,6 +552,12 @@ $("commands-close").onclick=()=>$("command-dialog").close();
 $("flow-list").onclick=()=>action({action:"chat",mode:"auto",prompt:"작업 목록"});
 $("flow-action").onclick=()=>action({action:"chat",mode:"auto",prompt:state.batch_active?"연속개선 멈춰":state.remaining.length?"연속개선 재개":"실패만 재시도"});
 async function submitPrompt(){
+  const caption=$("prompt").value.trim().match(/^\/?(?:영상\s*)?자막\s*(?:생성|만들기|만들어줘)?\s*[:：]\s*([\s\S]+)$/u);
+  if(caption&&mode!=="web"&&mode!=="develop"){
+    if(caption[1].length>750){error("대본은 750자 이내로 입력하세요.");return;}
+    if($("cue-rows").children.length&&!confirm("편집 중인 자막을 새 대본으로 교체할까요?"))return;
+    $("script-text").value=caption[1];goPage("video");splitScript();return;
+  }
   if(currentTab){
     const tab=currentTab,prompt=$("prompt").value.trim();
     if(!prompt||localAction||state.tabs[tab].pending)return;
@@ -750,6 +766,9 @@ function drawHistory(){
 $("older-prev").onclick=()=>{historyPage--;drawHistory();};
 $("older-next").onclick=()=>{historyPage++;drawHistory();};
 $("cpu-save").onclick=()=>action({action:"cpu",percent:Number($("cpu-share").value),context:Number($("cpu-context").value)});
+$("direct-send").onclick=()=>action({action:"publish-all",isolate:true,token:state.bundle.token,confirmed:true});
+$("stop-work").onclick=()=>action({action:"stop-work"});
+$("merge-check").onclick=()=>action({action:"merge-check"});
 $("publish-compatible").onclick=()=>{
   const b=state.bundle;
   if(b.files.length&&confirm(b.files.length+"건 중 충돌한 파일은 PC에 남기고 나머지 변경을 재검사한 뒤 공개 공유 브랜치에 올릴까요?\n"+[...new Set(b.files)].join("\n")))
@@ -778,16 +797,23 @@ function splitScript(){
   const total=Number($("cue-length").value)*1000;
   const weight=pieces.reduce((n,x)=>n+x.length,0);
   let offset=0;
+  const cues=pieces.map(text=>{
+    const start=Math.round(total*offset/weight);offset+=text.length;
+    return {text,start,end:Math.round(total*offset/weight)};
+  });
+  drawCues(cues);
+}
+function drawCues(cues){
   $("cue-rows").replaceChildren();error("");
-  for(const text of pieces){
+  for(const {text,start,end} of cues){
     const row=node("div",undefined,"cue-row");
-    for(const [label,value] of [["시작",offset],["끝",offset+text.length]]){
-      const time=node("input");time.type="number";time.step="0.001";time.min="0";time.max=String(total/1000);
-      time.value=String(Math.round(total*value/weight)/1000);time.setAttribute("aria-label",label+" 초");row.append(time);
+    for(const [label,value] of [["시작",start],["끝",end]]){
+      const time=node("input");time.type="number";time.step="0.001";time.min="0";time.max=$("cue-length").value;
+      time.value=String(value/1000);time.setAttribute("aria-label",label+" 초");row.append(time);
     }
     const content=node("input");content.type="text";content.value=text;content.maxLength=32;content.setAttribute("aria-label","자막 내용");
     const del=node("button","삭제","outline");del.onclick=()=>row.remove();row.append(content,del);
-    $("cue-rows").append(row);offset+=text.length;
+    $("cue-rows").append(row);
   }
 }
 function readCues(){
@@ -811,4 +837,23 @@ $("srt").onclick=()=>{
   const srt=cues.map((c,i)=>(i+1)+"\r\n"+stamp(c.start)+" --> "+stamp(c.end)+"\r\n"+c.text+"\r\n").join("\r\n");
   const link=node("a");link.download="Kimho_AI.srt";link.href=URL.createObjectURL(new Blob(["\ufeff",srt],{type:"text/plain;charset=utf-8"}));
   link.click();setTimeout(()=>URL.revokeObjectURL(link.href),3000);
+};
+$("srt-import").onchange=async e=>{
+  const f=e.target.files[0];e.target.value="";if(!f)return;
+  try{
+    if(f.size>64000)throw Error("64KB 이하의 SRT를 선택하세요.");
+    const raw=new TextDecoder("utf-8",{fatal:true}).decode(await f.arrayBuffer()).replace(/\r/g,"").trim();
+    const cues=[];let last=0;
+    for(const block of raw.split(/\n[ \t]*\n+/)){
+      const m=block.match(/^\d+\n00:00:(\d\d)[,.](\d{3})\s*-->\s*00:00:(\d\d)[,.](\d{3})\n([\s\S]+)$/);
+      if(!m)throw Error("UTF-8 SRT의 순서 번호와 시간을 확인하세요.");
+      const start=1000*Number(m[1])+Number(m[2]),end=1000*Number(m[3])+Number(m[4]),text=m[5].replace(/\s+/g," ").trim();
+      if(!text||text.length>32||start<last||end<=start||end>8000||cues.length>=24)throw Error("시간 겹침 없이 8초 이내, 24구간, 구간당 32자까지 가능합니다.");
+      cues.push({start,end,text});last=end;
+    }
+    if($("cue-rows").children.length&&!confirm("기존 편집 내용을 불러온 SRT로 교체할까요?"))return;
+    $("cue-length").value=String([2,4,8].find(n=>n*1000>=last));
+    $("script-text").value=cues.map(c=>c.text).join("\n");
+    drawCues(cues);
+  }catch(err){error("SRT 불러오기 실패 · "+err.message);}
 };

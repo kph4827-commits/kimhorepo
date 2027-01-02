@@ -31,7 +31,7 @@ from kimho_pc.runtime import MODELS,limits,check_capacity
 from kimho_pc.quality import goals_for,STYLES
 from kimho_pc import outbox,review_cache,batch_state,intent,error_log
 from kimho_pc import team,handoff,areas
-VERSION="0.20.0"
+VERSION="0.21.0"
 WEB_ROOT=Path(__file__).resolve().with_name("web")
 MAX_REQUEST=192*1024
 MODES={"auto","chat","web","develop"}
@@ -41,10 +41,27 @@ class RequestError(ValueError):
         super().__init__(message);self.code=code;self.extra=extra
 
 class BrowserApp:
-    def __init__(self,root,*,runtime=None,shared=None,renderer=None):
+    def __init__(self,root,*,runtime=None,shared=None,renderer=None,session=False):
         self.root=Path(root);self.root.mkdir(parents=True,exist_ok=True)
         self.journal=error_log.Journal(self.root,VERSION)
-        self.tabs={};self.tab_queue=[];self.active_tab=None
+        self.merge_report=""
+        self.tabs={};self.tab_queue=[];self.active_tab=None;self.side_tab=None
+        self.stopping=False;self.peers=[];self.next_housekeeping=0;self.cleaned=0
+        self.instance=None;self.batch_root=self.root
+        if session:
+            self.instance=self.root/"sessions"/(str(os.getpid())+".json")
+            self.instance.parent.mkdir(exist_ok=True)
+            with provisioning_lock(self.root,lambda *_:None,name=".sessions.lock"):
+                if not (self.root/"automatic-v21.configured").exists():
+                    (self.root/"auto-sync.enabled").touch()
+                    (self.root/"watch-source.enabled").touch()
+                    (self.root/"review-before-save.enabled").unlink(missing_ok=True)
+                    (self.root/"automatic-v21.configured").touch()
+                self.heartbeat(False)
+                if self.peers:
+                    self.batch_root=self.instance.parent/("batch-"+secrets.token_hex(6))
+                    self.batch_root.mkdir()
+                self.heartbeat(False)
         self.reported_videos=set();self.browser_error_at=None
         self.runtime=runtime or LocalRuntime(self.root/"models")
         self.shared=shared or SharedChat(self.model_chat);self.render=renderer or RenderQueue(self.root/"renders")
@@ -65,10 +82,10 @@ class BrowserApp:
         self.run_rows=[]
         self.batch_counts={"completed":0}
         self.batch_tickets={}
-        self.remaining,self.failed_goals,self.batch_offline=batch_state.load(self.root,tickets=self.batch_tickets,progress=self.batch_counts)
+        self.remaining,self.failed_goals,self.batch_offline=batch_state.load(self.batch_root,tickets=self.batch_tickets,progress=self.batch_counts)
         self.batch_active=False;self.pause_requested=False;self.batch_warning=""
         self.sent=outbox.sent_history(self.root);self.saved_changes=outbox.pending(self.root);self.queue=[];self.batch=[];self.profile="fast"
-        self.run_rows,self.batch=batch_state.load_report(self.root,self.remaining,self.failed_goals,self.batch_counts)
+        self.run_rows,self.batch=batch_state.load_report(self.batch_root,self.remaining,self.failed_goals,self.batch_counts)
         try:
             saved=(self.root/"model-profile.txt").read_text(encoding="ascii").strip()
             if saved in MODELS:self.profile=saved
@@ -93,7 +110,7 @@ class BrowserApp:
             if SHA.fullmatch(cached):self.last_sync=cached
         except OSError:pass
 
-        self.queue,skipped=review_cache.restore(self.root)
+        self.queue,skipped=review_cache.restore(self.root) if self.batch_root==self.root else ([],0)
         if self.queue:
             self.batch=[f"{i}. {item[2]} · 미승인 수정안 복원" for i,item in enumerate(self.queue,1)]
             self.status=f"미승인 수정안 {len(self.queue)}건 복원 · 기능개선 메뉴에서 검토하세요."
@@ -105,10 +122,41 @@ class BrowserApp:
         self.remaining=[g for g in self.remaining if g not in recovered]
         if self.remaining:self.status+=f" 미완료 목표 {len(self.remaining)}건 · 기능개선에서 이어서 실행 가능"
 
+    def heartbeat(self,busy):
+        if not self.instance:return
+        now=time.time()
+        batch_state.atomic_json(self.instance,dict(at=now,busy=busy,version=VERSION))
+        peers=[]
+        for f in self.instance.parent.glob("*.json"):
+            if f==self.instance or not f.stem.isdigit() or f.is_symlink():continue
+            try:
+                if f.stat().st_size>1024:continue
+                entry=json.loads(f.read_text(encoding="utf8"))
+                if 0<=now-entry["at"]<=12:peers.append({"pid":f.stem,"busy":bool(entry["busy"])})
+                elif now-entry["at"]>86400:f.unlink(missing_ok=True)
+            except (ValueError,KeyError,TypeError,OSError):pass
+        self.peers=peers
+
+    def tick_local(self):
+        try:
+            self.heartbeat(self.busy or bool(self.side_tab))
+            if self.peers and not self.busy:
+                self.saved_changes=outbox.pending(self.root);self.sent=outbox.sent_history(self.root)
+            if time.monotonic()<self.next_housekeeping:return
+            self.next_housekeeping=time.monotonic()+60
+            cutoff=time.time()-86400
+            for folder,pattern in [(self.root,"*.tmp"),(self.root/"models","engine-start-*.log"),(self.root/"outbox","*/record-*.tmp")]:
+                for f in folder.glob(pattern):
+                    if not re.fullmatch(r"(?:(?:last-run|unfinished|cpu)\.[a-f0-9]{32}|record-[a-f0-9]{32})\.tmp|engine-start-\d+-[\w.-]+\.log",f.name):continue
+                    if f.is_symlink() or not f.resolve().is_relative_to(self.root.resolve()) or f.stat().st_mtime>=cutoff:continue
+                    if f.name.startswith("engine-start-") and f.name.split("-")[2] in [str(os.getpid()),*(p["pid"] for p in self.peers)]:continue
+                    f.unlink(missing_ok=True);self.cleaned+=1
+        except OSError:pass
+
     def save_batch(self):
         try:
-            batch_state.write(self.root,self.remaining,self.failed_goals,self.batch_offline,tickets=self.batch_tickets,completed=self.batch_counts["completed"],failure_rows=self.run_rows)
-            batch_state.save_report(self.root,self.remaining,self.failed_goals,self.batch_counts["completed"],self.run_rows,self.batch)
+            batch_state.write(self.batch_root,self.remaining,self.failed_goals,self.batch_offline,tickets=self.batch_tickets,completed=self.batch_counts["completed"],failure_rows=self.run_rows)
+            batch_state.save_report(self.batch_root,self.remaining,self.failed_goals,self.batch_counts["completed"],self.run_rows,self.batch)
             self.batch_warning=""
         except OSError:self.batch_warning="진행 내역 저장 실패 · 디스크와 폴더 권한을 확인하세요."
 
@@ -122,7 +170,7 @@ class BrowserApp:
         except OSError:return False
 
     def download_progress(self,name,n,total):
-        if self.quit.is_set():raise RuntimeError("종료 요청")
+        if self.quit.is_set() or self.stopping:raise RuntimeError("종료 요청")
         def finite(value):
             return max(0,value) if type(value) in (int,float) and value<float("inf") else 0
         n,total=finite(n),finite(total)
@@ -141,7 +189,7 @@ class BrowserApp:
 
     def ensure_runtime(self,offline=False,force=False):
         with self.engine_guard:
-            if self.quit.is_set():raise RuntimeError("종료 요청")
+            if self.quit.is_set() or self.stopping:raise RuntimeError("종료 요청")
             if not force:
                 for attempt in range(2):
                     if not self.runtime.is_alive():break
@@ -204,7 +252,7 @@ class BrowserApp:
         timeout={"fast":300,"quality":480,"large":720,"max":900}.get(profile,300)
         context=getattr(self.runtime,"active_context",0)
         if profile=="quality" and type(context)==int and context>=8192:
-            return local_chat(body,port,timeout=960,max_tokens=min(4096,context//4))
+            return local_chat(body,port,timeout=1200 if context>=32768 else 960,max_tokens=min(8192,context//4))
         return local_chat(body,port,timeout=timeout)
 
     def code_relay(self,body,port):
@@ -218,7 +266,7 @@ class BrowserApp:
                 f" · 답변 보완 필요 {self.request_limited}회 · 복구 성공 {self.request_recovered}회 · 최근 처리 {self.last_latency if self.last_latency is not None else '진행 중'}초 · "+idle)
 
     def tick_engine(self):
-        if (self.busy or self.warming or self.quit.is_set() or self.pair_info or
+        if (self.busy or self.side_tab or self.warming or self.quit.is_set() or self.pair_info or
             time.monotonic()<self.next_health or self.cold_flag.exists()):return
         self.next_health=time.monotonic()+15
         if not self.runtime.is_alive() and not (self.model_cached() or (self.profile!="fast" and self.model_cached("fast"))):return
@@ -291,8 +339,8 @@ class BrowserApp:
                     self.reported_videos.add(item.get("id"))
                     self.journal.capture("video",RuntimeError(item.get("error","")))
             capacity={key:limits(self.root/"models",key) for key in ("large","max")}
-            tabs={k:dict(history=v["chat"].snapshot(),pending=v["pending"],error=v["error"],active=self.active_tab==k) for k,v in self.tabs.items()}
-            return {"tabs":tabs,"active_tab":self.active_tab,"cpu_count":LocalRuntime.available_cpus(),"cpu_percent":self.runtime.cpu_percent,"quality_context":self.runtime.quality_context,
+            tabs={k:dict(history=v["chat"].snapshot(),pending=v["pending"],error=v["error"],active=k in (self.active_tab,self.side_tab)) for k,v in self.tabs.items()}
+            return {"peers":self.peers,"cleaned":self.cleaned,"slots":getattr(self.runtime,"active_slots",1),"stopping":self.stopping,"side_tab":self.side_tab,"merge_report":self.merge_report,"tabs":tabs,"active_tab":self.active_tab,"cpu_count":LocalRuntime.available_cpus(),"cpu_percent":self.runtime.cpu_percent,"quality_context":self.runtime.quality_context,
                     "active_threads":getattr(self.runtime,"active_threads",None),"active_context":getattr(self.runtime,"active_context",None),"run_rows":list(self.run_rows),"live_commands":[name for name,_ in commands.CATALOG if commands.control(name) in commands.LIVE],"commands":commands.CATALOG,"completed":self.batch_counts["completed"],"sample_summary":self.health_summary(),"warming":self.warming,"keep_hot":not self.cold_flag.exists(),"health_note":self.health_note,"restarts":self.restarts,"capacity":capacity,"repair":self.repair_flag.exists(),"automatic_repair":self.auto_develop and not self.no_repair.exists(),"bundle":self.bundle(self.saved_changes),"active_profile":getattr(self.runtime,"active_profile",None),"reading":self.reading,"watch":self.watch_flag.exists(),"read_notice":self.read_notice,"catalog":self.catalog,"targets":list(areas.TARGETS),"team":self.team_status,"auto_sync":self.sync_flag.exists(),"auto_launch":self.boot_flag.exists(),"bulk":intent.BULK,"journal":self.journal.state(),"auto_develop":self.auto_develop,"direct_answers":self.shared.direct_answers,"sent":list(self.sent),"remaining":list(self.remaining),"batch_active":self.batch_active,"paused":self.pause_requested,
                     "batch_offline":self.batch_offline,"batch_warning":self.batch_warning,"failed_goals":list(self.failed_goals),"outbox":self.saved_changes,"version":VERSION,"profile":self.profile,"batch":list(self.batch),"waiting":len(self.queue),"busy":self.busy,"status":self.status,"progress":max(0,min(100,self.progress)) if type(self.progress) in (int,float) and float("-inf")<self.progress<float("inf") else None,
                     "pending":self.pending,"error":self.error,"engine":self.runtime.is_alive(),
@@ -305,7 +353,7 @@ class BrowserApp:
     def run(self,label,fn,prompt=None,retry=None):
         with self.lock:
             if self.busy or self.quit.is_set():raise RequestError("다른 작업이 실행 중입니다.",409)
-            self.busy=True;self.pending=prompt;self.error=None;self.status=label;self.progress=None
+            self.stopping=False;self.busy=True;self.pending=prompt;self.error=None;self.status=label;self.progress=None
             def worker():
                 try:fn()
                 except Exception as exc:
@@ -319,8 +367,11 @@ class BrowserApp:
                 finally:
                     with self.lock:
                         self.busy=False;self.pending=None;self.progress=None;self.batch_active=False;self.pause_requested=False
+                        if self.stopping:
+                            self.status="작업 중지 완료 · 저장된 결과와 남은 작업은 유지됩니다."
+                            self.stopping=False
                         self.next_tab()
-            self.worker=threading.Thread(target=worker,daemon=True);self.worker.start()
+            thread=threading.Thread(target=worker,daemon=True);thread.start();self.worker=thread
 
     def add_exchange(self,prompt,answer):
         self.shared.append_tool_exchange(prompt if len(prompt)<=1000 else prompt[:900]+"\n… 대용량 개선 목록 생략",answer[:16000])
@@ -387,17 +438,19 @@ class BrowserApp:
             if kind=="priority":queue.insert(protected,task)
             message+=(" · 우선 처리 · " if kind=="priority" else " · 목록에서 제외 · ")+task
         if queue!=self.remaining:
-            try:batch_state.write(self.root,queue,self.failed_goals,self.batch_offline,tickets=self.batch_tickets,completed=done,failure_rows=self.run_rows)
+            try:batch_state.write(self.batch_root,queue,self.failed_goals,self.batch_offline,tickets=self.batch_tickets,completed=done,failure_rows=self.run_rows)
             except OSError as e:raise RequestError("목록 저장 실패 · 기존 순서를 유지했습니다.",409) from e
             self.remaining=queue
             try:
-                batch_state.save_report(self.root,self.remaining,self.failed_goals,done,self.run_rows,self.batch)
+                batch_state.save_report(self.batch_root,self.remaining,self.failed_goals,done,self.run_rows,self.batch)
                 self.batch_warning=""
             except OSError:self.batch_warning="결과표 저장 실패 · 작업 목록은 저장했습니다."
         rows=[f"{done+i+1}번 {'진행 중' if i<protected else '대기'} · {task}" for i,task in enumerate(queue)]
         return message+"\n"+"\n".join(rows)
 
     def chat(self,prompt,mode,consent,download,style="normal",offline=False):
+        if isinstance(prompt,str) and mode in ("auto","chat") and re.fullmatch(r"(?:/)?(?:현재\s*)?(?:작업|프로세스|전체작업)\s*(?:중지|종료|멈춰)(?:해줘|해주세요)?[.!]?",prompt.strip()):
+            self.dispatch({"action":"stop-work"});return
         if style not in STYLES:raise RequestError("답변 설정 오류")
         limit=12000 if mode=="develop" else 1000
         if not isinstance(prompt,str) or not 1<=len(prompt.strip())<=limit:raise RequestError(f"입력 범위는 1~{limit}자입니다.")
@@ -423,6 +476,11 @@ class BrowserApp:
                 text=re.sub(r"기능개션|기능계선|기능개산|기능개선좀요","기능개선",text)
             return intent.command(text,choice,self.shared.snapshot())
         detected,goal=recognize(prompt,mode)
+        if detected=="merge_check":
+            if offline:raise RequestError("최신 GitHub 소스 대조는 로컬 전용을 해제한 뒤 실행하세요.")
+            if consent is not True:raise RequestError("GitHub에서 최신 소스를 받아 대기 파일을 검사합니다. 전송하지 않습니다.",409,consent="public")
+            self.check_merge(prompt)
+            return
         retry_failed=detected=="retry"
         if detected in ("resume","retry"):
             if retry_failed and self.remaining:raise RequestError("남은 작업을 먼저 재개하세요.",409)
@@ -452,7 +510,7 @@ class BrowserApp:
         if detected=="inspect":
             if not goal:raise RequestError("확인할 문장을 입력해 주세요.")
             kind,value=recognize(goal,"auto")
-            labels={"optimize":"자체 개선 설정 최적화","queue":"작업 목록","append":"작업 추가","priority":"대기 순서 변경","exclude":"대기에서 제외","failures":"실패 내역","results":"최근 결과","guide":"명령어 안내","resume":"남은 작업 재개","pause":"일시정지","report":"진행 상황","retry":"실패만 재시도","self_on":"자체 기능개선 켜기","self_off":"자체 기능개선 끄기","self_status":"자체 기능개선 상태","develop":"기능개선","web":"웹 조사","publish_queue":"병합·푸시 확인","queue_status":"전송 대기 조회","engine_status":"엔진 점검","recover_engine":"엔진 재시작","github_connect":"GitHub 연결","github_status":"GitHub 상태","chat":"일반 대화"}
+            labels={"merge_check":"병합 사전 검사","optimize":"자체 개선 설정 최적화","queue":"작업 목록","append":"작업 추가","priority":"대기 순서 변경","exclude":"대기에서 제외","failures":"실패 내역","results":"최근 결과","guide":"명령어 안내","resume":"남은 작업 재개","pause":"일시정지","report":"진행 상황","retry":"실패만 재시도","self_on":"자체 기능개선 켜기","self_off":"자체 기능개선 끄기","self_status":"자체 기능개선 상태","develop":"기능개선","web":"웹 조사","publish_queue":"병합·푸시 확인","queue_status":"전송 대기 조회","engine_status":"엔진 점검","recover_engine":"엔진 재시작","github_connect":"GitHub 연결","github_status":"GitHub 상태","chat":"일반 대화"}
             result="인식 결과 · "+labels.get(kind,"미리보기")+" (실행 안 함)"
             if kind=="develop":
                 result+="\n"+"\n".join(f"{i}. {task} → {plan.relative}" for i,(task,plan) in enumerate(goals_for(value),1))
@@ -541,7 +599,7 @@ class BrowserApp:
                 if (not self.remaining and not retry_failed) or not automatic or offline or not self.sync_flag.exists():self.batch_tickets.clear()
                 sync_rows=team.resumed_rows(self.root,self.batch_tickets)
                 port=None
-                if not automatic and not retry_failed and plans[0][0] not in (intent.CHAT,*maintenance.GOALS):
+                if not automatic and not retry_failed and plans[0][0] not in (intent.CHAT,*maintenance.GOALS,*maintenance.REVIEWED):
                     port=self.ensure_runtime(offline=True) if offline else self.ensure_runtime()
                 with self.lock:
                     self.batch_active=True
@@ -568,7 +626,7 @@ class BrowserApp:
                     performed.add(task)
                     def progress(label):self.set_status(f"{index+offset}/{total} · {label}",round((index+offset-1)*100/total))
                     try:
-                        if task in maintenance.REVIEWED and (retry_failed or automatic and not offline):
+                        if task in maintenance.REVIEWED and (retry_failed or not offline or outbox.SEED.is_file()):
                             progress("기존 수정 사항과 소스 대조 중")
                             if checked is None:
                                 try:checked=source_batch(self.root)
@@ -584,6 +642,7 @@ class BrowserApp:
                         if task not in (intent.CHAT,*maintenance.GOALS) and (index>1 or port is None):
                             port=self.ensure_runtime(offline=True) if offline else self.ensure_runtime()
                         draft=make_draft(self.root,plan,task,port,self.code_relay,progress=progress,offline=offline,allow_local=True,prepare=source_batch)
+                        if self.stopping:break
                         if draft.workspace and not offline and not getattr(draft.workspace,"notice","") and draft.workspace.base!=self.catalog.get("sha"):
                             try:self.catalog=team.describe(draft.workspace.root,draft.workspace.base)
                             except Exception:pass
@@ -594,6 +653,11 @@ class BrowserApp:
                             self.github=draft.workspace.notice+" · "+draft.workspace.source+" 사용 중"
                         refs=[s.title for s in draft.research.sources if s.kind=="라이브러리 API"]
                         libraries="로컬 전용" if offline else "참고 API · "+(", ".join(refs) or "문서 미확인")
+                        if getattr(draft,"unchanged",False) is True:
+                            reused+=1
+                            results.append(f"{index}. {task} · AI 제안이 현재 소스와 동일 · 커밋 생략")
+                            self.finish_item(results,task,plan,"변경 없음","수정안 동일 · 기능 충족 여부 미검증")
+                            continue
                         if getattr(draft,"already_applied",False):
                             reused+=1
                             results.append(f"{index}. {task} · {plan.relative} · 최신 소스에 이미 반영됨")
@@ -637,6 +701,7 @@ class BrowserApp:
                         note=f"+{plus} / −{minus}줄 · {checkpoint}"
                         result=f"{index}. {task} · {kind} · {origin} · {libraries} · 웹 출처 {len(draft.research.sources)}개\n{edit.relative} · +{plus} / −{minus}줄 · 검사 통과 · {checkpoint}"
                     except Exception as exc:
+                        if self.stopping:break
                         self.journal.capture("development",exc)
                         outcome="실패";note=batch_state.failure(exc)[:350]
                         result=f"{index}. {task}\n개선안 생성 실패 · {note}"
@@ -651,7 +716,7 @@ class BrowserApp:
                     if activate:summary+="\n자체 기능개선 켜짐 · 새 명령부터 자동 저장합니다."
                     if live_applied:summary+="\n내장 핵심 답변 규칙 적용 완료 · 다음 질문부터 사용합니다."
                     if sync_rows and not self.remaining and not self.pause_requested and self.sync_flag.exists():
-                        message=self.integrate(sync_rows,len(self.failed_goals))
+                        message=self.integrate(sync_rows,len(self.failed_goals),isolate=True)
                         summary=summary.replace("\n","\n"+message+"\n",1)
                     else:summary+="\n이번 작업은 자동 전송하지 않았습니다. 기능개선 → 업로드 대기에서 확인하세요."
                 if "예약" in prompt:summary+="\n이번 작업만 실행했습니다. 반복 예약은 시작하지 않았습니다."
@@ -712,7 +777,7 @@ class BrowserApp:
             lines.append(w.check_connection(interactive=login))
         except Exception as exc:
             self.journal.capture("github-read" if stage!="쓰기 권한 모의 검사" else "github-push",exc)
-            lines.append(stage+" 실패 · "+outbox.diagnose(exc))
+            lines.append(stage+" 실패 · "+outbox.detail(exc))
         message="\n".join(lines)
         with self.lock:self.github=message
         self.add_exchange(prompt,message);self.set_status("GitHub 점검 완료 · 기능개선 메뉴에서 결과 확인")
@@ -725,6 +790,21 @@ class BrowserApp:
         with self.lock:self.github=result
         self.add_exchange(prompt,result);self.set_status("CI 결과 조회 완료")
 
+    def check_merge(self,prompt=None):
+        def inspect():
+            try:
+                with provisioning_lock(self.root,self.download_progress,name=".publish.lock",label="GitHub 검사"):
+                    rows=outbox.pending(self.root)
+                    self.saved_changes=rows
+                    result=team.preview_merge(self.root,rows,self.set_status)
+            except Exception as exc:
+                self.journal.capture("github-read",exc)
+                result="사전 검사 실패 · "+outbox.detail(exc)
+            self.merge_report=time.strftime("%H:%M:%S")+" · "+result
+            if prompt:self.add_exchange(prompt,self.merge_report)
+            self.set_status("병합 사전 검사 · "+result.splitlines()[-1][:200])
+        self.run("로컬 수정안과 GitHub 대조 중",inspect,prompt)
+
     def repair_change(self,root,rel,a,b,delta,problem):
         from kimho_pc.devtools import propose
         self.set_status("최신 소스에 맞춰 해당 함수 재작성 중 · 로컬 AI")
@@ -734,6 +814,13 @@ class BrowserApp:
         return propose(root,rel,a,b,"Apply the intended change in the reference diff to the latest function. Keep all upstream changes. Fix validation errors with the smallest edit.",port,self.code_relay,delta,problem,repair=True)
 
     def integrate(self,rows,failed=0,*,isolate=False):
+        phase="대기 파일 및 다른 창 확인"
+        def step(message):
+            nonlocal phase
+            phase=message
+            if self.stopping:raise team.Conflict("사용자가 전송을 중지했습니다. 미전송 변경은 로컬에 유지합니다.")
+            self.set_status(message)
+        self.merge_report=""
         self.set_status("공유 소스 수신 · 전체 프로젝트에 변경 통합 중")
         try:
             with provisioning_lock(self.root,self.download_progress,name=".publish.lock",label="GitHub 병합"):
@@ -751,7 +838,8 @@ class BrowserApp:
                 automatic_repair=self.auto_develop and not self.no_repair.exists() and all(r.get("automatic") is True for r in rows)
                 repair=self.repair_change if self.repair_flag.exists() or automatic_repair else None
                 options={"isolate":True} if isolate else {}
-                sha,changed=team.send(self.root,rows,failed,repair=repair,progress=self.set_status,**options)
+                sha,changed=team.send(self.root,rows,failed,repair=repair,progress=step,**options)
+                phase="원격 결과 저장"
                 held=[r for r in rows if r.get("state")!="sent"]
                 if isolate and held:rows=[r for r in rows if r.get("state")=="sent"]
             self.next_read=0;self.next_poll=0
@@ -771,7 +859,7 @@ class BrowserApp:
             self.github=self.team_status+"\n"+", ".join(sorted({r.get("resolved_file",r["file"]) for r in rows}|set(dependencies)))
         except Exception as exc:
             self.journal.capture("github-push",exc)
-            reason=str(exc) if isinstance(exc,team.Conflict) else outbox.diagnose(exc)
+            reason=phase+" · "+(batch_state.failure(exc) if isinstance(exc,team.Conflict) else outbox.detail(exc))
             retry_key=secrets.token_hex(12)
             blocked=getattr(exc,"revision",None)
             if blocked and self.sync_flag.exists():
@@ -798,28 +886,28 @@ class BrowserApp:
         return self.team_status
 
     def tick_sources(self):
-        if self.busy or self.reading or self.polling or time.monotonic()<self.next_read or not self.watch_flag.exists():return
-        self.reading=True;self.next_read=time.monotonic()+20
+        if self.reading or self.polling or time.monotonic()<self.next_read or not self.watch_flag.exists():return
+        self.reading=True;self.next_read=time.monotonic()+15
         def watch():
             try:
                 head=team.tip(team.managed_repo(self.root,create=True))
                 previous=self.catalog.get("sha")
                 incoming=team.catalog(self.root) if previous!=head else None
                 with self.lock:
-                    if self.quit.is_set() or not self.watch_flag.exists() or self.busy or self.catalog.get("sha")!=previous:return
+                    if self.quit.is_set() or not self.watch_flag.exists() or self.catalog.get("sha")!=previous:return
                     if incoming is not None:
                         self.catalog=incoming
                         if self.sync_flag.exists() and any(r.get("blocked_at") for r in self.saved_changes):
                             self.next_poll=0
                     self.read_notice=time.strftime("%H:%M:%S")+(" 새 소스 수신" if incoming else " 변경 없음")
                 self.saved_changes=outbox.pending(self.root);self.sent=outbox.sent_history(self.root)
-            except Exception:
-                if self.watch_flag.exists():self.read_notice="연결 실패 · 마지막 수신본 유지"
+            except Exception as exc:
+                if self.watch_flag.exists():self.read_notice="연결 실패 · "+outbox.detail(exc)
             finally:self.reading=False
         threading.Thread(target=watch,daemon=True).start()
 
     def tick_team(self):
-        if self.busy or self.polling or self.reading or not self.sync_flag.exists() or time.monotonic()<self.next_poll:return
+        if self.busy or self.side_tab or self.polling or self.reading or not self.sync_flag.exists() or time.monotonic()<self.next_poll:return
         self.polling=True;self.next_poll=time.monotonic()+75
         def check():
             try:
@@ -836,7 +924,7 @@ class BrowserApp:
                     if self.busy or self.quit.is_set() or not self.sync_flag.exists():return
                     retry=team.retry_rows(self.root,head)
                     if retry and not self.remaining:
-                        self.run("GitHub 전송 재시도 중",lambda:self.set_status(self.integrate(retry)));return
+                        self.run("GitHub 전송 재시도 중",lambda:self.set_status(self.integrate(retry,isolate=True)));return
                 if not self.boot_flag.exists() or not self.pending_build.exists():return
                 sha=self.pending_build.read_text().strip()
                 if head!=sha:
@@ -864,7 +952,7 @@ class BrowserApp:
             except ValueError as exc:
                 self.team_status=str(exc)[:140]
                 self.next_poll=time.monotonic()+600
-            except Exception:self.team_status="GitHub 연결 재시도 대기 · 로컬 유지"
+            except Exception as exc:self.team_status="GitHub 연결 재시도 대기 · "+outbox.detail(exc)
             finally:self.polling=False
         threading.Thread(target=check,daemon=True).start()
 
@@ -883,7 +971,24 @@ class BrowserApp:
         self.run("검토한 변경을 로컬에 저장 중…",work)
 
     def next_tab(self):
-        # One model slot. Keep queued questions and histories separate from PC/S24.
+        if self.stopping or self.quit.is_set():return
+        if self.tab_queue and self.busy and not self.side_tab and not self.pair_info and (self.pending or self.active_tab or self.batch_active) and getattr(self.runtime,"active_slots",1)==2 and self.runtime.is_alive():
+            key,style,offline=self.tab_queue.pop(0)
+            self.side_tab=key
+            tab=self.tabs[key];port=self.runtime.port
+            def parallel():
+                try:
+                    chat=tab["chat"]
+                    chat.direct_answers=self.shared.direct_answers
+                    chat.history_bytes=getattr(self.shared,"history_bytes",8400)
+                    chat.request({"messages":[{"role":"user","content":tab["pending"]}]},port,style=style)
+                except Exception as exc:
+                    tab["error"]=dict(prompt=tab["pending"],message=batch_state.failure(exc))
+                    self.journal.capture("chat",exc)
+                finally:
+                    with self.lock:tab["pending"]=None;self.side_tab=None;self.next_tab()
+            threading.Thread(target=parallel,daemon=True).start()
+            return
         if self.busy or not self.tab_queue or self.quit.is_set():return
         key,style,offline=self.tab_queue.pop(0)
         tab=self.tabs[key];chat=tab["chat"];prompt=tab["pending"]
@@ -891,6 +996,7 @@ class BrowserApp:
         def answer():
             try:
                 port=self.ensure_runtime(offline=True) if offline else self.ensure_runtime()
+                with self.lock:self.next_tab()
                 chat.history_bytes=getattr(self.shared,"history_bytes",8400)
                 chat.direct_answers=self.shared.direct_answers
                 self.infer(chat.request,{"messages":[{"role":"user","content":prompt}]},port,style=style)
@@ -934,6 +1040,20 @@ class BrowserApp:
         if not isinstance(body,dict):raise RequestError("잘못된 요청")
         action=body.get("action")
         if action in ("tab-new","tab-close","tab-chat","tab-save"):return self.tab_action(action,body)
+        if action=="stop-work":
+            if hasattr(self.render,"cancel"):self.render.cancel()
+            if not (self.busy or self.side_tab or self.warming):return
+            self.stopping=True;self.pause_requested=True
+            for key,_,_ in self.tab_queue:
+                tab=self.tabs[key];tab["error"]=dict(prompt=tab["pending"],message="대기 중지 · 다시 전송할 수 있습니다.");tab["pending"]=None
+            self.tab_queue.clear()
+            self.status="중지 요청 · 진행 중인 저장 및 Git 작업은 안전하게 마칩니다."
+            if not self.pair_info and self.runtime.is_alive():
+                self.next_health=time.monotonic()+60
+                self.runtime.stop()
+            if not self.busy:self.stopping=False;self.pause_requested=False
+            return
+        if self.side_tab and action in ("profile","cpu","quit","recover-engine","pair"):raise RequestError("다른 탭이 답변 중입니다.",409)
         if action=="keep-hot":
             if type(body.get("enabled")) is not bool:raise RequestError("설정 오류")
             if body["enabled"]:self.cold_flag.unlink(missing_ok=True)
@@ -1007,6 +1127,7 @@ class BrowserApp:
                 self.saved_changes=outbox.pending(self.root);self.sent=outbox.sent_history(self.root)
                 self.set_status("공유 소스 확인 완료 · "+self.catalog["sha"][:12])
             self.run("GitHub 최신 소스와 기록 확인 중",refresh_source);return
+        if action=="merge-check":return self.check_merge()
         if action=="publish-all":return self.publish_all(body)
         if action=="merge-local":
             rows=[r for r in outbox.pending(self.root) if r["id"]==body.get("id") and r["diff"]==body.get("diff")]
@@ -1033,8 +1154,8 @@ class BrowserApp:
             self.pause_requested=True;return
         if action=="clear-batch":
             if self.busy or body.get("confirmed") is not True:raise RequestError("목록 삭제 확인 필요",409)
-            (self.root/"last-run.json").unlink(missing_ok=True)
-            batch_state.write(self.root,[],[],False)
+            (self.batch_root/"last-run.json").unlink(missing_ok=True)
+            batch_state.write(self.batch_root,[],[],False)
             self.batch_counts["completed"]=0
             self.run_rows=[];self.failed_goals=[];self.remaining=[];self.batch_tickets.clear();self.batch_warning=""
             self.status="미완료 목록만 비웠습니다. 검토 중인 수정안과 로컬 저장본은 유지됩니다."
@@ -1148,6 +1269,7 @@ class BrowserApp:
     def close(self):
         self.quit.set()
         with self.engine_guard:self.bridge.stop();self.runtime.stop()
+        if self.instance:self.instance.unlink(missing_ok=True)
         self.render.close()
 
 class LocalServer(ThreadingHTTPServer):
@@ -1223,7 +1345,7 @@ def serve(root,*,test_url_file=None,open_browser=True):
     root=Path(root);root.mkdir(parents=True,exist_ok=True)
     try:setup_ffmpeg(root)
     except Exception:pass
-    app=BrowserApp(root);server=LocalServer(app)
+    app=BrowserApp(root,session=not test_url_file);server=LocalServer(app)
     thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
     try:
         if test_url_file:
@@ -1255,7 +1377,7 @@ def serve(root,*,test_url_file=None,open_browser=True):
             def poll():
                 if app.quit.is_set():window.destroy()
                 else:
-                    app.journal.tick();app.tick_team();app.tick_sources();app.tick_engine()
+                    app.tick_local();app.journal.tick();app.tick_team();app.tick_sources();app.tick_engine()
                     window.after(1000,poll)
             window.after(250,poll)
             def open_session():

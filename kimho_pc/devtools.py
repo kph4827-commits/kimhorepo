@@ -131,7 +131,7 @@ def candidate(root,relative,first,last,replacement):
     if old.endswith("\n"):replacement+="\n"
     lines=original.splitlines(keepends=True)
     result="".join(lines[:first-1])+replacement+"".join(lines[last:])
-    if result==original:raise ValueError("변경 내용이 없습니다.")
+    if result==original:raise NoChange("변경 내용이 없습니다.")
     ast.parse(result,filename=relative)   # syntax check only, never import/execute
     diff="".join(difflib.unified_diff(original.splitlines(keepends=True),result.splitlines(keepends=True),fromfile="a/"+relative,tofile="b/"+relative,n=3))
     if len(diff)>16000:raise ValueError("한 번에 더 작은 수정을 적용하세요.")
@@ -152,11 +152,48 @@ def check_globals(before,after,filename):
     unknown=missing(after)-missing(before)
     if unknown:raise ValueError("정의되지 않은 이름: "+", ".join(sorted(unknown)))
 
+class NoChange(ValueError):
+    """An unchanged proposal is never a new commit."""
+
+def align_method(source,first,last,replacement):
+    import textwrap
+    old=selection(source,first,last)
+    if not isinstance(replacement,str):return replacement
+    text=replacement.replace("\r\n","\n").strip("\n")
+    block=re.fullmatch(r"```(?:python)?\n([\s\S]+?)\n```",text)
+    if block:text=block[1]
+    margin=old[:len(old)-len(old.lstrip(" \t"))]
+    if not re.match(r"^\s*(?:@|(?:async\s+)?def\s+)",text):return text
+    if text.startswith(margin) and text[len(margin):].startswith(("def ","async def ","@")):return text
+    # Rebase only complete functions, preserving the contents of multi-line strings.
+    dedented=textwrap.dedent(text)
+    try:
+        tree=ast.parse(dedented)
+        if len(tree.body)!=1 or not isinstance(tree.body[0],(ast.FunctionDef,ast.AsyncFunctionDef)):return text
+        keep=set()
+        for n in ast.walk(tree):
+            if isinstance(n,(ast.Constant,ast.JoinedStr)) and n.end_lineno>n.lineno:
+                keep.update(range(n.lineno+1,n.end_lineno+1))
+        if keep and dedented!=text:return text
+        return "\n".join((margin+line if line.strip() and i not in keep else line) for i,line in enumerate(dedented.split("\n"),1))
+    except SyntaxError:return text
+
 def automatic_candidate(root,relative,first,last,replacement):
     """Require the same function contract and only its body to change."""
-    edit=candidate(root,relative,first,last,replacement)
     source=read_source(root,relative)
-    check_globals(source,edit.result,relative)
+    replacement=align_method(source,first,last,replacement)
+    edit=candidate(root,relative,first,last,replacement)
+    try:check_globals(source,edit.result,relative)
+    except ValueError as exc:
+        if str(exc)!="정의되지 않은 이름: math":raise
+        fn=next((n for n in ast.walk(ast.parse(edit.result)) if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)) and n.lineno==first),None)
+        if not fn or not fn.body or fn.body[0].lineno<=first:raise
+        lines=replacement.splitlines(True)
+        index=fn.body[0].lineno-first
+        if ast.get_docstring(fn) is not None:index=fn.body[0].end_lineno-first+1
+        lines.insert(index," "*fn.body[0].col_offset+"import math\n")
+        edit=candidate(root,relative,first,last,"".join(lines))
+        check_globals(source,edit.result,relative)
     original=ast.parse(source)
     changed=ast.parse(edit.result)
     kinds=(ast.FunctionDef,ast.AsyncFunctionDef)
@@ -166,7 +203,7 @@ def automatic_candidate(root,relative,first,last,replacement):
     old=selected(original);new=selected(changed)
     if len(old)!=1 or len(new)!=1 or old[0].end_lineno!=last:
         raise ValueError("자동 수정은 선택된 함수 하나만 허용합니다.")
-    if ast.dump(original)==ast.dump(changed):raise ValueError("실질적인 코드 변경이 없습니다.")
+    if ast.dump(original)==ast.dump(changed):raise NoChange("실질적인 코드 변경이 없습니다.")
     def used_inputs(fn):
         args=fn.args
         params={a.arg for a in (*args.posonlyargs,*args.args,*args.kwonlyargs)}

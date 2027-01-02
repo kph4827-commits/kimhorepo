@@ -5,6 +5,8 @@ def failure(exc):
     raw=str(exc).strip() or "상세 메시지 없음 · 로컬 설치 상태와 연결을 확인하세요."
     raw=re.sub(r"(?i)https?://[^/\s]*@","https://***@",raw)
     raw=re.sub(r"(?i)(?:gh[pousr]_|github_pat_)\w+|bearer\s+\S+","[숨김]",raw)
+    raw=re.sub(r"(?i)\b(?:authorization|password|access_token|token|api[_-]?key)\s*[:=]\s*(?:basic\s+)?[^\s&]+","[숨김]",raw)
+    raw=re.sub(r"(?i)https?://[^\s]+","[URL]",raw)
     return f"{type(exc).__name__} · {raw[:1100]}"
 
 from pathlib import Path
