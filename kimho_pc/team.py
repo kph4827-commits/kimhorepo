@@ -295,9 +295,35 @@ def stage(root,w,row,repair=None,*,paths,moves):
     (Path(w.root)/target).write_bytes(merged.encode())
     git(w.root,"add","--",target)
 
+def ordered_changes(root,records):
+    """Order same-file edits by content, without relying on random worktree IDs."""
+    from collections import Counter
+    counts=Counter(r["file"] for r in records)
+    outputs={}
+    for row in records:
+        rel=row["file"]
+        if counts[rel]<2:continue
+        if rel not in ALLOWED_FILES:raise Conflict("허용되지 않은 파일")
+        data=read_source(outbox.path_for(root,row["id"]),rel)
+        outputs.setdefault((rel,hashlib.sha256(data.encode()).hexdigest()),set()).add(row["id"])
+    waiting=list(records)
+    order=[]
+    while waiting:
+        pending={r["id"] for r in waiting}
+        for r in waiting:
+            parents=outputs.get((r["file"],r.get("original_sha256")),set())
+            if not parents.intersection(pending):break
+        else:raise Conflict("서로 되돌리는 수정안이 있습니다. 원본을 보존하고 전체 전송을 보류했습니다.")
+        order.append(r)
+        waiting.remove(r)
+    return order
+
 def send(root,records,failed=0,repair=None,progress=lambda message:None):
     if not records:raise ValueError("병합할 파일 없음")
     if len({r["id"] for r in records})!=len(records):raise Conflict("중복된 작업 번호")
+    ordered=ordered_changes(root,records)
+    if ordered!=records:progress("같은 파일의 선행 수정안부터 순서 복원")
+    records=ordered
     for attempt in range(5):
         if attempt:time.sleep(random.uniform(.15,.45)*2**(attempt-1))
         progress("최신 전체 소스 수신 중" if not attempt else "다른 PC 변경 감지 · 최신본에 다시 병합 중")
@@ -382,8 +408,11 @@ def retry_rows(root,head=None):
     for row in outbox.pending(root):
         blocked=row.get("blocked_at")
         if blocked and (not head or head==blocked or not SHA.fullmatch(head)):continue
-        if row.get("sync_ticket") and row.get("attempts",0)<4 and row["sync_ticket"]==fingerprint(row):
+        # A conflict is specific to the source revision. Keep the network retry cap
+        # separate so a fresh revision can unblock a previously exhausted batch.
+        if row.get("sync_ticket") and (blocked or row.get("network_failures",row.get("attempts",0))<4) and row["sync_ticket"]==fingerprint(row):
             groups.setdefault(row.get("sync_group",row["id"]),[]).append(row)
     for group in groups.values():
-        if all(r.get("sync_size",1)==len(group) for r in group):return group
+        if all(r.get("sync_size",1)==len(group) for r in group):
+            return sorted(group,key=lambda r:r.get("sync_index",0))
     return []

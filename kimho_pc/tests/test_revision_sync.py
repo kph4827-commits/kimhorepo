@@ -94,3 +94,91 @@ class Commands(unittest.TestCase):
             self.assertEqual(intent.command("미리보기 3번 실행","auto",h)[0],"selection_error")
             self.assertEqual(intent.command("미리보기 2번 실행하지마","auto",h)[0],"chat")
             self.assertEqual(intent.command("‘채팅 인식 개선’ 문구를 고쳐줘","auto",h)[0],"chat")
+
+class OrderedSync(unittest.TestCase):
+    def test_order_and_cycle(self):
+        import hashlib
+        with TemporaryDirectory() as d:
+            rel="kimho_pc/quality.py"
+            def record(n,before,after):
+                row=dict(id=f"20270102-{n:08d}",file=rel,original_sha256=hashlib.sha256(before.encode()).hexdigest())
+                path=outbox.path_for(d,row["id"])/rel
+                path.parent.mkdir(parents=True)
+                path.write_bytes(after.encode())
+                return row
+            a=record(1,"x=0","x=1")
+            b=record(2,"x=1","x=2")
+            c=record(3,"x=2","x=0")
+            self.assertEqual(team.ordered_changes(d,[b,a]),[a,b])
+            with self.assertRaises(team.Conflict):team.ordered_changes(d,[c,b,a])
+    def test_new_revision_unblocks_complete_group(self):
+        a=dict(id="1",base="a"*64,file="kimho_pc/quality.py",diff="a",sync_size=2,sync_group="both",blocked_at="b"*64,attempts=6,sync_index=0)
+        b=dict(a,id="2",sync_index=1)
+        for r in (a,b):r["sync_ticket"]=team.fingerprint(r)
+        with patch.object(outbox,"pending",return_value=[b,a]):
+            self.assertFalse(team.retry_rows(".","b"*64))
+            self.assertEqual(team.retry_rows(".","c"*64),[a,b])
+            b["diff"]="other"
+            self.assertFalse(team.retry_rows(".","c"*64))
+    def test_optimize_and_preview(self):
+        with TemporaryDirectory() as d:
+            app=BrowserApp(d)
+            try:
+                for k in ("auto-develop","keep-hot","automatic-repair","direct-answers"):
+                    app.action(dict(action=k,enabled=False))
+                app.action(dict(action="chat",prompt="/인식 자체개선 최적화"))
+                app.worker.join(5)
+                self.assertFalse(app.auto_develop)
+                app.action(dict(action="chat",prompt="자체개선 최적화"))
+                s=app.state()
+                for k in ("auto_develop","automatic_repair","keep_hot","direct_answers"):self.assertTrue(s[k])
+                self.assertFalse(s["auto_sync"])
+                self.assertFalse(s["auto_launch"])
+            finally:app.close()
+        for t in ("연속개션 전부","전체 연속개선","연속 개선 모두 실행"):
+            self.assertEqual(intent.command(t,"auto",[]),intent.command("연속개선 전체","auto",[]))
+        self.assertEqual(len(intent.command("깃허브 연속개선","auto",[])[1].splitlines()),2)
+        for t in ("자체 개선 최적화하지마","자체 개선 최적화해도 돼?"):
+            self.assertEqual(intent.command(t,"auto",[])[0],"chat")
+    def test_busy_engine_reuse(self):
+        from urllib.error import HTTPError
+        with TemporaryDirectory() as d:
+            app=BrowserApp(d)
+            try:
+                exc=TransportError("busy")
+                exc.__cause__=HTTPError("http://127.0.0.1",503,"busy",{},None)
+                request=Mock(side_effect=[exc,"ok"])
+                app.runtime.port=9998
+                with patch.object(app,"responsive",return_value=True),patch.object(app,"ensure_runtime") as boot:
+                    self.assertEqual(app.infer(request,{},9998),"ok")
+                    boot.assert_not_called()
+                    self.assertEqual(request.call_count,2)
+            finally:app.close()
+    def test_push_reversed_dependent_patches(self):
+        from kimho_pc.devtools import workspace_from_base
+        with TemporaryDirectory() as d:
+            root=Path(d)
+            remote=root/"remote";remote.mkdir()
+            seed=root/"seed";seed.mkdir()
+            git(remote,"init","--object-format=sha256","--bare",".")
+            git(seed,"init","--object-format=sha256",".")
+            rel="kimho_pc/quality.py"
+            src=seed/rel;src.parent.mkdir()
+            src.write_bytes(b"def result():\n    return 1\n")
+            git(seed,"add",".")
+            git(seed,"-c","user.name=test","-c","user.email=test@example.invalid","commit","-m","base")
+            git(seed,"-c","protocol.file.allow=always","push",str(remote),"HEAD:"+team.REF)
+            def redirect(repo,*args,**kwargs):
+                if args[0] not in ("fetch","ls-remote","push"):return git(repo,*args,**kwargs)
+                return git(repo,"-c","protocol.file.allow=always",*(str(remote) if a=="origin" else a for a in args),**kwargs)
+            with patch.object(team,"git",side_effect=redirect):
+                w=team.fresh(root)
+                first=outbox.save(root,w,automatic_candidate(w.root,rel,1,2,"def result():\n    return 2"),automatic=True)
+                repo=team.managed_repo(root)
+                w=workspace_from_base(repo,root/"dev-worktrees",first["sha"])
+                second=outbox.save(root,w,automatic_candidate(w.root,rel,1,2,"def result():\n    return 3"),automatic=True)
+                revision,pushed=team.send(root,[second,first])
+                self.assertTrue(pushed)
+                self.assertEqual(git(remote,"rev-parse",team.REF),revision)
+                self.assertEqual(git(remote,"show",revision+":"+rel),"def result():\n    return 3")
+                self.assertFalse(outbox.pending(root))

@@ -75,7 +75,7 @@ input:focus-visible,textarea:focus-visible,select:focus-visible{outline:2px soli
 .dash-head h1{font-size:24px;letter-spacing:-.5px}
 #dash-summary{margin-top:5px;overflow-wrap:anywhere}
 .metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
-.metrics>div,#page-dashboard .panel{background:white;border:1px solid var(--line);border-radius:14px;padding:18px;box-shadow:0 2px 7px #17305906}
+.metrics>button,#page-dashboard .panel{background:white;border:1px solid var(--line);border-radius:14px;padding:18px;box-shadow:0 2px 7px #17305906}
 .metrics span{font-weight:600;font-size:13px;color:var(--muted)}
 .metrics strong{display:block;margin-top:8px;font-size:28px;font-variant-numeric:tabular-nums;color:#145ddd}
 #dash-ok{color:#087660}#dash-fail{color:#bf3341}#dash-wait{color:#915911}
@@ -90,4 +90,13 @@ input:focus-visible,textarea:focus-visible,select:focus-visible{outline:2px soli
 .dash-log td span{white-space:nowrap;background:#edf4ff;color:#184b9c;padding:4px 7px;border-radius:6px;font-weight:600}
 .dash-log td span.failed{background:#fff0f1;color:#b32636}.dash-log td span.current{background:#145ddd;color:white}
 #dash-empty{text-align:center;padding:24px 0}
-@media(max-width:780px){.metrics{grid-template-columns:repeat(2,1fr);gap:8px}.metrics>div,#page-dashboard .panel{padding:12px}.metrics strong{font-size:23px}.dash-log table{min-width:500px}}
+@media(max-width:780px){.metrics{grid-template-columns:repeat(2,1fr);gap:8px}.metrics>button,#page-dashboard .panel{padding:12px}.metrics strong{font-size:23px}.dash-log table{min-width:500px}}
+
+.metrics>button{text-align:left;transition:box-shadow .16s,border-color .16s}
+.metrics>button:hover,.metrics>button[aria-pressed=true]{border-color:#145ddd;box-shadow:inset 0 0 0 1px #145ddd;background:#fafdff}
+#dash-performance{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:6px 14px;background:#e8f1ff;border:1px solid #c3d9ff;border-radius:14px;padding:14px 18px;color:#0a3f9e}
+#dash-performance>p{grid-column:1/-1;color:#294b7a}
+.dash-filter{margin:0;gap:8px}
+#dash-find{min-width:150px;flex:1;padding:8px 11px;font-size:13px}
+.dash-log .dash-scroll{margin-top:0}
+@media(max-width:580px){#dash-performance{grid-template-columns:1fr}#dash-find{flex-basis:100%}}

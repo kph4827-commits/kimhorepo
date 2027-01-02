@@ -3,6 +3,8 @@ import re
 import unicodedata
 
 CATALOG=[
+ ("자체개선 최적화","자동 개발·충돌 복구·AI 미리 준비·핵심 답변 켜기"),
+ ("GitHub 연속개선","병합과 연결 오류 안내 개선"),
  ("연속개선 시작","답변·채팅 인식·엔진 점검 3건"),
  ("연속개선 5개","앞에서부터 5건 순서대로 실행"),
  ("연속개선 전체","기본 3건과 AI 개발 14건"),
@@ -68,6 +70,12 @@ def parse(text):
     kind=control(text)
     if kind:return kind,""
     value=key(text)
+    if re.fullmatch(r"(?:자체|자동)(?:기능)?개선(?:설정)?최적화(?:해줘|해주세요|실행)?",value):
+        return "optimize",""
+    if re.fullmatch(r"(?:github|git|깃)(?:소스)?연속개선(?:시작|실행|해줘)?",value):
+        return "develop","GitHub 소스 병합 · 독립적인 변경 검사 개선\n"+intent.BULK[3]
+    if re.fullmatch(r"(?:전체|전부|모두)연속(?:기능)?개선(?:시작|실행|해줘)?",value):
+        value="연속개선전체"
     if re.fullmatch(r"(?:채팅창|채팅)(?:에|에서)?(?:할수있는)?명령(?:어)?(?:기능)?(?:기타등등)?연속개선(?:실행|시작|해줘)?",value):
         value="채팅연속개선"
     direct=re.fullmatch(r"/?연속\s*개선\s*[:：]\s*(.+)",text,re.S)

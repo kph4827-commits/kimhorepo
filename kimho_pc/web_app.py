@@ -31,7 +31,7 @@ from kimho_pc.runtime import MODELS,limits,check_capacity
 from kimho_pc.quality import goals_for,STYLES
 from kimho_pc import outbox,review_cache,batch_state,intent,error_log
 from kimho_pc import team,handoff,areas
-VERSION="0.16.0"
+VERSION="0.17.0"
 WEB_ROOT=Path(__file__).resolve().with_name("web")
 MAX_REQUEST=192*1024
 MODES={"auto","chat","web","develop"}
@@ -170,6 +170,16 @@ class BrowserApp:
             self.journal.capture("engine",exc)
             self.set_status("AI 응답 중단 · 저장한 모델로 복구 후 한 번 재시도")
             current=self.runtime.port
+            if (isinstance(exc,TransportError) and getattr(exc.__cause__,"code",None)==503
+                    and current==port and current):
+                self.set_status("AI 준비 상태 재확인 중…")
+                for delay in (.25,.5,1):
+                    if self.quit.wait(delay) or self.pause_requested:raise
+                    if self.responsive():
+                        self.set_status("기존 AI 연결 복구 · 요청 재시도")
+                        response=request(body,current,**kwargs)
+                        self.request_recovered+=1
+                        return response
             if not current or current==port or not self.responsive():
                 current=self.ensure_runtime(offline=True,force=True)
             return request(body,current,**kwargs)
@@ -385,6 +395,13 @@ class BrowserApp:
                 self.add_exchange(prompt,"다시 실행할 실패 항목이 없습니다." if retry_failed else "이어갈 작업이 없습니다. ‘연속개선 시작’으로 새 목록을 실행하세요.")
                 return
             detected="develop";goal="\n".join(targets);offline=self.batch_offline
+        if detected=="optimize":
+            if self.approval:raise RequestError("대기 중인 수정안을 먼저 검토해 주세요.",409)
+            for setting in ("auto-develop","automatic-repair","keep-hot","direct-answers"):
+                self.dispatch(dict(action=setting,enabled=True))
+            self.add_exchange(prompt,"자동 개발, 자동 개발 코드 충돌 복구, 설치된 AI 미리 준비, 핵심 답변을 켰습니다. GitHub 자동 전송과 예약 설정은 유지합니다.")
+            self.set_status("자체 개선 설정 적용 완료")
+            return
         if detected in ("self_on","self_off","self_status"):
             if detected!="self_status":
                 self.dispatch({"action":"auto-develop","enabled":detected=="self_on"})
@@ -399,7 +416,7 @@ class BrowserApp:
         if detected=="inspect":
             if not goal:raise RequestError("확인할 문장을 입력해 주세요.")
             kind,value=recognize(goal,"auto")
-            labels={"guide":"명령어 안내","resume":"남은 작업 재개","pause":"일시정지","report":"진행 상황","retry":"실패만 재시도","self_on":"자체 기능개선 켜기","self_off":"자체 기능개선 끄기","self_status":"자체 기능개선 상태","develop":"기능개선","web":"웹 조사","publish_queue":"병합·푸시 확인","queue_status":"전송 대기 조회","engine_status":"엔진 점검","recover_engine":"엔진 재시작","github_connect":"GitHub 연결","github_status":"GitHub 상태","chat":"일반 대화"}
+            labels={"optimize":"자체 개선 설정 최적화","queue":"작업 목록","append":"작업 추가","priority":"대기 순서 변경","exclude":"대기에서 제외","failures":"실패 내역","results":"최근 결과","guide":"명령어 안내","resume":"남은 작업 재개","pause":"일시정지","report":"진행 상황","retry":"실패만 재시도","self_on":"자체 기능개선 켜기","self_off":"자체 기능개선 끄기","self_status":"자체 기능개선 상태","develop":"기능개선","web":"웹 조사","publish_queue":"병합·푸시 확인","queue_status":"전송 대기 조회","engine_status":"엔진 점검","recover_engine":"엔진 재시작","github_connect":"GitHub 연결","github_status":"GitHub 상태","chat":"일반 대화"}
             result="인식 결과 · "+labels.get(kind,"미리보기")+" (실행 안 함)"
             if kind=="develop":
                 result+="\n"+"\n".join(f"{i}. {task} → {plan.relative}" for i,(task,plan) in enumerate(goals_for(value),1))
@@ -697,12 +714,17 @@ class BrowserApp:
             blocked=getattr(exc,"revision",None)
             if blocked and self.sync_flag.exists():
                 reason+=" · 새 원격 커밋에서 재검사"
-            for row in rows:
+            for sync_index,row in enumerate(rows):
                 folder=outbox.path_for(self.root,row["id"])
                 if row.get("state")!="sent" and self.sync_flag.exists():
                     if isinstance(exc,(RuntimeError,OSError,team.RevisionConflict)):
-                        if blocked:row["blocked_at"]=blocked
-                        else:row.pop("blocked_at",None)
+                        row["sync_index"]=sync_index
+                        if blocked:
+                            row["blocked_at"]=blocked
+                            row["network_failures"]=0
+                        else:
+                            row.pop("blocked_at",None)
+                            row["network_failures"]=row.get("network_failures",0)+1
                         row["sync_ticket"]=team.fingerprint(row);row["sync_group"]=retry_key;row["sync_size"]=len(rows)
                     else:row.pop("sync_ticket",None)
                     if any(x["id"]==row["id"] and team.fingerprint(x)==team.fingerprint(row) for x in outbox.pending(self.root)):outbox.persist(folder,row)
@@ -722,7 +744,10 @@ class BrowserApp:
                 incoming=team.catalog(self.root) if previous!=head else None
                 with self.lock:
                     if self.quit.is_set() or not self.watch_flag.exists() or self.busy or self.catalog.get("sha")!=previous:return
-                    if incoming is not None:self.catalog=incoming
+                    if incoming is not None:
+                        self.catalog=incoming
+                        if self.sync_flag.exists() and any(r.get("blocked_at") for r in self.saved_changes):
+                            self.next_poll=0
                     self.read_notice=time.strftime("%H:%M:%S")+(" 새 소스 수신" if incoming else " 변경 없음")
                 self.saved_changes=outbox.pending(self.root);self.sent=outbox.sent_history(self.root)
             except Exception:

@@ -151,6 +151,17 @@ function allowedLink(value){
     return u.protocol==="https:"&&!u.username&&!u.password&&hosts.includes(u.hostname)?u.href:null;
   }catch{return null;}
 }
+let resultFilter="total";
+function filterResults(filter){
+  resultFilter=filter;
+  for(const b of document.querySelectorAll(".metrics button"))b.setAttribute("aria-pressed",String(b.dataset.filter===filter));
+  if(state)drawDashboard(state);
+}
+for(const b of document.querySelectorAll(".metrics button"))b.onclick=()=>filterResults(b.dataset.filter);
+$("dash-find").oninput=()=>filterResults(resultFilter);
+$("dash-reset").onclick=()=>{$("dash-find").value="";filterResults("total");};
+$("dash-retry").onclick=()=>action({action:"chat",prompt:"실패만 재시도",mode:"auto"});
+$("dash-optimize").onclick=()=>action({action:"chat",prompt:"자체개선 최적화",mode:"auto"});
 function drawDashboard(s){
   const running=Number(s.batch_active && s.remaining.length>0);
   const completed=Math.max(s.completed,s.failed_goals.length);
@@ -168,10 +179,20 @@ function drawDashboard(s){
   $("dash-preview").disabled=s.busy||pending;
   const local=pending?s.batch_offline:$("offline").checked;
   setText("dash-mode",[local?"로컬 전용":"온라인 조사",s.auto_develop?"자동 저장":"검토 후 저장",!local&&s.auto_develop&&s.auto_sync?"GitHub 자동 전송":"자동 전송 안 함"].join(" · "));
-  if(!changed("dash-log",[s.run_rows,s.remaining,s.failed_goals,running]))return;
+  setText("dash-engine",s.warming?"AI 준비 중":s.engine?"AI 연결됨":s.keep_hot?"AI 자동 준비 켜짐":"AI 대기");
+  setText("dash-stats",s.sample_summary);
+  const ready=s.auto_develop&&s.automatic_repair&&s.keep_hot&&s.direct_answers;
+  $("dash-optimize").disabled=ready||localAction||s.busy||!!s.preview;
+  setText("dash-optimize",ready?"최적화 설정 적용됨":"자체개선 최적화");
+  $("dash-retry").disabled=localAction||s.busy||pending||!s.failed_goals.length||!!s.preview;
+  const query=$("dash-find").value.trim().toLowerCase();
+  if(!changed("dash-log",[s.run_rows,s.remaining,s.failed_goals,running,query,resultFilter]))return;
   const rows=$("dash-rows");
   rows.replaceChildren();
   const add=(task,file,status,note,time)=>{
+    const group=status==="실패"?"fail":status==="대기"?"wait":status==="진행 중"?"active":"ok";
+    if(resultFilter!=="total"&&group!==resultFilter)return;
+    if(query&&![task,file,status,note].join(" ").toLowerCase().includes(query))return;
     const row=node("tr"),label=node("td",task);
     if(file)label.append(node("small",file));
     const chip=node("td");
@@ -182,6 +203,7 @@ function drawDashboard(s){
   s.remaining.forEach((task,i)=>add(task,"",i<running?"진행 중":"대기",i<running?"처리 중":"순서 "+(completed+i+1),"—"));
   for(const r of [...s.run_rows].reverse())add(r.task,r.file,r.status,r.note,r.time);
   for(const task of s.failed_goals)if(!s.run_rows.some(r=>r.task===task&&r.status==="실패"))add(task,"","실패","이전 실행에서 복원","—");
+  setText("dash-empty",query||resultFilter!=="total"?"조건에 맞는 작업이 없습니다.":"실행할 작업을 선택하면 여기에 결과가 표시됩니다.");
   hide("dash-empty",rows.childElementCount>0);
 }
 $("dash-chat").onclick=()=>goPage("chat");

@@ -298,6 +298,13 @@ def main():
                 expect(page.locator("#dash-ok")).to_have_text("3")
                 expect(page.locator("#dash-rows tr")).to_have_count(3)
                 expect(page.locator("#dash-rows")).to_contain_text("기존 저장본 유지")
+                page.locator('[data-filter="fail"]').click()
+                expect(page.locator("#dash-rows tr")).to_have_count(0)
+                page.locator("#dash-reset").click()
+                page.locator("#dash-find").fill("phrasing.py")
+                expect(page.locator("#dash-rows tr")).to_have_count(1)
+                page.locator("#dash-reset").click()
+                expect(page.locator("#dash-rows tr")).to_have_count(3)
                 page.locator("#dash-chat").click()
                 assert not errors,errors
                 print("Command menu, three consecutive checks, duplicate prevention and progress report passed",flush=True)

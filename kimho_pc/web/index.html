@@ -29,7 +29,7 @@
     </nav>
     <div class="saved-head"><h2>저장한 대화</h2><button id="save-chat" class="icon-button" title="현재 대화 저장">＋</button></div>
     <div id="saved-list" class="saved-list"></div>
-    <div class="sidebar-footer"><span class="dot"></span> <span id="local-label">이 PC 전용</span><small id="version">v0.16.0</small></div>
+    <div class="sidebar-footer"><span class="dot"></span> <span id="local-label">이 PC 전용</span><small id="version">v0.17.0</small></div>
     <button class="quiet wide" id="quit">프로그램 종료</button>
   </aside>
   <main>
@@ -42,17 +42,22 @@
     <div id="global-error" class="global-error hidden" role="alert"></div>
     <section id="page-dashboard" class="page content-page" aria-label="작업 대시보드">
       <div class="dash-head"><div><h1>작업 현황</h1><p id="dash-summary" class="small"></p></div><button type="button" id="dash-chat" class="outline">AI 대화 열기</button></div>
-      <div class="metrics">
-        <div><span>전체 작업</span><strong id="dash-total">0</strong></div>
-        <div><span>검사 통과</span><strong id="dash-ok">0</strong></div>
-        <div><span>실패</span><strong id="dash-fail">0</strong></div>
-        <div><span>대기</span><strong id="dash-wait">0</strong></div>
+      <div class="metrics" role="group" aria-label="결과 필터">
+        <button type="button" data-filter="total" aria-pressed="true"><span>전체 작업</span><strong id="dash-total">0</strong></button>
+        <button type="button" data-filter="ok" aria-pressed="false"><span>검사 통과</span><strong id="dash-ok">0</strong></button>
+        <button type="button" data-filter="fail" aria-pressed="false"><span>실패</span><strong id="dash-fail">0</strong></button>
+        <button type="button" data-filter="wait" aria-pressed="false"><span>대기</span><strong id="dash-wait">0</strong></button>
+      </div>
+      <div id="dash-performance">
+        <div><strong id="dash-engine">AI 연결 확인</strong><p id="dash-stats" class="small"></p></div>
+        <button id="dash-optimize" class="primary" type="button">자체개선 최적화</button>
+        <p class="small">자동 개발과 충돌 복구, 설치된 AI 미리 준비, 핵심 답변을 함께 켭니다. GitHub 전송 설정은 유지합니다.</p>
       </div>
       <section class="panel dash-plan">
         <h2>기능개선 실행</h2>
         <div class="dash-controls">
           <select aria-label="실행할 작업" id="dash-select">
-            <option>연속개선 시작</option><option>채팅 연속개선</option><option>영상 연속개선</option><option>연속개선 전체</option>
+            <option>연속개선 시작</option><option>채팅 연속개선</option><option>영상 연속개선</option><option>GitHub 연속개선</option><option>연속개선 전체</option>
           </select>
           <button class="outline" id="dash-preview">계획 확인</button>
           <button class="primary" id="dash-go">실행 시작</button>
@@ -61,6 +66,11 @@
       </section>
       <section class="panel dash-log">
         <div class="dash-head"><h2>처리 결과</h2><button id="dash-git" class="outline">GitHub · 업로드 대기</button></div>
+        <div class="dash-controls dash-filter">
+          <input id="dash-find" type="search" placeholder="작업명·파일·결과 검색" aria-label="작업 결과 검색">
+          <button id="dash-reset" class="outline" type="button">필터 초기화</button>
+          <button id="dash-retry" class="outline" type="button">실패만 재시도</button>
+        </div>
         <div class="dash-scroll"><table><thead><tr><th>작업 / 파일</th><th>상태</th><th>처리 내용</th><th>시각</th></tr></thead><tbody id="dash-rows"></tbody></table></div>
         <p id="dash-empty" class="small">실행할 작업을 선택하면 여기에 결과가 표시됩니다.</p>
       </section>
