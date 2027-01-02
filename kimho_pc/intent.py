@@ -13,7 +13,14 @@ def compact(value):
 def command(prompt,mode,history):
     if mode=="web":return mode,prompt
     text=unicodedata.normalize("NFC",prompt).strip()
-    key=compact(text)
+    normalized=unicodedata.normalize("NFKC",text).replace("\u200b","").replace("\ufeff","")
+    query=compact(normalized).rstrip("?？")
+    if mode in ("chat","auto"):
+        if re.fullmatch(r"(?:로컬)?(?:ai|인공지능)?엔진(?:상태|가동[률율]|상태확인|연결상태|점검)(?:확인|조회|보여|알려)?(?:해줘|주세요|해주세요|줘)?",query):
+            return "engine_status",prompt
+        if re.fullmatch(r"(?:깃허브|github|깃헙)?(?:푸시|푸쉬|전송|병합|업로드)?대기(?:목록|상태|내역)?(?:확인|조회|보여|알려)?(?:해줘|줘|주세요|해주세요)?",query):
+            return "queue_status",prompt
+    key=compact(normalized)
     if mode!="develop" and not key.startswith(("/개선","/기능개선","/웹")):
         if re.search(r"하지마|하지말|하지않|하지는마|금지|취소|중단|중지|보류|말아줘|안해도|하지못|하지좀마|하지는말|실행하지|푸시하지|푸쉬하지|하지않고|말고|하지말아",key):
             return "chat",prompt
@@ -23,8 +30,10 @@ def command(prompt,mode,history):
             return "github_status",prompt
         if re.fullmatch(r"(?:깃허브|깃헙|github)연결(?:점검|확인)?(?:해줘|해주세요)?",key):
             return "github_connect",prompt
-        if re.fullmatch(r"(?:ai|인공지능)?엔진(?:상태|가동률|상태확인|점검)(?:해줘|해주세요)?",key):
-            return "engine_status",prompt
+        if re.fullmatch(r"(?:로컬)?(?:ai|인공지능)?엔진(?:재시작|다시시작|복구|재연결|다시켜)(?:해줘|줘|해주세요)?",key):
+            return "recover_engine",prompt
+        if re.fullmatch(r"(?:깃허브|github|깃헙)?(?:에)?(?:저장된|대기중인|대기|전체|모든|로컬)*(?:소스|변경사항|파일)?(?:전체|일괄)?(?:병합하고|병합후|병합해서|병합및|병합)?(?:푸쉬|푸시|push|전송|올려)(?:해줘|줘|주세요|해주세요|실행)?",key):
+            return "publish_queue",prompt
         if re.fullmatch(r"(?:응|네|그래)?(?:계속|한번더|이어서|다시|추가|그거|그대로){0,6}(?:실행|진행|계속|이어서|한번더)(?:해줘|해주세요|해|하자|부탁해)?",key) and len(history)>=2:
             prev=history[-2]
             if prev.get("role")=="user":

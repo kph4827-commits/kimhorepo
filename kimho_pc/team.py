@@ -3,7 +3,7 @@ import time, random
 import ast, difflib, hashlib, re, tempfile, uuid
 from datetime import datetime,timezone
 from pathlib import Path
-from kimho_pc import outbox,align
+from kimho_pc import outbox,align,realign
 from kimho_pc.devtools import (git,git_blob,check_globals,commit_source,BASE_REF,ALLOWED_FILES,managed_repo,
                                workspace_from_base,read_source,source_path,approved_origin)
 REF="refs/heads/kimho-pc-sync/live"
@@ -225,7 +225,7 @@ def reconcile(root,rel,old,new,current,repair):
             problem=str(exc)[:240]
     raise Conflict("수정안 재검사 실패")
 
-def stage(root,w,row,repair=None):
+def stage(root,w,row,repair=None,*,paths,moves):
     rel=row["file"];folder=outbox.path_for(root,row["id"])
     if rel not in ALLOWED_FILES or not SHA.fullmatch(row["base"]):raise ValueError("경로 오류")
     new=read_source(folder,rel)
@@ -242,8 +242,13 @@ def stage(root,w,row,repair=None):
     diff="".join(difflib.unified_diff(old.splitlines(True),new.splitlines(True),fromfile="a/"+rel,tofile="b/"+rel))
     if not diff or diff!=row["diff"] or diff.encode()!=(folder/"change.patch").read_bytes():
         raise ValueError("저장한 패치와 소스가 다릅니다.")
-    current=read_source(w.root,rel)
-    adapted=False
+    paths.track(w.root,rel,row["base"])
+    target,old,new,current,move=realign.relocate(w.root,rel,old,new,paths,row["base"])
+    adapted=bool(move)
+    if move:
+        moves.add(move)
+        row["resolved_file"]=target
+        row["rebuilt"]=True
     if current!=old and current!=new:
         try:
             adjusted,proposal=align.aliases(old,current,new)
@@ -251,12 +256,27 @@ def stage(root,w,row,repair=None):
                 old,new=adjusted,proposal
                 adapted=True
         except SyntaxError:pass
-    merged,rebuilt=reconcile(w.root,rel,old,new,current,repair)
+        try:updated=realign.adapt_parameters(old,new,current)
+        except (SyntaxError,ValueError):updated=None
+        if updated:
+            old,new=updated
+            adapted=True
+    if target in ALLOWED_FILES:
+        merged,rebuilt=reconcile(w.root,target,old,new,current,repair)
+    else:
+        # A Git-confirmed rename is validated in isolation under the original
+        # approved filename. Never grant the model access to a new target.
+        with tempfile.TemporaryDirectory() as tmp:
+            copy=Path(tmp)/rel
+            copy.parent.mkdir(parents=True)
+            copy.write_bytes(current.encode())
+            merged,rebuilt=reconcile(Path(tmp),rel,old,new,current,None)
     if merged==current:return
     rebuilt=rebuilt or adapted
     if rebuilt:row["rebuilt"]=True
-    source_path(w.root,rel).write_bytes(merged.encode())
-    git(w.root,"add","--",rel)
+    if realign.read(w.root,target)!=current:raise Conflict("검사 중 원본 변경 감지")
+    (Path(w.root)/target).write_bytes(merged.encode())
+    git(w.root,"add","--",target)
 
 def send(root,records,failed=0,repair=None,progress=lambda message:None):
     if not records:raise ValueError("병합할 파일 없음")
@@ -265,20 +285,26 @@ def send(root,records,failed=0,repair=None,progress=lambda message:None):
         if attempt:time.sleep(random.uniform(.15,.45)*2**(attempt-1))
         progress("최신 전체 소스 수신 중" if not attempt else "다른 PC 변경 감지 · 최신본에 다시 병합 중")
         w=fresh(root);w.clean()
+        paths=realign.Sources(w.root)
+        moves=set()
         errors=[]
         for index,row in enumerate(records,1):
-            row.pop("rebuilt",None)
+            for field in ("rebuilt","resolved_file","dependencies"):row.pop(field,None)
             progress(f"{index}/{len(records)} · {row['file']} 병합 중")
-            try:stage(root,w,row,repair)
+            try:stage(root,w,row,repair,paths=paths,moves=moves)
             except (ValueError,SyntaxError) as exc:
                 errors.append(row["file"]+" · "+str(exc)[:160])
         if errors:
             raise Conflict(f"{len(errors)}건 충돌 · 전체 보류 · "+" / ".join(errors[:4]))
+        if moves:progress("변경된 파일·함수 이름에 맞춰 전체 소스의 참조 정리 중")
+        try:dependencies=realign.fix_imports(w.root,paths,moves)
+        except (ValueError,SyntaxError) as exc:raise Conflict(str(exc)) from exc
+        for row in records:row["dependencies"]=sorted(dependencies)
         progress("전체 프로젝트 문법·파일 간 참조 검사 중")
         checked=project_check(w.root)
         for row in records:row["checked"]=checked
         files=git(w.root,"diff","--cached","--name-only").splitlines()
-        if not set(files)<=set(x["file"] for x in records):raise ValueError("범위 오류")
+        if not set(files)<=({x.get("resolved_file",x["file"]) for x in records}|dependencies):raise ValueError("범위 오류")
         if files:
             progress(f"Python {checked}개 검사 완료 · {len(files)}개 파일 한 번에 커밋 중")
             git(w.root,"diff","--cached","--check")
@@ -306,7 +332,7 @@ def send(root,records,failed=0,repair=None,progress=lambda message:None):
                      sent_at=datetime.now(timezone.utc).isoformat(),url="https://github.com/kph4827-commits/kimhorepo/commit/"+sha)
             outbox.persist(outbox.path_for(root,row["id"]),row)
         return sha,bool(files)
-    raise Conflict("다른 PC가 먼저 전송했습니다. 잠시 후 다시 시도하세요.")
+    raise RuntimeError("다른 PC 변경이 계속되어 전송 대기 · 자동 전송 설정 시 재시도합니다.")
 
 def fingerprint(row):
     return hashlib.sha256((row["base"]+"\0"+row["file"]+"\0"+row["diff"]).encode()).hexdigest()

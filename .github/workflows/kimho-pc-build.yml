@@ -202,7 +202,7 @@ jobs:
       - run: python -m examples.sparring /tmp/sparring.gif --fps 20 --seconds 2
       - run: python -m scripts.verify_animation /tmp/sparring.gif
 
-  publish-v090:
+  publish-v0100:
     if: github.event_name == 'push' && ((github.ref == 'refs/heads/mobile/kimho-ai-s24-20261227' && github.event.head_commit.message == 'Kimho AI PC 0.4.0 shared source sync') || github.ref == 'refs/heads/kimho-pc-sync/live')
     needs: [windows-x64, project-tests]
     runs-on: ubuntu-24.04
@@ -228,7 +228,7 @@ jobs:
           tag=kimho-ai-pc-v0.4.0
           if [[ "$GITHUB_REF" == refs/heads/kimho-pc-sync/live ]]; then tag="kimho-build-$GITHUB_SHA"; fi
           gh release create "$tag" Kimho_AI_PC.exe SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$tag (Windows x64)" --notes "Unsigned PC test build. Opt-in shared source integration, per-commit build verification, side-by-side startup and local session restore. Revision $GITHUB_SHA" --prerelease
-          if [[ "$GITHUB_REF" == refs/heads/kimho-pc-sync/live && "$COMMIT_TITLE" == "Kimho AI PC 0.9.0 resilient merge and chat" ]]; then
-            gh release create kimho-ai-pc-v0.9.0 Kimho_AI_PC.exe SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Kimho AI PC 0.9.0 (Windows x64)" --notes "Unsigned test build. Concurrent project merge retries, Korean commands, cached startup and engine recovery. Revision $GITHUB_SHA" --prerelease
+          if [[ "$GITHUB_REF" == refs/heads/kimho-pc-sync/live && "$COMMIT_TITLE" == "Kimho AI PC 0.10.0 project realignment" ]]; then
+            gh release create kimho-ai-pc-v0.10.0 Kimho_AI_PC.exe SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Kimho AI PC 0.10.0 (Windows x64)" --notes "Unsigned test build. Project-wide import alignment, moved Python edits, chat delivery and recovery controls. Revision $GITHUB_SHA" --prerelease
           fi
           gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json url,assets

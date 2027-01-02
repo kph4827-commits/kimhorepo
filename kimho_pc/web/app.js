@@ -34,6 +34,11 @@ async function action(body) {
     for(let i=0;i<3;i++){
       const {response,data}=await fetchJSON("/api/action",body);
       if(response.ok){await refresh();return true;}
+      if(data.consent==="bundle"){
+        if(!window.confirm(data.error))return false;
+        body={action:"publish-all",token:data.token,confirmed:true,from_chat:true};
+        continue;
+      }
       if(data.consent==="public" || data.consent==="download"){
         if(!window.confirm(data.error))return false;
         if(data.consent==="public")body.consent=true;else body.download=true;
@@ -154,7 +159,7 @@ function draw(s){
   hide("outbox-link",!s.outbox.length);
   setText("outbox-link","업로드 대기 "+s.outbox.length+"건 보기");
   $("keep-hot").checked=s.keep_hot;
-  setText("health-note",(s.keep_hot?s.health_note:"자동 점검 꺼짐")+" · 복구 "+s.restarts+"회");
+  setText("health-note",(s.keep_hot?s.health_note:"자동 점검 꺼짐")+" · 복구 "+s.restarts+"회 · "+s.sample_summary);
   $("repair").checked=s.repair;$("repair").disabled=s.busy;
   const cap=s.capacity, gb=n=>n==null?"확인 불가":(n/2**30).toFixed(1)+" GiB";
   setText("ram-info","여유 RAM "+gb(cap.large.ram)+" · 여유 디스크 "+gb(cap.large.disk));
@@ -516,7 +521,7 @@ $("older-prev").onclick=()=>{historyPage--;drawHistory();};
 $("older-next").onclick=()=>{historyPage++;drawHistory();};
 $("publish-all").onclick=()=>{
   const b=state.bundle;
-  if(b.files.length&&confirm("수정안과 업로드 대기 "+b.files.length+"건을 최신 전체 소스에 병합하고 검사 후 공개 kimho-pc-sync/live에 한 번에 전송할까요?\n"+[...new Set(b.files)].join("\n")))
+  if(b.files.length&&confirm("수정안과 업로드 대기 "+b.files.length+"건을 최신 소스와 병합하고 연관 파일의 import까지 검증해 공개 kimho-pc-sync/live에 한 번에 전송할까요?\n"+[...new Set(b.files)].join("\n")))
     action({action:"publish-all",token:b.token,confirmed:true});
 };
 $("watch-source").onchange=()=>action({action:"watch-source",enabled:$("watch-source").checked});

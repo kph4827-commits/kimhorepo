@@ -30,7 +30,7 @@ from kimho_pc.runtime import MODELS,limits,check_capacity
 from kimho_pc.quality import goals_for,STYLES
 from kimho_pc import outbox,review_cache,batch_state,intent,error_log
 from kimho_pc import team,handoff,areas
-VERSION="0.9.0"
+VERSION="0.10.0"
 WEB_ROOT=Path(__file__).resolve().with_name("web")
 MAX_REQUEST=192*1024
 MODES={"auto","chat","web","develop"}
@@ -72,6 +72,7 @@ class BrowserApp:
         self.cold_flag=self.root/"keep-hot.disabled"
         self.warming=False;self.next_health=0;self.failures=0;self.restarts=0
         self.health_note="자동 점검 대기"
+        self.samples=0;self.successes=0
         try:
             cached=(self.root/"last-github-sync.txt").read_text(encoding="ascii").strip()
             if SHA.fullmatch(cached):self.last_sync=cached
@@ -98,9 +99,10 @@ class BrowserApp:
     def set_status(self,text,progress=None):
         with self.lock:self.status=text;self.progress=progress
 
-    def model_cached(self):
+    def model_cached(self,profile=None):
+        profile=profile or self.profile
         try:
-            return all(p.is_file() and p.stat().st_size==size for p,size in ((self.runtime.root/"llama-b13638.zip",ENGINE_SIZE),(self.runtime.root/MODELS[self.profile][0],MODELS[self.profile][2])))
+            return all(p.is_file() and p.stat().st_size==size for p,size in ((self.runtime.root/"llama-b13638.zip",ENGINE_SIZE),(self.runtime.root/MODELS[profile][0],MODELS[profile][2])))
         except OSError:return False
 
     def download_progress(self,name,n,total):
@@ -127,19 +129,26 @@ class BrowserApp:
             self.health_note="연결 확인";self.failures=0
             return port
 
+    def health_summary(self):
+        if not self.samples:return "대기 중 점검 기록 없음"
+        return f"대기 중 정상 응답 {self.successes}/{self.samples}회 ({100*self.successes/self.samples:.1f}%)"
+
     def tick_engine(self):
         if (self.busy or self.warming or self.quit.is_set() or self.pair_info or
             time.monotonic()<self.next_health or self.cold_flag.exists()):return
-        self.next_health=time.monotonic()+25
-        if not self.runtime.is_alive() and not self.model_cached():return
+        self.next_health=time.monotonic()+15
+        if not self.runtime.is_alive() and not (self.model_cached() or (getattr(self.runtime,"active_profile",None)=="fast" and self.model_cached("fast"))):return
         self.warming=True
         def monitor():
             try:
                 with self.engine_guard:
                     if self.busy or self.quit.is_set() or self.pair_info:return
-                    if self.responsive():
+                    running=self.runtime.is_alive()
+                    ok=running and (self.responsive() or self.responsive())
+                    if running or self.health_note=="정상":
+                        self.samples+=1;self.successes+=int(ok)
+                    if ok:
                         self.health_note="정상";self.failures=0;return
-                    if self.runtime.is_alive() and self.responsive():return
                     if self.busy or self.cold_flag.exists():return
                     recovering=self.health_note not in ("자동 점검 대기","준비 중") or self.runtime.is_alive()
                     def progress(name,n,total):
@@ -151,7 +160,7 @@ class BrowserApp:
             except Exception as exc:
                 self.failures+=1
                 self.health_note="자동 준비 실패 · "+str(exc)[:130]
-                self.next_health=time.monotonic()+min(900,30*2**min(5,self.failures))
+                self.next_health=time.monotonic()+min(300,15*2**min(5,self.failures))
             finally:self.warming=False
         self.monitor=threading.Thread(target=monitor,daemon=True)
         self.monitor.start()
@@ -181,6 +190,7 @@ class BrowserApp:
                     rows.append(outbox.save(self.root,w,e))
                     with self.lock:self.advance()
                 result=self.integrate(rows)
+                if body.get("from_chat") is True:self.add_exchange("전체 병합 후 푸시",result)
                 self.set_status(result+" · 남은 대기 "+str(len(self.saved_changes))+"건")
             finally:
                 with self.lock:self.saved_changes=outbox.pending(self.root)
@@ -194,7 +204,7 @@ class BrowserApp:
                     self.reported_videos.add(item.get("id"))
                     self.journal.capture("video",RuntimeError(item.get("error","")))
             capacity={key:limits(self.root/"models",key) for key in ("large","max")}
-            return {"warming":self.warming,"keep_hot":not self.cold_flag.exists(),"health_note":self.health_note,"restarts":self.restarts,"capacity":capacity,"repair":self.repair_flag.exists(),"bundle":self.bundle(self.saved_changes),"active_profile":getattr(self.runtime,"active_profile",None),"reading":self.reading,"watch":self.watch_flag.exists(),"read_notice":self.read_notice,"catalog":self.catalog,"targets":list(areas.TARGETS),"team":self.team_status,"auto_sync":self.sync_flag.exists(),"auto_launch":self.boot_flag.exists(),"bulk":intent.BULK,"journal":self.journal.state(),"auto_develop":self.auto_develop,"direct_answers":self.shared.direct_answers,"sent":list(self.sent),"remaining":list(self.remaining),"batch_active":self.batch_active,"paused":self.pause_requested,
+            return {"sample_summary":self.health_summary(),"warming":self.warming,"keep_hot":not self.cold_flag.exists(),"health_note":self.health_note,"restarts":self.restarts,"capacity":capacity,"repair":self.repair_flag.exists(),"bundle":self.bundle(self.saved_changes),"active_profile":getattr(self.runtime,"active_profile",None),"reading":self.reading,"watch":self.watch_flag.exists(),"read_notice":self.read_notice,"catalog":self.catalog,"targets":list(areas.TARGETS),"team":self.team_status,"auto_sync":self.sync_flag.exists(),"auto_launch":self.boot_flag.exists(),"bulk":intent.BULK,"journal":self.journal.state(),"auto_develop":self.auto_develop,"direct_answers":self.shared.direct_answers,"sent":list(self.sent),"remaining":list(self.remaining),"batch_active":self.batch_active,"paused":self.pause_requested,
                     "batch_offline":self.batch_offline,"batch_warning":self.batch_warning,"failed_goals":list(self.failed_goals),"outbox":self.saved_changes,"version":VERSION,"profile":self.profile,"batch":list(self.batch),"waiting":len(self.queue),"busy":self.busy,"status":self.status,"progress":self.progress,
                     "pending":self.pending,"error":self.error,"engine":self.runtime.is_alive(),
                     "history":self.shared.snapshot(),"sources":list(self.sources),
@@ -230,10 +240,31 @@ class BrowserApp:
         prompt=prompt.strip()
         if mode not in MODES:raise RequestError("지원하지 않는 채팅 모드")
         detected,goal=intent.command(prompt,mode,self.shared.snapshot())
+        if detected=="publish_queue" and offline:raise RequestError("오프라인 모드입니다. 전송하려면 오프라인을 해제해 주세요.")
+        if detected in ("queue_status","publish_queue"):
+            rows=outbox.pending(self.root)
+            bundle=self.bundle(rows)
+            files=bundle["files"]
+            summary=f"검토 {len(bundle['reviews'])}건 · 전송 대기 {len(rows)}건"
+            summary+="\n"+"\n".join(dict.fromkeys(files))
+            if files and detected=="publish_queue":
+                raise RequestError(summary+"\n관련 파일의 가져오기 구문도 맞춰 공개 공유 브랜치에 한 번에 올릴까요?",409,consent="bundle",token=bundle["token"])
+            self.run("대기 확인 중",lambda:(self.add_exchange(prompt,summary),self.set_status("전송 대기 확인 완료")),prompt)
+            return
+        if detected=="recover_engine":
+            if self.pair_info:raise RequestError("먼저 휴대폰 연결을 종료하세요.")
+            if not (self.model_cached() or self.model_cached("fast")):
+                raise RequestError("설치된 모델이 없습니다. AI 준비를 눌러 주세요.")
+            def recover():
+                self.ensure_runtime(offline=True,force=True)
+                self.add_exchange(prompt,"저장된 모델로 AI 엔진을 다시 시작했습니다.")
+                self.set_status("AI 복구 완료")
+            self.run("로컬 엔진 복구 중",recover,prompt)
+            return
         if detected=="engine_status":
             def report_engine():
                 status="준비 중" if self.warming else ("정상 응답" if self.responsive() else "연결 대기")
-                self.add_exchange(prompt,f"AI 엔진 {status} · 선택 모델 {self.profile} · 실행 모델 {getattr(self.runtime,'active_profile',None) if self.runtime.is_alive() else '없음'} · 이번 실행 중 복구 {self.restarts}회")
+                self.add_exchange(prompt,f"AI 엔진 {status} · 선택 모델 {self.profile} · 실행 모델 {getattr(self.runtime,'active_profile',None) if self.runtime.is_alive() else '없음'} · 이번 실행 중 복구 {self.restarts}회 · {self.health_summary()}")
                 self.set_status("AI 엔진 상태 확인 완료")
             self.run("엔진 확인 중…",report_engine,prompt)
             return
@@ -293,7 +324,7 @@ class BrowserApp:
                     def progress(label):self.set_status(f"{index}/{len(plans)} · {label}",round((index-1)*100/len(plans)))
                     try:
                         if (port is None or not self.runtime.is_alive()) and task!=intent.CHAT:
-                            if automatic and offline and not self.runtime.is_alive():
+                            if offline and not self.runtime.is_alive():
                                 self.set_status("오프라인 AI 준비 중…")
                                 port=self.ensure_runtime(offline=True)
                             else:port=self.ensure_runtime()
@@ -380,7 +411,8 @@ class BrowserApp:
             elif detected=="github_status":
                 self.check_github(prompt)
             else:
-                port=self.ensure_runtime();self.set_status("로컬 AI가 답변을 생성 중…")
+                port=self.ensure_runtime(offline=True) if offline else self.ensure_runtime()
+                self.set_status("로컬 AI가 답변을 생성 중…")
                 try:
                     self.shared.request({"messages":[{"role":"user","content":prompt}]},port,style=style)
                 except Exception as exc:
@@ -463,7 +495,9 @@ class BrowserApp:
             self.team_status="GitHub "+sha[:12]+(" · Windows 빌드 대기" if changed else " · 이미 반영됨")
             if changed:
                 self.team_status+=f" · Python {rows[0].get('checked',0)}개 검사 · 재작성 {sum(bool(r.get('rebuilt')) for r in rows)}건"
-            self.github=self.team_status+"\n"+", ".join(sorted({r["file"] for r in rows}))
+            dependencies=rows[0].get("dependencies",[])
+            if dependencies:self.team_status+=f" · 연관 파일 {len(dependencies)}개 정리"
+            self.github=self.team_status+"\n"+", ".join(sorted({r.get("resolved_file",r["file"]) for r in rows}|set(dependencies)))
         except Exception as exc:
             self.journal.capture("github-push",exc)
             reason=str(exc) if isinstance(exc,team.Conflict) else outbox.diagnose(exc)
