@@ -6,8 +6,8 @@ from kimho_pc.phrasing import normalize_korean,numbered
 RECOGNITION="채팅 인식 · 자주 틀리는 명령어 표기 보완"
 ENGINE="AI 엔진 응답 점검 · 일시적 연결 오류 처리"
 GOALS=(RECOGNITION,ENGINE)
-SWITCH=r"(?:자체|자동|스스로)(?:기능개선|개발|개선)"
-ON=re.compile(SWITCH+r"(?:을|를)?(?:활성화|켜기|켜|사용설정|on)(?:조치|해줘|해주세요|줘|주세요)?")
+SWITCH=r"(?:(?:자체|자동|스스로)(?:기능개선|개발|개선)|기능자체개선)"
+ON=re.compile(SWITCH+r"(?:을|를)?(?:활성화|켜기|켜|사용설정|on)(?:하기위한조치|조치|해줘|해주세요|줘|주세요)?")
 OFF=re.compile(SWITCH+r"(?:을|를)?(?:비활성화|끄기|꺼|해제|off)(?:조치|해줘|해주세요|줘|주세요)?")
 STATUS=re.compile(SWITCH+r"(?:상태|설정|활성화여부)(?:점검|확인|조회|알려|보여)?(?:해줘|줘|주세요)?[?？]?")
 RUN=re.compile(SWITCH+r"(?:을|를)?(?:활성화하고|켜고|활성화후)?(?:지금|즉시|한번|바로)?(?:실행|시작|진행)(?:해줘|해|해주세요|줘)?")

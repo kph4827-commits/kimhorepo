@@ -31,7 +31,7 @@ from kimho_pc.runtime import MODELS,limits,check_capacity
 from kimho_pc.quality import goals_for,STYLES
 from kimho_pc import outbox,review_cache,batch_state,intent,error_log
 from kimho_pc import team,handoff,areas
-VERSION="0.15.0"
+VERSION="0.16.0"
 WEB_ROOT=Path(__file__).resolve().with_name("web")
 MAX_REQUEST=192*1024
 MODES={"auto","chat","web","develop"}
@@ -48,6 +48,7 @@ class BrowserApp:
         self.runtime=runtime or LocalRuntime(self.root/"models")
         self.shared=shared or SharedChat();self.render=renderer or RenderQueue(self.root/"renders")
         self.repair_flag=self.root/"repair-before-send.enabled"
+        self.no_repair=self.root/"automatic-repair.disabled"
         self.sync_flag=self.root/"auto-sync.enabled"
         self.boot_flag=self.root/"auto-launch.enabled"
         self.pending_build=self.root/"pending-build.txt"
@@ -60,6 +61,7 @@ class BrowserApp:
         self.lock=threading.RLock();self.busy=False;self.status="질문을 보내면 AI가 자동 준비됩니다."
         self.progress=None;self.pending=None;self.error=None;self.sources=[];self.preview=None
         self.workspace=None;self.edit=None;self.approval=None;self.last_sync=None;self.github="연결 전"
+        self.run_rows=[]
         self.batch_counts={"completed":0}
         self.batch_tickets={}
         self.remaining,self.failed_goals,self.batch_offline=batch_state.load(self.root,tickets=self.batch_tickets,progress=self.batch_counts)
@@ -131,12 +133,13 @@ class BrowserApp:
         with self.engine_guard:
             if self.quit.is_set():raise RuntimeError("종료 요청")
             if not force:
-                for _ in range(2):
+                for attempt in range(2):
                     if not self.runtime.is_alive():break
-                    try:
-                        if self.responsive():return self.runtime.port
-                    except OSError:
-                        if not self.local_rules.exists():raise
+                    if self.responsive():
+                        self.failures=0
+                        self.health_note="정상"
+                        return self.runtime.port
+                    if not attempt and self.quit.wait(.25):raise RuntimeError("종료 요청")
             recovering=force or self.runtime.is_alive()
             self.set_status("로컬 AI 준비 중…")
             self.bridge.stop()
@@ -185,14 +188,17 @@ class BrowserApp:
         if (self.busy or self.warming or self.quit.is_set() or self.pair_info or
             time.monotonic()<self.next_health or self.cold_flag.exists()):return
         self.next_health=time.monotonic()+15
-        if not self.runtime.is_alive() and not (self.model_cached() or (getattr(self.runtime,"active_profile",None)=="fast" and self.model_cached("fast"))):return
+        if not self.runtime.is_alive() and not (self.model_cached() or (self.profile!="fast" and self.model_cached("fast"))):return
         self.warming=True
         def monitor():
             try:
                 with self.engine_guard:
                     if self.busy or self.quit.is_set() or self.pair_info:return
                     running=self.runtime.is_alive()
-                    ok=running and (self.responsive() or self.responsive())
+                    ok=running and self.responsive()
+                    if running and not ok:
+                        if self.quit.wait(.25) or self.busy:return
+                        ok=self.responsive()
                     if running or self.health_note in ("정상","연결 확인"):
                         self.samples+=1;self.successes+=int(ok)
                     if ok:
@@ -252,7 +258,7 @@ class BrowserApp:
                     self.reported_videos.add(item.get("id"))
                     self.journal.capture("video",RuntimeError(item.get("error","")))
             capacity={key:limits(self.root/"models",key) for key in ("large","max")}
-            return {"live_commands":[name for name,_ in commands.CATALOG if commands.control(name) in commands.LIVE],"commands":commands.CATALOG,"completed":self.batch_counts["completed"],"sample_summary":self.health_summary(),"warming":self.warming,"keep_hot":not self.cold_flag.exists(),"health_note":self.health_note,"restarts":self.restarts,"capacity":capacity,"repair":self.repair_flag.exists(),"bundle":self.bundle(self.saved_changes),"active_profile":getattr(self.runtime,"active_profile",None),"reading":self.reading,"watch":self.watch_flag.exists(),"read_notice":self.read_notice,"catalog":self.catalog,"targets":list(areas.TARGETS),"team":self.team_status,"auto_sync":self.sync_flag.exists(),"auto_launch":self.boot_flag.exists(),"bulk":intent.BULK,"journal":self.journal.state(),"auto_develop":self.auto_develop,"direct_answers":self.shared.direct_answers,"sent":list(self.sent),"remaining":list(self.remaining),"batch_active":self.batch_active,"paused":self.pause_requested,
+            return {"run_rows":list(self.run_rows),"live_commands":[name for name,_ in commands.CATALOG if commands.control(name) in commands.LIVE],"commands":commands.CATALOG,"completed":self.batch_counts["completed"],"sample_summary":self.health_summary(),"warming":self.warming,"keep_hot":not self.cold_flag.exists(),"health_note":self.health_note,"restarts":self.restarts,"capacity":capacity,"repair":self.repair_flag.exists(),"automatic_repair":self.auto_develop and not self.no_repair.exists(),"bundle":self.bundle(self.saved_changes),"active_profile":getattr(self.runtime,"active_profile",None),"reading":self.reading,"watch":self.watch_flag.exists(),"read_notice":self.read_notice,"catalog":self.catalog,"targets":list(areas.TARGETS),"team":self.team_status,"auto_sync":self.sync_flag.exists(),"auto_launch":self.boot_flag.exists(),"bulk":intent.BULK,"journal":self.journal.state(),"auto_develop":self.auto_develop,"direct_answers":self.shared.direct_answers,"sent":list(self.sent),"remaining":list(self.remaining),"batch_active":self.batch_active,"paused":self.pause_requested,
                     "batch_offline":self.batch_offline,"batch_warning":self.batch_warning,"failed_goals":list(self.failed_goals),"outbox":self.saved_changes,"version":VERSION,"profile":self.profile,"batch":list(self.batch),"waiting":len(self.queue),"busy":self.busy,"status":self.status,"progress":max(0,min(100,self.progress)) if type(self.progress) in (int,float) and float("-inf")<self.progress<float("inf") else None,
                     "pending":self.pending,"error":self.error,"engine":self.runtime.is_alive(),
                     "history":self.shared.snapshot(),"sources":list(self.sources),
@@ -280,6 +286,15 @@ class BrowserApp:
 
     def add_exchange(self,prompt,answer):
         self.shared.append_tool_exchange(prompt if len(prompt)<=1000 else prompt[:900]+"\n… 대용량 개선 목록 생략",answer[:16000])
+
+    def finish_item(self,results,task,plan,status,note):
+        with self.lock:
+            self.run_rows.append(dict(task=task,file=plan.relative,status=status,note=note,time=time.strftime("%H:%M:%S")))
+            if status=="실패":self.failed_goals.append(task)
+            self.batch=list(results)
+            self.remaining.pop(0)
+            self.batch_counts["completed"]+=1
+            self.save_batch()
 
     def batch_report(self):
         state=("멈춤 요청됨" if self.pause_requested else "진행 중") if self.batch_active else ("일시정지" if self.remaining else "대기")
@@ -376,6 +391,7 @@ class BrowserApp:
             def report_mode():
                 status="자체 기능개선 "+("켜짐" if self.auto_develop else "꺼짐 · 검토 후 저장")
                 detail="GitHub 자동 전송 "+("켜짐" if self.sync_flag.exists() else "꺼짐")
+                detail+=" · 자동 개발 충돌 복구 "+("켜짐" if self.repair_flag.exists() or self.auto_develop and not self.no_repair.exists() else "꺼짐")
                 self.add_exchange(prompt,status+" · "+detail+"\n‘자체 기능개선 실행’으로 답변·채팅 인식·엔진을 한 번 점검합니다. 반복 예약은 시작하지 않습니다.")
                 self.set_status(status)
             self.run("설정 확인 중",report_mode,prompt)
@@ -477,6 +493,7 @@ class BrowserApp:
                 with self.lock:
                     self.batch=[];self.batch_active=True
                     if not self.remaining:
+                        self.run_rows=[]
                         self.failed_goals=[]
                         self.batch_counts["completed"]=0
                     offset=self.batch_counts["completed"]
@@ -512,8 +529,7 @@ class BrowserApp:
                         if getattr(draft,"already_applied",False):
                             reused+=1
                             results.append(f"{index}. {task} · {plan.relative} · 최신 소스에 이미 반영됨")
-                            with self.lock:
-                                self.batch=list(results);self.remaining.pop(0);self.batch_counts["completed"]+=1;self.save_batch()
+                            self.finish_item(results,task,plan,"반영됨","최신 소스와 동일")
                             continue
                         if not draft.valid:raise ValueError(draft.error or "검증 실패")
                         edit=automatic_candidate(draft.workspace.root,*draft.target,draft.replacement)
@@ -549,14 +565,15 @@ class BrowserApp:
                         minus=sum(line.startswith("-") and not line.startswith("---") for line in edit.diff.splitlines())
                         origin=getattr(draft.workspace,"source","GitHub")
                         kind="규칙 기반 수정" if getattr(draft,"direct_edit",False) else "기본 규칙 수정안" if getattr(draft,"rule_based",False) else "AI 수정안"
+                        outcome="검토 대기" if not automatic else "저장" if is_new else "중복"
+                        note=f"+{plus} / −{minus}줄 · {checkpoint}"
                         result=f"{index}. {task} · {kind} · {origin} · {libraries} · 웹 출처 {len(draft.research.sources)}개\n{edit.relative} · +{plus} / −{minus}줄 · 검사 통과 · {checkpoint}"
                     except Exception as exc:
                         self.journal.capture("development",exc)
-                        with self.lock:self.failed_goals.append(task)
+                        outcome="실패";note=str(exc)[:350]
                         result=f"{index}. {task}\n개선안 생성 실패 · {str(exc)[:350]}"
                     results.append(result)
-                    with self.lock:
-                        self.batch=list(results);self.remaining.pop(0);self.batch_counts["completed"]+=1;self.save_batch()
+                    self.finish_item(results,task,plan,outcome,note)
                 summary=f"기능개선 실행 결과 · 수정안 {int(bool(self.approval))+len(self.queue)}건 · 이번 실패 {sum('개선안 생성 실패' in x for x in results)}건\n\n"+"\n\n".join(results)
                 if automatic:
                     summary=f"기능개선 실행 결과 · 로컬 저장 {saved_count}건 · 중복 {reused}건 · 실패 {sum('개선안 생성 실패' in x for x in results)}건\n\n"+"\n\n".join(results)
@@ -644,9 +661,9 @@ class BrowserApp:
     def repair_change(self,root,rel,a,b,delta,problem):
         from kimho_pc.devtools import propose
         self.set_status("최신 소스에 맞춰 해당 함수 재작성 중 · 로컬 AI")
-        if not self.runtime.is_alive() and not self.model_cached():
+        if not self.runtime.is_alive() and not (self.model_cached() or self.model_cached("fast")):
             raise team.Conflict("로컬 모델을 먼저 준비한 후 전체 병합을 다시 눌러 주세요.")
-        port=self.ensure_runtime()
+        port=self.ensure_runtime(offline=True)
         return propose(root,rel,a,b,"Apply the intended change in the reference diff to the latest function. Keep all upstream changes. Fix validation errors with the smallest edit.",port,self.code_relay,delta,problem,repair=True)
 
     def integrate(self,rows,failed=0):
@@ -656,7 +673,8 @@ class BrowserApp:
                 pending={r["id"]:r for r in outbox.pending(self.root)}
                 if any(r["id"] not in pending or team.fingerprint(pending[r["id"]])!=team.fingerprint(r) for r in rows):
                     raise team.Conflict("다른 창에서 대기 목록 변경 · 다시 확인하세요.")
-                repair=self.repair_change if self.repair_flag.exists() else None
+                automatic_repair=self.auto_develop and not self.no_repair.exists() and all(r.get("automatic") is True for r in rows)
+                repair=self.repair_change if self.repair_flag.exists() or automatic_repair else None
                 sha,changed=team.send(self.root,rows,failed,repair=repair,progress=self.set_status)
             self.next_read=0;self.next_poll=0
             try:self.catalog=team.describe(team.managed_repo(self.root),sha)
@@ -797,6 +815,11 @@ class BrowserApp:
                 self.journal.capture("web",RuntimeError("browser-ui"))
                 self.browser_error_at=now
             return
+        if action=="automatic-repair":
+            if self.busy or type(body.get("enabled")) is not bool:raise RequestError("설정 변경 불가",409)
+            if body["enabled"]:self.no_repair.unlink(missing_ok=True)
+            else:self.no_repair.touch()
+            return
         if action=="repair":
             enabled=body.get("enabled")
             if self.busy or type(enabled)!=bool or (enabled and body.get("confirmed") is not True):raise RequestError("재작성 설정 확인 필요")
@@ -868,7 +891,7 @@ class BrowserApp:
             if self.busy or body.get("confirmed") is not True:raise RequestError("목록 삭제 확인 필요",409)
             batch_state.write(self.root,[],[],False)
             self.batch_counts["completed"]=0
-            self.failed_goals=[];self.remaining=[];self.batch_tickets.clear();self.batch_warning=""
+            self.run_rows=[];self.failed_goals=[];self.remaining=[];self.batch_tickets.clear();self.batch_warning=""
             self.status="미완료 목록만 비웠습니다. 검토 중인 수정안과 로컬 저장본은 유지됩니다."
             return
         if action=="local-check":

@@ -224,9 +224,18 @@ def reconcile(root,rel,old,new,current,repair):
             replacement=repair(root,rel,a,b,delta,problem)
             revised=automatic_candidate(root,rel,a,b,replacement).result
             if ast.dump(active)!=ast.dump(before):
-                added=set(latest.splitlines())-set(original.splitlines())
-                if not added.issubset(set(function_text(revised,function_map(revised)[name]).splitlines())):
-                    raise Conflict("다른 PC의 수정 내용을 보존할 수 없습니다.")
+                # Keep remote edits in order, including repeated lines. A set would
+                # silently lose duplicate guards or allow a deleted line to reappear.
+                old_lines=original.splitlines()
+                live_lines=latest.splitlines()
+                fixed=function_text(revised,function_map(revised)[name]).splitlines()
+                cursor=iter(fixed)
+                for tag,i,j,k,l in difflib.SequenceMatcher(None,old_lines,live_lines,autojunk=False).get_opcodes():
+                    if tag=="equal":continue
+                    if any(line.strip() and line not in cursor for line in live_lines[k:l]):
+                        raise Conflict("다른 PC의 수정 내용을 보존할 수 없습니다.")
+                    if any(line.strip() and line not in live_lines and line in fixed for line in old_lines[i:j]):
+                        raise Conflict("다른 PC에서 삭제한 코드가 다시 추가되었습니다.")
             return revised,True
         except (ValueError,SyntaxError) as exc:
             if attempt:raise
@@ -293,6 +302,8 @@ def send(root,records,failed=0,repair=None,progress=lambda message:None):
         if attempt:time.sleep(random.uniform(.15,.45)*2**(attempt-1))
         progress("최신 전체 소스 수신 중" if not attempt else "다른 PC 변경 감지 · 최신본에 다시 병합 중")
         w=fresh(root);w.clean()
+        stale=sum(r.get("base")!=w.base for r in records)
+        if stale:progress(f"기준 버전이 다른 {stale}건 · 최신 전체 소스에 맞춰 변경 재구성")
         paths=realign.Sources(w.root)
         moves=set()
         errors=[]
@@ -303,14 +314,19 @@ def send(root,records,failed=0,repair=None,progress=lambda message:None):
             except (ValueError,SyntaxError) as exc:
                 errors.append(row["file"]+" · "+str(exc)[:160])
         if errors:
+            if attempt<4 and tip(w.root)!=w.base:continue
             raise RevisionConflict(w.base,f"{len(errors)}건 충돌 · 전체 보류 · "+" / ".join(errors[:4]))
         if moves:progress("변경된 파일·함수 이름에 맞춰 전체 소스의 참조 정리 중")
         try:dependencies=realign.fix_imports(w.root,paths,moves)
-        except (ValueError,SyntaxError) as exc:raise RevisionConflict(w.base,str(exc)) from exc
+        except (ValueError,SyntaxError) as exc:
+            if attempt<4 and tip(w.root)!=w.base:continue
+            raise RevisionConflict(w.base,str(exc)) from exc
         for row in records:row["dependencies"]=sorted(dependencies)
         progress("전체 프로젝트 문법·파일 간 참조 검사 중")
         try:checked=project_check(w.root)
-        except Conflict as exc:raise RevisionConflict(w.base,str(exc)) from exc
+        except Conflict as exc:
+            if attempt<4 and tip(w.root)!=w.base:continue
+            raise RevisionConflict(w.base,str(exc)) from exc
         for row in records:row["checked"]=checked
         files=git(w.root,"diff","--cached","--name-only").splitlines()
         if not set(files)<=({x.get("resolved_file",x["file"]) for x in records}|dependencies):raise ValueError("범위 오류")
@@ -325,15 +341,19 @@ def send(root,records,failed=0,repair=None,progress=lambda message:None):
             progress("공유 브랜치 푸시 · 원격 커밋 확인 중")
             if tip(w.root)!=w.base:continue
             try:git(w.root,"push","--no-follow-tags","--recurse-submodules=no","origin",sha+":"+REF,timeout=150)
-            except RuntimeError:
+            except RuntimeError as exc:
+                # A successful push may lose its HTTP response. Verify ancestry before replay.
                 remote=tip(w.root)
-                if remote==sha:pass
-                elif remote!=w.base:continue
-                else:raise
+                if remote==w.base:
+                    if attempt<2 and re.search(r"timed? ?out|connection reset|early EOF|HTTP (502|503|504)|시간이 초과",str(exc),re.I):
+                        progress("연결 지연 · 전송 상태 확인 후 재시도")
+                        continue
+                    raise
         if tip(w.root)!=sha:
             # An unrelated fast-forward immediately after the push must not reapply our patch.
             repo,latest=fetch_latest(root)
-            if sha not in git(repo,"rev-list","--max-count=50",latest).splitlines():continue
+            try:git(repo,"merge-base","--is-ancestor",sha,latest)
+            except RuntimeError:continue
         try:git(w.root,"update-ref","refs/kimho-cache/latest",sha,w.base)
         except RuntimeError:pass  # An independent refresh may already have moved the cache.
         for item in records:

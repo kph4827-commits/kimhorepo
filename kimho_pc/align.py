@@ -91,6 +91,21 @@ def merge_expressions(current,old,new):
         if same(base,draft) or same(live,draft):return
         if type(base)!=type(live) or type(base)!=type(draft):raise ValueError
         if isinstance(base,ast.JoinedStr):raise ValueError
+        if isinstance(base,ast.Dict):
+            # Resolve stable string keys even after upstream extension or reordering.
+            def keyed(node):
+                result={}
+                for k,v in zip(node.keys,node.values):
+                    if not isinstance(k,ast.Constant) or type(k.value)!=str or k.value in result:raise ValueError
+                    result[k.value]=v
+                return result
+            start,remote,local=map(keyed,(base,live,draft))
+            if list(start)!=list(local):raise ValueError
+            for k,v in start.items():
+                if same(v,local[k]):continue
+                if k not in remote:raise ValueError
+                walk(v,remote[k],local[k])
+            return
         if isinstance(base,ast.Constant):
             if not same(base,live) or type(base.value)!=type(draft.value):raise ValueError
             if live.lineno!=live.end_lineno or draft.lineno!=draft.end_lineno:raise ValueError

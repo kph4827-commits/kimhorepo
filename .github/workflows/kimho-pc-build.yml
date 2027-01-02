@@ -202,7 +202,7 @@ jobs:
       - run: python -m examples.sparring /tmp/sparring.gif --fps 20 --seconds 2
       - run: python -m scripts.verify_animation /tmp/sparring.gif
 
-  publish-v0150:
+  publish-v0160:
     if: github.event_name == 'push' && ((github.ref == 'refs/heads/mobile/kimho-ai-s24-20261227' && github.event.head_commit.message == 'Kimho AI PC 0.4.0 shared source sync') || github.ref == 'refs/heads/kimho-pc-sync/live')
     needs: [windows-x64, project-tests]
     runs-on: ubuntu-24.04
@@ -254,7 +254,7 @@ jobs:
             done
             return 1
           }
-          if [[ "$GITHUB_REF" == refs/heads/kimho-pc-sync/live && "$COMMIT_TITLE" == "Kimho AI PC 0.15.0 full improvement batch" ]]; then
-            publish_revision kimho-ai-pc-v0.15.0 "Unsigned test build. Chat, Git merge, engine health, rendering and media validation improvements."
+          if [[ "$GITHUB_REF" == refs/heads/kimho-pc-sync/live && "$COMMIT_TITLE" == "Kimho AI PC 0.16.0 adaptive sync and blue UI" ]]; then
+            publish_revision kimho-ai-pc-v0.16.0 "Unsigned test build. White and blue interface, multi-request recognition, engine recovery and automatic Git reconciliation."
           fi
           publish_revision "$tag" "Unsigned PC test build. Opt-in shared source integration and local session restore."

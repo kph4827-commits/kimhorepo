@@ -382,11 +382,17 @@ class LocalRuntime:
                     return self._boot(exe,fast,progress,4096,180)
             return self._boot(exe,model,progress,2048,240)
 
+    @staticmethod
+    def worker_threads():
+        # Leave one logical CPU for the web UI. Respect process affinity when available.
+        cpu=getattr(os,"process_cpu_count",os.cpu_count)() or 4
+        return max(1,min(cpu-1,32))
+
     def _boot(self,exe,model,progress,context,limit):
         with socket.socket() as s:s.bind(("127.0.0.1",0));port=s.getsockname()[1]
         flags=getattr(subprocess,"CREATE_NO_WINDOW",0)
         log_path=self.root/f"engine-start-{os.getpid()}-{context}-{model.stem}.log"
-        args=[str(exe),"-m",str(model),"--alias","local","--host","127.0.0.1","--port",str(port),"-c",str(context),"--parallel","1","-t",str(max(1,min((os.cpu_count() or 4)-1,16))),"--reasoning","off"]
+        args=[str(exe),"-m",str(model),"--alias","local","--host","127.0.0.1","--port",str(port),"-c",str(context),"--parallel","1","-t",str(self.worker_threads()),"--reasoning","off"]
         with log_path.open("wb") as log:
             self.process=external_popen(args,cwd=str(exe.parent),stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,creationflags=flags)
         # Publish the port only once the model is healthy.

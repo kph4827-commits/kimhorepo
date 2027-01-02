@@ -21,10 +21,10 @@ def grouped(text):
     for item in items:
         if not item or len(item)>450:return None
         if maintenance.ON.fullmatch(compact(item)):continue
-        if re.fullmatch(r"(?:그리고)?(?:전반적으로|전체적으로)?(?:간소화및)?기능개선(?:적용|해줘|실행)?",compact(item)):
+        if re.fullmatch(r"(?:그리고)?(?:전반적으로|전체적으로)?(?:(?:간소화|단순화)(?:및|와))?기능개선(?:이)?(?:적용(?:됩니다)?|해줘|실행)?",compact(item)):
             result.append("화면 진행률 표시 간소화")
             continue
-        if not re.search("개선|고도화|수정|고쳐|강화|최적화|올려|오류|보완|향상|간소화|해줘|검증|추가",item):return None
+        if not re.search("개선|고도화|수정|고쳐|강화|최적화|올려|오류|보완|향상|간소화|해줘|검증|추가|극대화|변경|단순화",item):return None
         goals=topics(item) or [item]
         try:
             for goal in goals:
@@ -83,8 +83,13 @@ def command(prompt,mode,history):
             return "queue_status",prompt
     key=compact(normalized)
     if mode!="develop" and not key.startswith(("/개선","/기능개선","/웹")):
-        if re.search(r"예를들어|하지말자|안할래|하지않아|안할거|그만|멈춰|하지마|하지말|하지않|하지는마|금지|취소|중단|중지|보류|말아줘|안해도|하지못|하지좀마|하지는말|실행하지|푸시하지|푸쉬하지|하지않고|말고|하지말아",key):
+        if re.search(r"예를들어|하지말자|안할래|하지않아|안할거|그만|멈춰|하지마|하지말|하지않|하지는마|금지|취소|중단|중지|보류|말아줘|안해도|하지못|하지좀마|하지는말|실행하지|푸시하지|푸쉬하지|하지않고|말고|하지말아",key.replace("일치하지않으면","불일치시")):
             return "chat",prompt
+        if numbered(normalized) and not re.search(r"[?？]|가능할까|있나요|방법|설명|예시|알려줘|어떻게|예를|해도돼|되나요|인가요",key):
+            # A declarative numbered request can include “수정할 수 있습니다”.
+            if re.search(r"극대화하세요|변경해줘|적용하세요|개선해주세요",key):
+                goals=grouped(normalized)
+                if goals:return "develop",goals
         if re.search(r"[?？]|예시|뜻이|무엇|하는거야|인가요|되나요|어때|가능하|가능해|해도돼|할수있|어떻게|설명해|알려줘|왜|방법|무슨뜻|되나요|되니$|어디서|하는법",key):
             return "chat",prompt
         selection=preview_selection(key,history)

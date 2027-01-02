@@ -15,9 +15,9 @@ from kimho_android.bridge.server import RenderQueue
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 
-VERSION="0.15.0"
+VERSION="0.16.0"
 ROOT=Path(os.environ.get("LOCALAPPDATA",str(Path.home())))/"KimhoAI"
-BG="#f7fafc";INK="#203543";ACCENT="#286b77";SIDEBG="#eaf2f5";PAPER="#ffffff"
+BG="#f5f8fe";INK="#122751";ACCENT="#123c8d";SIDEBG="#e6ecf9";PAPER="#ffffff"
 def setup_ffmpeg(root):
     import imageio_ffmpeg
     source=Path(imageio_ffmpeg.get_ffmpeg_exe())
@@ -67,14 +67,14 @@ class Desktop:
         except tk.TclError:pass
         style=ttk.Style(ui);style.theme_use("clam")
         style.configure(".",font=("맑은 고딕",10),background=BG,foreground=INK)
-        style.configure("TButton",padding=(10,7),background="#edf3f6",borderwidth=0)
-        style.map("TButton",background=[("active","#d8e9ef")])
-        style.configure("Primary.TButton",background=ACCENT,foreground="white",padding=(12,8));style.map("Primary.TButton",background=[("active","#1c5862"),("disabled","#a7c2c8")])
+        style.configure("TButton",padding=(10,7),background="#e9effa",borderwidth=0)
+        style.map("TButton",background=[("active","#d0ddf7")])
+        style.configure("Primary.TButton",background=ACCENT,foreground="white",padding=(12,8));style.map("Primary.TButton",background=[("active","#0a2e74"),("disabled","#93acdc")])
         style.configure("Side.TFrame",background=SIDEBG)
         style.configure("Side.TLabel",background=SIDEBG,foreground=INK)
         style.configure("Side.TButton",background=SIDEBG,foreground=INK,anchor="w",padding=(14,11))
-        style.configure("Selected.Side.TButton",background="#cce5eb",foreground="#174d58",anchor="w",padding=(14,11),font=("맑은 고딕",10,"bold"))
-        style.map("Side.TButton",background=[("active","#d8e8ee")])
+        style.configure("Selected.Side.TButton",background="#c2d3f5",foreground="#072868",anchor="w",padding=(14,11),font=("맑은 고딕",10,"bold"))
+        style.map("Side.TButton",background=[("active","#d0ddf6")])
         style.configure("PageTitle.TLabel",font=("맑은 고딕",16,"bold"),foreground=INK)
         shell=ttk.Frame(ui);shell.pack(fill="both",expand=True)
         sidebar=ttk.Frame(shell,width=160,padding=(13,18),style="Side.TFrame");sidebar.pack(side="left",fill="y");sidebar.pack_propagate(False)
@@ -87,7 +87,7 @@ class Desktop:
         ttk.Label(head,textvariable=self.page_title,style="PageTitle.TLabel").pack(side="left",anchor="w")
         ttk.Button(head,text="C++ 설치",command=self.install_runtime).pack(side="right")
         self.start_button=ttk.Button(head,text="PC AI 시작",style="Primary.TButton",command=self.start_ai);self.start_button.pack(side="right",padx=7)
-        ttk.Label(main,textvariable=self.status,wraplength=840,foreground="#52727d").pack(fill="x",pady=(0,3))
+        ttk.Label(main,textvariable=self.status,wraplength=840,foreground="#35579a").pack(fill="x",pady=(0,3))
         self.bar=ttk.Progressbar(main,maximum=100);self.bar.pack(fill="x",pady=(0,10))
         pages=ttk.Frame(main);pages.pack(fill="both",expand=True)
         chat=ttk.Frame(pages,padding=(6,5));knowledge=ttk.Frame(pages,padding=(6,5));improve=ttk.Frame(pages,padding=(6,5))
@@ -99,19 +99,19 @@ class Desktop:
             button=ttk.Button(sidebar,text=name,style="Side.TButton",command=lambda p=page:self.open_page(p))
             button.pack(fill="x",pady=2);self.nav[page]=button
         ttk.Label(sidebar,text="저장한 대화",style="Side.TLabel",font=("맑은 고딕",10,"bold")).pack(anchor="w",padx=8,pady=(18,6))
-        self.saved_list=tk.Listbox(sidebar,height=7,background="#f4f9fa",foreground=INK,relief="flat",highlightthickness=0,selectbackground="#cce5eb",selectforeground=INK,font=("맑은 고딕",9),exportselection=False)
+        self.saved_list=tk.Listbox(sidebar,height=7,background="#f2f5fc",foreground=INK,relief="flat",highlightthickness=0,selectbackground="#c2d3f5",selectforeground=INK,font=("맑은 고딕",9),exportselection=False)
         self.saved_list.pack(fill="both",expand=True,padx=5)
         self.saved_list.bind("<Double-Button-1>",lambda _:self.open_saved())
         row=ttk.Frame(sidebar,style="Side.TFrame");row.pack(fill="x",pady=(4,0))
         ttk.Button(row,text="열기",command=self.open_saved).pack(side="left",expand=True,fill="x")
         ttk.Button(row,text="삭제",command=self.delete_saved).pack(side="right",expand=True,fill="x",padx=(3,0))
-        ttk.Label(sidebar,text="v"+VERSION+" · 로컬 AI",style="Side.TLabel",foreground="#52727d").pack(anchor="w",padx=7,pady=(10,0))
+        ttk.Label(sidebar,text="v"+VERSION+" · 로컬 AI",style="Side.TLabel",foreground="#35579a").pack(anchor="w",padx=7,pady=(10,0))
         self.refresh_saved()
         self.open_page(chat)
         # Chat-first layout. Separate colors and spacing for user and assistant.
         chat.columnconfigure(0,weight=1);chat.rowconfigure(1,weight=1)
         top=ttk.Frame(chat);top.grid(row=0,column=0,sticky="ew",pady=(0,7))
-        ttk.Label(top,text="AI 대화",foreground="#52727d").pack(side="left")
+        ttk.Label(top,text="AI 대화",foreground="#35579a").pack(side="left")
         ttk.Button(top,text="대화 저장",command=self.save_chat).pack(side="right")
         ttk.Button(top,text="TXT 저장",command=self.export_chat).pack(side="right",padx=5)
         ttk.Button(top,text="＋ 웹검색",command=lambda:self.command_prefix("웹검색: ")).pack(side="right",padx=3)
@@ -120,15 +120,15 @@ class Desktop:
         self.transcript=tk.Text(transcript_frame,height=1,width=1,wrap="word",state="disabled",background=PAPER,foreground=INK,relief="flat",padx=24,pady=16,font=("맑은 고딕",11),spacing1=2,spacing3=5)
         self.transcript.pack(side="left",fill="both",expand=True)
         scroll=ttk.Scrollbar(transcript_frame,command=self.transcript.yview);scroll.pack(side="right",fill="y");self.transcript.configure(yscrollcommand=scroll.set)
-        self.transcript.tag_config("user_name",foreground="#235d71",font=("맑은 고딕",10,"bold"),spacing1=10)
-        self.transcript.tag_config("ai_name",foreground="#197d70",font=("맑은 고딕",10,"bold"),spacing1=10)
-        self.transcript.tag_config("user_body",background="#eaf4f8",lmargin1=12,lmargin2=12,rmargin=12,spacing1=6,spacing3=8)
+        self.transcript.tag_config("user_name",foreground="#0e3786",font=("맑은 고딕",10,"bold"),spacing1=10)
+        self.transcript.tag_config("ai_name",foreground="#063590",font=("맑은 고딕",10,"bold"),spacing1=10)
+        self.transcript.tag_config("user_body",background="#e6eefc",lmargin1=12,lmargin2=12,rmargin=12,spacing1=6,spacing3=8)
         self.transcript.tag_config("ai_body",lmargin1=12,lmargin2=12,rmargin=12,spacing1=4,spacing3=8)
-        self.transcript.tag_config("welcome",justify="center",font=("맑은 고딕",16,"bold"),foreground="#355e70",spacing1=35)
-        self.draft=tk.Text(chat,height=3,width=1,wrap="word",state="normal",background=PAPER,foreground=INK,relief="solid",borderwidth=1,highlightthickness=1,highlightbackground="#d2e1e7",highlightcolor=ACCENT,font=("맑은 고딕",11),padx=12,pady=9);self.draft.grid(row=2,column=0,sticky="ew",pady=(10,5))
+        self.transcript.tag_config("welcome",justify="center",font=("맑은 고딕",16,"bold"),foreground="#1e4287",spacing1=35)
+        self.draft=tk.Text(chat,height=3,width=1,wrap="word",state="normal",background=PAPER,foreground=INK,relief="solid",borderwidth=1,highlightthickness=1,highlightbackground="#c8d6f1",highlightcolor=ACCENT,font=("맑은 고딕",11),padx=12,pady=9);self.draft.grid(row=2,column=0,sticky="ew",pady=(10,5))
         buttons=ttk.Frame(chat);buttons.grid(row=3,column=0,sticky="ew")
         self.send_button=ttk.Button(buttons,text="보내기",style="Primary.TButton",command=self.send);self.send_button.pack(side="right")
-        ttk.Label(buttons,text="Enter 전송",foreground="#52727d").pack(side="right",padx=4)
+        ttk.Label(buttons,text="Enter 전송",foreground="#35579a").pack(side="right",padx=4)
         self.draft.bind("<Return>",self.enter_send)
         self.draft.bind("<Shift-Return>",lambda _:None)
         self.draft.bind("<Control-Return>",self.enter_send)

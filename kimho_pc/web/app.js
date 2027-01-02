@@ -9,7 +9,7 @@ const token = sessionStorage.getItem("kimho-session") || "";
 let state = null, mode = "auto", activePage = "chat", inFlight = "", pollBusy = false, videoUrl = null;
 let localAction = false, stopped = false;
 const rendered = new Map();
-const titles = {chat:"AI 대화", develop:"기능개선 · GitHub",pair:"S24 연결",video:"영상 제작",settings:"상태 · 설정"};
+const titles = {dashboard:"대시보드",chat:"AI 대화", develop:"기능개선 · GitHub",pair:"S24 연결",video:"영상 제작",settings:"상태 · 설정"};
 function node(tag, text, cls) {
   const el = document.createElement(tag);
   if (text !== undefined) el.textContent = text;
@@ -71,6 +71,7 @@ function updateControls(){
   $("bulk-plan").disabled=busy;$("goal-file").disabled=busy;
   $("preview-command").disabled=busy||!$("prompt").value.trim()||$("prompt").value.trim().length>996;
   const running=state?.batch_active&&state?.busy;
+  if(state)drawDashboard(state);
   $("commands-open").disabled=!state||localAction;
   $("send").disabled=(busy&&!running)||localAction||!$("prompt").value.trim();
   $("send").textContent=running?"명령 전송":state?.busy?"처리 중…":"보내기 ↑";
@@ -150,8 +151,52 @@ function allowedLink(value){
     return u.protocol==="https:"&&!u.username&&!u.password&&hosts.includes(u.hostname)?u.href:null;
   }catch{return null;}
 }
+function drawDashboard(s){
+  const running=Number(s.batch_active && s.remaining.length>0);
+  const completed=Math.max(s.completed,s.failed_goals.length);
+  const total=completed+s.remaining.length;
+  setText("dash-total",total);
+  setText("dash-ok",completed-s.failed_goals.length);
+  setText("dash-fail",s.failed_goals.length);
+  setText("dash-wait",s.remaining.length-running);
+  const pending=s.remaining.length>0;
+  setText("dash-summary",running?"진행 중 · "+s.remaining[0]:pending?"일시정지 · "+s.remaining[0]:total?"최근 작업 묶음 · 처리 "+completed+"건":"시작할 작업을 선택하세요");
+  setText("dash-git","GitHub · 업로드 대기 "+s.outbox.length+"건");
+  setText("dash-go",running?(s.paused?"멈춤 요청됨":"일시정지"):pending?"이어서 실행":"실행 시작");
+  $("dash-go").disabled=!!(s.paused||localAction||(s.busy&&!running)||(!running&&s.preview&&!s.auto_develop));
+  $("dash-select").disabled=s.busy||pending;
+  $("dash-preview").disabled=s.busy||pending;
+  const local=pending?s.batch_offline:$("offline").checked;
+  setText("dash-mode",[local?"로컬 전용":"온라인 조사",s.auto_develop?"자동 저장":"검토 후 저장",!local&&s.auto_develop&&s.auto_sync?"GitHub 자동 전송":"자동 전송 안 함"].join(" · "));
+  if(!changed("dash-log",[s.run_rows,s.remaining,s.failed_goals,running]))return;
+  const rows=$("dash-rows");
+  rows.replaceChildren();
+  const add=(task,file,status,note,time)=>{
+    const row=node("tr"),label=node("td",task);
+    if(file)label.append(node("small",file));
+    const chip=node("td");
+    chip.append(node("span",status,status==="실패"?"failed":status==="진행 중"?"current":""));
+    row.append(label,chip,node("td",note),node("td",time));
+    rows.append(row);
+  };
+  s.remaining.forEach((task,i)=>add(task,"",i<running?"진행 중":"대기",i<running?"처리 중":"순서 "+(completed+i+1),"—"));
+  for(const r of [...s.run_rows].reverse())add(r.task,r.file,r.status,r.note,r.time);
+  for(const task of s.failed_goals)if(!s.run_rows.some(r=>r.task===task&&r.status==="실패"))add(task,"","실패","이전 실행에서 복원","—");
+  hide("dash-empty",rows.childElementCount>0);
+}
+$("dash-chat").onclick=()=>goPage("chat");
+$("dash-git").onclick=()=>{goPage("develop");$("queue").scrollIntoView({block:"center"});};
+$("dash-preview").onclick=async()=>{
+  if(await action({action:"chat",mode:"auto",prompt:"/인식 "+$("dash-select").value,offline:true}))goPage("chat");
+};
+$("dash-go").onclick=async()=>{
+  if(!state||localAction)return;
+  const prompt=state.batch_active?"연속개선 멈춰":state.remaining.length?"연속개선 재개":$("dash-select").value;
+  await action({action:"chat",mode:"auto",prompt,offline:$("offline").checked});
+};
 function draw(s){
   state=s;
+  drawDashboard(s);
   $("watch-source").checked=s.watch;setText("read-notice",s.reading?"확인 중…":s.read_notice);
   setText("jump-queue","대기 "+s.outbox.length);
   setText("jump-review","검토 "+(s.waiting+Number(Boolean(s.preview))));
@@ -166,6 +211,9 @@ function draw(s){
   setText("outbox-link","업로드 대기 "+s.outbox.length+"건 보기");
   $("keep-hot").checked=s.keep_hot;
   setText("health-note",(s.keep_hot?s.health_note:"자동 점검 꺼짐")+" · 복구 "+s.restarts+"회 · "+s.sample_summary);
+  $("automatic-repair").checked=s.automatic_repair||s.repair;
+  $("automatic-repair").disabled=s.busy||!s.auto_develop||s.repair;
+  setText("mode-summary",(s.auto_develop?"자동 개발":"검토 후 저장")+" · "+(s.auto_sync?"GitHub 자동 전송":"PC 저장"));
   $("repair").checked=s.repair;$("repair").disabled=s.busy;
   const cap=s.capacity, gb=n=>n==null?"확인 불가":(n/2**30).toFixed(1)+" GiB";
   setText("ram-info","여유 RAM "+gb(cap.large.ram)+" · 여유 디스크 "+gb(cap.large.disk));
@@ -478,6 +526,7 @@ $("direct-answers").onchange=()=>action({action:"direct-answers",enabled:$("dire
 $("self-run").onclick=async()=>{
   if(await action({action:"chat",prompt:"자체 기능개선 실행",mode:"auto",offline:$("offline").checked}))goPage("chat");
 };
+$("automatic-repair").onchange=()=>action({action:"automatic-repair",enabled:$("automatic-repair").checked});
 $("auto-develop").onchange=()=>action({action:"auto-develop",enabled:$("auto-develop").checked});
 $("outbox-link").onclick=()=>{goPage("develop");$("outbox").scrollIntoView({block:"center"});};
 

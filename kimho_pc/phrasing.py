@@ -20,6 +20,12 @@ def normalize_korean(text):
 
 def numbered(text):
     # A date, a version or a decimal alone must never activate development.
+    # Accept leading unnumbered lines followed by a correctly numbered list.
+    lines=[s.strip() for s in text.splitlines() if s.strip()]
+    if len(lines)>1 and any(re.match(r"\d{1,2}[.)](?!\d)",s) for s in lines):
+        first=next(i for i,s in enumerate(lines) if re.match(r"\d{1,2}[.)](?!\d)",s))
+        if first and all(re.match(rf"{i}[.)](?!\d)",line) for i,line in enumerate(lines[first:],first+1)):
+            text="\n".join([f"{i}. {line}" for i,line in enumerate(lines[:first],1)]+lines[first:])
     parts=re.split(r"(?:^|\s+)(?:\(\d{1,2}\)|\d{1,2}[.)](?!\d))\s*",text)
     if len(parts)==1 and text.startswith("• "):parts=re.split(r"(?m)^• +",text)
     if len(parts)<3 or parts[0].strip() or len(parts)>51:return []
@@ -36,4 +42,6 @@ def topics(text):
         goals.append("AI 엔진 응답 점검 · "+text)
     if re.search("채팅답변|응대|답변품질",key):
         goals.append("채팅 답변 품질 · "+text)
+    if re.search(r"화면|인터페이스|디자인|ui변경|ui를|ui개선",key):
+        goals.append("화면 UI · "+text)
     return goals
