@@ -660,8 +660,10 @@ class BrowserApp:
                             continue
                         if getattr(draft,"already_applied",False):
                             reused+=1
-                            results.append(f"{index}. {task} · {plan.relative} · 최신 소스에 이미 반영됨")
-                            self.finish_item(results,task,plan,"반영됨","최신 소스와 동일")
+                            local_only=offline or bool(getattr(draft.workspace,"notice",""))
+                            note="기존 저장본 유지 · 로컬 소스에 이미 반영됨 · 원격 미검증" if local_only else "수신한 GitHub 소스에 이미 반영됨"
+                            results.append(f"{index}. {task} · {plan.relative} · {note}")
+                            self.finish_item(results,task,plan,"반영됨",note)
                             continue
                         if not draft.valid:raise ValueError(draft.error or "검증 실패")
                         edit=automatic_candidate(draft.workspace.root,*draft.target,draft.replacement)
@@ -734,7 +736,7 @@ class BrowserApp:
                     self.set_status(f"{label} · 저장 {saved_count}건 · 중복 {reused}건 · 실패 {failed}건"+(" · "+detail[:120] if detail else ""))
                     return
                 if reused and not self.remaining and not self.approval and not self.failed_goals:
-                    self.set_status("최신 소스에 이미 반영됨");return
+                    self.set_status("변경 없음 · 작업별 기준 소스는 최근 결과에서 확인하세요.");return
                 self.set_status("일시중지 · 남은 목표 "+str(len(self.remaining))+"건" if self.remaining else "수정안 검토 필요 · 승인 전 미적용" if self.approval else "수정안 생성 실패 · 원본 변경 없음")
             elif detected=="github_connect":
                 self.connect_github(prompt)
