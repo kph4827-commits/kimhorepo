@@ -31,7 +31,7 @@ from kimho_pc.runtime import MODELS,limits,check_capacity
 from kimho_pc.quality import goals_for,STYLES
 from kimho_pc import outbox,review_cache,batch_state,intent,error_log
 from kimho_pc import team,handoff,areas
-VERSION="0.13.0"
+VERSION="0.14.0"
 WEB_ROOT=Path(__file__).resolve().with_name("web")
 MAX_REQUEST=192*1024
 MODES={"auto","chat","web","develop"}
@@ -246,7 +246,7 @@ class BrowserApp:
                     self.reported_videos.add(item.get("id"))
                     self.journal.capture("video",RuntimeError(item.get("error","")))
             capacity={key:limits(self.root/"models",key) for key in ("large","max")}
-            return {"commands":commands.CATALOG,"completed":self.batch_counts["completed"],"sample_summary":self.health_summary(),"warming":self.warming,"keep_hot":not self.cold_flag.exists(),"health_note":self.health_note,"restarts":self.restarts,"capacity":capacity,"repair":self.repair_flag.exists(),"bundle":self.bundle(self.saved_changes),"active_profile":getattr(self.runtime,"active_profile",None),"reading":self.reading,"watch":self.watch_flag.exists(),"read_notice":self.read_notice,"catalog":self.catalog,"targets":list(areas.TARGETS),"team":self.team_status,"auto_sync":self.sync_flag.exists(),"auto_launch":self.boot_flag.exists(),"bulk":intent.BULK,"journal":self.journal.state(),"auto_develop":self.auto_develop,"direct_answers":self.shared.direct_answers,"sent":list(self.sent),"remaining":list(self.remaining),"batch_active":self.batch_active,"paused":self.pause_requested,
+            return {"live_commands":[name for name,_ in commands.CATALOG if commands.control(name) in commands.LIVE],"commands":commands.CATALOG,"completed":self.batch_counts["completed"],"sample_summary":self.health_summary(),"warming":self.warming,"keep_hot":not self.cold_flag.exists(),"health_note":self.health_note,"restarts":self.restarts,"capacity":capacity,"repair":self.repair_flag.exists(),"bundle":self.bundle(self.saved_changes),"active_profile":getattr(self.runtime,"active_profile",None),"reading":self.reading,"watch":self.watch_flag.exists(),"read_notice":self.read_notice,"catalog":self.catalog,"targets":list(areas.TARGETS),"team":self.team_status,"auto_sync":self.sync_flag.exists(),"auto_launch":self.boot_flag.exists(),"bulk":intent.BULK,"journal":self.journal.state(),"auto_develop":self.auto_develop,"direct_answers":self.shared.direct_answers,"sent":list(self.sent),"remaining":list(self.remaining),"batch_active":self.batch_active,"paused":self.pause_requested,
                     "batch_offline":self.batch_offline,"batch_warning":self.batch_warning,"failed_goals":list(self.failed_goals),"outbox":self.saved_changes,"version":VERSION,"profile":self.profile,"batch":list(self.batch),"waiting":len(self.queue),"busy":self.busy,"status":self.status,"progress":self.progress,
                     "pending":self.pending,"error":self.error,"engine":self.runtime.is_alive(),
                     "history":self.shared.snapshot(),"sources":list(self.sources),
@@ -288,6 +288,48 @@ class BrowserApp:
         if self.failed_goals:report+="\n실패 · "+" / ".join(self.failed_goals[:5])
         return report
 
+    def queue_command(self,kind,prompt,consent,download):
+        if kind=="results":return "\n\n".join(self.batch[-5:]) or "이번 실행에서 처리한 결과가 없습니다."
+        if kind=="failures":return "\n".join(self.failed_goals) or "실패한 목표가 없습니다."
+        if not self.remaining:return "대기 작업이 없습니다. ‘연속개선: 채팅 인식 개선; 영상 화질 개선’으로 시작하세요."
+        done=self.batch_counts["completed"]
+        protected=int(self.batch_active)
+        queue=list(self.remaining)
+        message="작업 목록 · "+("로컬 전용" if self.batch_offline else "온라인")
+        if kind=="append":
+            body=re.split("[:：]",prompt,maxsplit=1)[-1].strip()
+            if not body or re.search(r"하지\s*(마|말)|취소|중지|중단|금지|보류|[?？]",body):
+                raise RequestError("추가할 목표만 입력하세요. 예) 작업 추가: 영상 화질 개선")
+            try:new=goals_for(body)
+            except ValueError as e:raise RequestError(str(e)) from e
+            if any(t.startswith("/") or commands.control(t) for t,_ in new):
+                raise RequestError("명령 대신 개선할 기능을 적어 주세요.")
+            known=set(queue+self.failed_goals)
+            extra=[(t,p) for t,p in new if t not in known]
+            if not extra:return "이미 목록에 있는 목표입니다. 실패 항목은 ‘실패만 재시도’를 사용하세요."
+            queue.extend(t for t,p in extra)
+            if done+len(queue)>50 or len("\n".join(queue+self.failed_goals))>12000:
+                raise RequestError("한 묶음은 50건, 미완료와 실패 목표는 합쳐서 12,000자 이내입니다.")
+            if not self.batch_offline and self.batch_active and not self.auto_develop:
+                if consent is not True:raise RequestError("추가 목표 공개 검색어 · "+", ".join(p.query for _,p in extra),409,consent="public")
+                if download is not True and not self.runtime.is_alive() and not self.model_cached() and any(t not in (intent.CHAT,*maintenance.GOALS) for t,_ in extra):
+                    raise RequestError(self.download_message(),409,consent="download")
+            message+=f" · {len(extra)}건 추가 · 중복 {len(new)-len(extra)}건"
+        elif kind in ("priority","exclude"):
+            pos=int(re.search("[0-9]+",commands.key(prompt))[0])-done-1
+            if not protected<=pos<len(queue):raise RequestError("대기 중인 번호만 변경할 수 있습니다. ‘작업 목록’을 확인하세요.",409)
+            if len(queue)==1 and kind=="exclude":raise RequestError("마지막 항목은 기능개선 메뉴에서 목록 비우기를 이용하세요.",409)
+            task=queue.pop(pos)
+            if kind=="priority":queue.insert(protected,task)
+            message+=(" · 우선 처리 · " if kind=="priority" else " · 목록에서 제외 · ")+task
+        if queue!=self.remaining:
+            try:batch_state.write(self.root,queue,self.failed_goals,self.batch_offline,tickets=self.batch_tickets,completed=done)
+            except OSError as e:raise RequestError("목록 저장 실패 · 기존 순서를 유지했습니다.",409) from e
+            self.remaining=queue
+            self.batch_warning=""
+        rows=[f"{done+i+1}번 {'진행 중' if i<protected else '대기'} · {task}" for i,task in enumerate(queue)]
+        return message+"\n"+"\n".join(rows)
+
     def chat(self,prompt,mode,consent,download,style="normal",offline=False):
         if style not in STYLES:raise RequestError("답변 설정 오류")
         limit=12000 if mode=="develop" else 1000
@@ -295,15 +337,16 @@ class BrowserApp:
         prompt=prompt.strip()
         if mode not in MODES:raise RequestError("지원하지 않는 채팅 모드")
         control=commands.control(prompt) if mode!="web" else None
-        if self.busy and not (self.batch_active and control in ("guide","report","pause")):
-            raise RequestError("현재 작업 중입니다. 연속개선 중에는 상태 조회와 일시정지가 가능합니다.",409)
-        if control in ("guide","report","pause"):
+        if self.busy and not (self.batch_active and control in commands.LIVE):
+            raise RequestError("현재 작업 중입니다. 연속개선 중에는 작업 목록, 작업 추가, 순서 변경, 일시정지가 가능합니다.",409)
+        if control in commands.LIVE:
             if not self.busy:self.error=None
             if control=="pause":
                 if self.batch_active and self.remaining:
                     self.pause_requested=True
                     reply="현재 항목을 마친 뒤 멈춥니다. ‘연속개선 재개’로 이어서 실행하세요."
                 else:reply="진행 중인 개선 항목이 없습니다."
+            elif control not in ("guide","report"):reply=self.queue_command(control,prompt,consent,download)
             else:reply=commands.HELP if control=="guide" else self.batch_report()
             self.add_exchange(prompt,reply)
             if not self.busy:self.set_status("명령어 안내" if control=="guide" else "연속개선 상태 확인")
@@ -436,10 +479,15 @@ class BrowserApp:
                     self.save_batch()
                 # Online tasks read the current shared branch before each change.
                 source_batch=team.Sources() if not offline else outbox.BatchSource(offline)
-                total=offset+len(plans)
-                for index,(task,plan) in enumerate(plans,1):
+                performed=set()
+                while True:
                     with self.lock:
-                        if self.pause_requested:break
+                        total=self.batch_counts["completed"]+len(self.remaining)
+                        if self.pause_requested or not self.remaining:break
+                        task=self.remaining[0]
+                        index=len(results)+1
+                    plan=plan_for(task)
+                    performed.add(task)
                     def progress(label):self.set_status(f"{index+offset}/{total} · {label}",round((index+offset-1)*100/total))
                     try:
                         if task not in (intent.CHAT,*maintenance.GOALS) and (index>1 or port is None):
@@ -506,7 +554,7 @@ class BrowserApp:
                 summary=f"기능개선 실행 결과 · 수정안 {int(bool(self.approval))+len(self.queue)}건 · 이번 실패 {sum('개선안 생성 실패' in x for x in results)}건\n\n"+"\n\n".join(results)
                 if automatic:
                     summary=f"기능개선 실행 결과 · 로컬 저장 {saved_count}건 · 중복 {reused}건 · 실패 {sum('개선안 생성 실패' in x for x in results)}건\n\n"+"\n\n".join(results)
-                    if all(x in [t for t,_ in plans] for x in (intent.CHAT,*maintenance.GOALS)) and not self.remaining and not self.failed_goals:
+                    if all(x in performed for x in (intent.CHAT,*maintenance.GOALS)) and not self.remaining and not self.failed_goals:
                         self.local_rules.touch(exist_ok=True)
                         summary+="\n내장 명령 인식 및 엔진 복구 규칙 적용 완료"
                     if activate:summary+="\n자체 기능개선 켜짐 · 새 명령부터 자동 저장합니다."

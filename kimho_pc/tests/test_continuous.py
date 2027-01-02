@@ -76,3 +76,51 @@ class CommandCenter(unittest.TestCase):
         self.assertIn("연속개선 멈춰",app.shared.snapshot()[-1]["content"])
         self.assertEqual(app.state()["commands"],commands.CATALOG)
         app.ensure_runtime.assert_not_called()
+
+    def test_live_order(self):
+        app=self.app();started=threading.Event();finish=threading.Event();seen=[]
+        def send(text):app.action(dict(action="chat",prompt=text,offline=True))
+        def draft(root,plan,task,*a,**kw):
+            seen.append(task)
+            if len(seen)==1:
+                started.set();finish.wait(10)
+            return Draft(Research(()),already_applied=True)
+        with patch("kimho_pc.web_app.make_draft",side_effect=draft):
+            send("연속개선 시작")
+            self.assertTrue(started.wait(5))
+            try:
+                first,second,third=app.remaining
+                send("작업 추가: 영상 화질 개선; 채팅 답변 개선")
+                send("작업 추가: 영상 화질 개선")
+                send("대기 4번 먼저")
+                send("대기 3번 제외")
+                send("작업 목록")
+                self.assertIn("2번 대기 · 영상 화질 개선",app.shared.snapshot()[-1]["content"])
+                expected=[first,"영상 화질 개선",third,"채팅 답변 개선"]
+                self.assertEqual(app.remaining,expected)
+                for command in ("대기 1번 제외","대기 7번 먼저","작업 추가: 채팅 개선하지마","작업 추가: 채팅 개선?","작업 추가: "+";".join("영상 개선"+str(i) for i in range(49))):
+                    with self.assertRaises(RequestError):send(command)
+                with patch("kimho_pc.web_app.batch_state.write",side_effect=OSError()):
+                    with self.assertRaises(RequestError):send("대기 3번 먼저")
+                self.assertEqual(expected,app.remaining)
+            finally:finish.set();app.worker.join(5)
+            self.assertEqual(seen,expected)
+            self.assertFalse(app.local_rules.exists())
+            send("최근 결과")
+            self.assertIn("영상 화질 개선",app.shared.snapshot()[-1]["content"])
+            self.assertEqual(app.batch_counts["completed"],4)
+
+    def test_paused_edit_restart(self):
+        app=self.app()
+        app.remaining=["채팅 인식 개선","영상 화질 개선"]
+        app.batch_counts["completed"]=2
+        app.batch_offline=True
+        app.action(dict(action="chat",prompt="대기 4번 먼저"))
+        app.action(dict(action="chat",prompt="작업 추가: 채팅 답변 개선"))
+        other=self.app()
+        self.assertEqual(other.remaining,["영상 화질 개선","채팅 인식 개선","채팅 답변 개선"])
+        self.assertEqual(other.batch_counts["completed"],2)
+        self.assertTrue(other.batch_offline)
+        self.assertFalse(other.busy)
+        self.assertEqual(commands.parse("채팅창에 할수있는 명령 기능 기타 등등 연속개선"),commands.parse("채팅 연속개선"))
+        self.assertIsNone(commands.control("대기 3번 제외하지마"))

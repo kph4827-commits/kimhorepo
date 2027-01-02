@@ -52,5 +52,5 @@ select{font:inherit;font-size:12px;border:1px solid var(--line);color:var(--prim
 .command-choice:hover,.command-choice:focus-visible{background:var(--soft);border-radius:9px}
 #flow-bar{max-width:790px;margin:0 auto 6px;padding:5px 8px 5px 13px;display:flex;gap:8px;align-items:center;justify-content:space-between;border-radius:12px;background:var(--soft);color:var(--primary-dark);font-size:13px}
 #flow-note{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#flow-action{padding:6px 9px}
+#flow-action,#flow-list{padding:6px 9px;flex:none}
 @media(max-width:480px){.composer-footer{gap:5px;flex-wrap:wrap}.composer-footer .outline,.composer-footer .send{padding:7px 8px;font-size:12px}}

@@ -275,6 +275,15 @@ def main():
                 expect(page.locator("#messages .message.assistant").last).to_contain_text("처리 3/3건")
                 assert not unexpected,unexpected
                 assert not errors,errors
+                page.locator("#prompt").fill("")
+                page.locator("#commands-open").click()
+                page.locator("#command-filter").fill("작업 추가")
+                page.locator("#command-filter").press("Enter")
+                expect(page.locator("#prompt")).to_have_value("작업 추가: 영상 화질 개선")
+                page.locator("#prompt").fill("최근 결과")
+                page.locator("#send").click()
+                expect(page.locator("#messages .message.assistant").last).to_contain_text("최신 소스에 이미 반영됨")
+                assert not unexpected and not errors,(unexpected,errors)
                 print("Command menu, three consecutive checks, duplicate prevention and progress report passed",flush=True)
                 page.locator("#quit").click()
                 browser.close()

@@ -9,6 +9,12 @@ CATALOG=[
  ("채팅 연속개선","채팅 인식·맥락·답변 개선"),
  ("영상 연속개선","스토리·보간·카메라·화질 개선"),
  ("연속개선 상태","진행 중인 목표와 남은 목록"),
+ ("작업 목록","현재 작업과 남은 번호 확인"),
+ ("작업 추가: 영상 화질 개선","진행 또는 일시정지 중 뒤에 추가 · 여러 건은 세미콜론으로 구분"),
+ ("대기 3번 먼저","목록 번호를 지정해 우선 처리"),
+ ("대기 3번 제외","목록에서만 제외 · 파일 유지"),
+ ("최근 결과","이번 실행의 최근 처리 결과 5건"),
+ ("실패 내역","실패한 목표 전체 확인"),
  ("연속개선 멈춰","현재 항목을 마친 후 일시정지"),
  ("연속개선 재개","중단 지점부터 이어서 실행"),
  ("실패만 재시도","실패한 항목만 다시 실행"),
@@ -29,8 +35,16 @@ HELP="사용 가능한 명령어\n"+"\n".join(f"{name}  ·  {desc}" for name,des
 def key(text):
     return re.sub(r"\s+","",unicodedata.normalize("NFKC",text).casefold()).removeprefix("/").rstrip("!.~")
 
+LIVE={"guide","report","pause","queue","append","priority","exclude","results","failures"}
+
 def control(text):
     value=key(text)
+    if value in ("작업목록","작업목록보여줘","대기작업","대기작업목록","다음작업","작업순서","queue"):return "queue"
+    if value in ("최근결과","작업결과","개선결과","최근작업결과"):return "results"
+    if value in ("실패목록","실패내역","실패한작업","실패작업목록"):return "failures"
+    if value.startswith(("작업추가:","다음작업추가:")):return "append"
+    move=re.fullmatch(r"대기[0-9]{1,2}번(먼저|우선|제외)(?:해줘|해주세요)?",value)
+    if move:return "exclude" if move[1]=="제외" else "priority"
     if value in ("명령어도움말","사용법","도움말","명령","명령어","명령어목록","명령어보여줘","명령어알려줘","사용가능한명령어","명령목록","help","commands"):
         return "guide"
     if re.fullmatch(r"(?:(?:연속|자동|기능)?개선|작업)?(?:진행상황|진행현황|진행상태|현황|상태|남은작업|남은목록)(?:확인|보여|알려)?(?:해줘|줘)?[?]?",value):
@@ -48,6 +62,8 @@ def parse(text):
     kind=control(text)
     if kind:return kind,""
     value=key(text)
+    if re.fullmatch(r"(?:채팅창|채팅)(?:에|에서)?(?:할수있는)?명령(?:어)?(?:기능)?(?:기타등등)?연속개선(?:실행|시작|해줘)?",value):
+        value="채팅연속개선"
     direct=re.fullmatch(r"/?연속\s*개선\s*[:：]\s*(.+)",text,re.S)
     if direct:
         items=direct[1].strip()
@@ -64,7 +80,7 @@ def parse(text):
     elif category=="채팅":choices=(intent.CHAT,maintenance.RECOGNITION,bulk[1],bulk[4])
     else:choices=basic+("GitHub 소스 병합 · 독립적인 변경 검사 개선",)+bulk[1:]
     n=len(choices) if category or amount=="전체" else len(basic)
-    if amount and amount!="전체":n=int(amount.rstrip("개건회"))
+    if amount and amount!="전체":n=int(amount.rstrip("개건회")) if len(amount)<=4 else 0
     if not 1<=n<=len(choices):
         return "selection_error",f"이 목록에서는 1~{len(choices)}개를 선택하세요. ‘/인식 연속개선 전체’로 먼저 확인할 수 있습니다."
     return "develop","\n".join(choices[:n])

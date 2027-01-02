@@ -83,8 +83,8 @@ function inlineStatus(s){
   const raw=String(s.status||"준비 중").trim();
   const match=raw.match(/^(\d+)\/(\d+) · (.+)$/);
   const stage=match?match[3]:raw;
-  const prefix=match?match[2]+"건 중 "+match[1]+"번째 · ":
-    s.batch_active&&s.remaining?.length?(s.batch.length+s.remaining.length)+"건 중 "+(s.batch.length+1)+"번째 · ":"";
+  const prefix=match&&!s.batch_active?match[2]+"건 중 "+match[1]+"번째 · ":
+    s.batch_active&&s.remaining?.length?(s.completed+s.remaining.length)+"건 중 "+(s.completed+1)+"번째 · ":"";
   const label=stage.replace("공식 문서 및 공개 웹 조사 중","웹 자료 조사 중")
     .replace("관련 라이브러리 선택 및 공식 API 문서 조회 중","공식 문서 확인 중")
     .replace("GitHub 수신 또는 로컬 소스 준비 중","소스 준비 중")
@@ -366,7 +366,7 @@ function showCommands(){
       const item=node("button",undefined,"command-choice");
       item.type="button";
       item.append(node("strong",name),node("span",desc,"small"));
-      item.disabled=!!state?.busy&&!["연속개선 상태","연속개선 멈춰","명령어"].includes(name);
+      item.disabled=!!state?.busy&&!state.live_commands.includes(name);
       item.onclick=()=>{
         const input=$("prompt");
         if(input.value.trim() && input.value.trim()!=="/" && !confirm("현재 입력을 선택한 명령으로 바꿀까요?"))return;
@@ -379,6 +379,17 @@ function showCommands(){
     if(!box.children.length)box.append(node("p","검색 결과가 없습니다.","small"));
   };
   search.oninput=render;
+  dialog.onkeydown=e=>{
+    if(e.isComposing)return;
+    const choices=[...$("command-list").querySelectorAll("button:enabled")];
+    if(!choices.length)return;
+    if(e.key==="Enter"&&e.target===search){e.preventDefault();choices[0].click();}
+    if(["ArrowDown","ArrowUp"].includes(e.key)){
+      e.preventDefault();
+      const next=choices.indexOf(e.target)+(e.key==="ArrowDown"?1:-1);
+      (choices[next]||search).focus();
+    }
+  };
   render();dialog.showModal();search.focus();
 }
 $("commands-open").onclick=showCommands;
@@ -388,6 +399,7 @@ document.addEventListener("keydown",event=>{
   }
 });
 $("commands-close").onclick=()=>$("command-dialog").close();
+$("flow-list").onclick=()=>action({action:"chat",mode:"auto",prompt:"작업 목록"});
 $("flow-action").onclick=()=>action({action:"chat",mode:"auto",prompt:state.batch_active?"연속개선 멈춰":state.remaining.length?"연속개선 재개":"실패만 재시도"});
 async function submitPrompt(){
   const prompt=$("prompt").value.trim();if(!prompt||(state?.busy&&!state?.batch_active)||localAction)return;
