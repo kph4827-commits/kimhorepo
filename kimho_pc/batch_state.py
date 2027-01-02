@@ -2,7 +2,7 @@
 import json,os,uuid
 from pathlib import Path
 
-def load(root,*,tickets=None):
+def load(root,*,tickets=None,progress=None):
     path=Path(root)/"unfinished.json"
     try:
         if path.is_symlink() or path.stat().st_size>160000:raise ValueError()
@@ -11,14 +11,17 @@ def load(root,*,tickets=None):
         if type(offline)!=bool or not all(isinstance(x,list) for x in (remaining,failed)):raise ValueError()
         goals=remaining+failed
         if len(goals)>50 or not all(isinstance(x,str) and x.strip() and "\n" not in x for x in goals) or len("\n".join(goals))>12000:raise ValueError()
-        if tickets is not None and remaining and not offline:
+        if progress is not None and remaining:
+            completed=data.get("completed",0)
+            if type(completed) is int and 0<=completed<=50-len(remaining):progress["completed"]=completed
+        if tickets is not None and (remaining or failed) and not offline:
             pending=data.get("saved",{})
             if isinstance(pending,dict) and len(pending)<=50 and all(isinstance(k,str) and isinstance(v,str) and len(v)==64 for k,v in pending.items()):
                 tickets.update(pending)
         return remaining,failed,offline
     except (OSError,ValueError,KeyError,TypeError):return [],[],False
 
-def write(root,remaining,failed,offline,*,tickets=None):
+def write(root,remaining,failed,offline,*,tickets=None,completed=0):
     path=Path(root)/"unfinished.json"
     if not remaining and not failed:
         path.unlink(missing_ok=True)
@@ -26,7 +29,7 @@ def write(root,remaining,failed,offline,*,tickets=None):
     tmp=path.with_suffix("."+uuid.uuid4().hex+".tmp")
     try:
         with tmp.open("x",encoding="utf8") as f:
-            json.dump(dict(remaining=remaining,failed=failed,offline=offline,saved=tickets if remaining and not offline else {}),f,ensure_ascii=False)
+            json.dump(dict(remaining=remaining,failed=failed,offline=offline,completed=completed,saved=tickets if not offline else {}),f,ensure_ascii=False)
             f.flush();os.fsync(f.fileno())
         os.replace(tmp,path)
     finally:tmp.unlink(missing_ok=True)

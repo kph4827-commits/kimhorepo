@@ -9,6 +9,12 @@
 <script defer src="/app.js"></script>
 </head>
 <body>
+  <dialog id="command-dialog" aria-labelledby="command-title">
+    <div class="button-row"><h2 id="command-title">채팅 명령어</h2><button id="commands-close" class="outline" type="button">닫기</button></div>
+    <p class="small">명령을 선택한 뒤 입력창에서 수정하거나 전송하세요.</p>
+    <input type="search" id="command-filter" placeholder="명령어 검색" aria-label="명령어 검색">
+    <div id="command-list"></div>
+  </dialog>
 <div class="shell">
   <aside class="sidebar" id="sidebar">
     <div class="brand"><img src="/favicon.ico" width="38" height="38" alt=""><div><strong>Kimho AI</strong><small>로컬 AI 스튜디오</small></div></div>
@@ -22,7 +28,7 @@
     </nav>
     <div class="saved-head"><h2>저장한 대화</h2><button id="save-chat" class="icon-button" title="현재 대화 저장">＋</button></div>
     <div id="saved-list" class="saved-list"></div>
-    <div class="sidebar-footer"><span class="dot"></span> <span id="local-label">이 PC 전용</span><small id="version">v0.12.0</small></div>
+    <div class="sidebar-footer"><span class="dot"></span> <span id="local-label">이 PC 전용</span><small id="version">v0.13.0</small></div>
     <button class="quiet wide" id="quit">프로그램 종료</button>
   </aside>
   <main>
@@ -44,7 +50,9 @@
         </div>
         <div id="messages" class="messages"></div><div id="chat-review" class="panel hidden"><strong id="chat-file"></strong><p id="rule-text" class="small"></p><div class="button-row"><button class="primary" id="chat-open-review">수정안 검토</button><button class="outline" id="apply-rule">이 PC 답변에 적용</button></div></div>
       </div>
-      <div class="composer-zone"><div class="composer">
+      <div class="composer-zone">
+        <div id="flow-bar" class="hidden"><span id="flow-note"></span><button id="flow-action" type="button" class="outline">일시정지</button></div>
+        <div class="composer">
         <div class="mode-row" role="group" aria-label="채팅 처리 모드">
           <select id="profile" aria-label="AI 모델"><option value="fast">빠른 0.6B</option><option value="quality">고급 4B</option><option value="large">확장 8B</option><option value="max">최대 32B</option></select>
           <select id="style" aria-label="답변 길이"><option value="normal">기본 답변</option><option value="short">짧게</option><option value="detail">자세히</option></select>
@@ -54,7 +62,7 @@
           <button class="mode" data-mode="develop">기능개선</button>
         </div>
         <textarea id="prompt" maxlength="1000" rows="3" placeholder="메시지를 입력하세요…" aria-label="채팅 입력"></textarea>
-        <div class="composer-footer"><span class="small" id="input-count">0/1000</span><button id="preview-command" class="outline" type="button" title="실행하지 않고 인식 결과와 대상 파일 확인">미리보기</button><button id="send" class="send" aria-label="메시지 보내기">보내기 <span>↑</span></button></div>
+        <div class="composer-footer"><button class="outline" type="button" id="commands-open" title="명령어 검색 (Ctrl + /)" aria-haspopup="dialog">명령어</button><span class="small" id="input-count">0/1000</span><button id="preview-command" class="outline" type="button" title="실행하지 않고 인식 결과와 대상 파일 확인">미리보기</button><button id="send" class="send" aria-label="메시지 보내기">보내기 <span>↑</span></button></div>
       </div><div id="composer-help" class="composer-help">Enter 전송 · Shift+Enter 줄바꿈 · 미리보기 후 “미리보기 2번만 실행해줘”로 선택 실행</div></div>
     </section>
     <section id="page-develop" class="page content-page">

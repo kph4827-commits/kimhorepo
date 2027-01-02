@@ -70,8 +70,10 @@ function updateControls(){
   $("backup-all").disabled=busy||!state?.outbox.length;
   $("bulk-plan").disabled=busy;$("goal-file").disabled=busy;
   $("preview-command").disabled=busy||!$("prompt").value.trim()||$("prompt").value.trim().length>996;
-  $("send").disabled=busy || !$("prompt").value.trim();
-  $("send").textContent=state?.busy?"처리 중…":"보내기 ↑";
+  const running=state?.batch_active&&state?.busy;
+  $("commands-open").disabled=!state||localAction;
+  $("send").disabled=(busy&&!running)||localAction||!$("prompt").value.trim();
+  $("send").textContent=running?"명령 전송":state?.busy?"처리 중…":"보내기 ↑";
   $("start-ai").disabled=busy || !!state?.engine;
   $("start-ai").textContent=state?.engine?"AI 준비 완료":"AI 준비";
   ["failed-goals","batch-preset","local-check","login","local-save","new-chat","save-chat","develop-send","github-connect","github-status","refresh-source","pair-connect","pair-stop","diagnose","update","quit","approve","discard"].forEach(id=>$(id).disabled=busy);
@@ -111,7 +113,7 @@ function message(role,text,cls="",question=""){
   const first=report?text.split("\n")[0].replace("기능개선 실행 결과 · ","기능개선 · "):longList?text.split("\n")[0].slice(0,90)+" …":text;
   box.append(node("div",role==="user"?"나":cls==="error"?"시스템 오류":"Kimho AI","message-name"),node("div",first,"message-body"));
   if(report){
-    const notice=text.split("\n").filter(x=>/^(GitHub |내장 |자체 기능개선 |실패한 목표|남은 목표|이번 작업만|응답 규칙은)/.test(x));
+    const notice=text.split("\n").filter(x=>/^(GitHub |내장 |누적 처리|자체 기능개선 |실패한 목표|남은 목표|이번 작업만|응답 규칙은)/.test(x));
     if(notice.length)box.append(node("div",notice.join(" · "),"small"));
     collapsedText(box,"항목별 결과 보기",text.slice(text.indexOf("\n")+1).trim());
     const open=node("button","기능개선 열기","mode");open.onclick=()=>goPage("develop");box.append(open);
@@ -170,6 +172,11 @@ function draw(s){
   setText("model-info",["large","max"].map(k=>(k==="large"?"8B":"32B")+" · 필요 여유 RAM "+gb(cap[k].minimum)+(cap[k].fits?" · 선택 가능":" · 여유 공간 확인 필요")).join(" / "));
   $("profile").value=s.profile;$("profile").disabled=s.busy;
   const remaining=s.remaining||[], failed=s.failed_goals||[];
+  const active=s.batch_active&&remaining.length>0;
+  hide("flow-bar",!(remaining.length||failed.length));
+  setText("flow-note",(active?(s.paused?"멈춤 요청":"실행 중"):remaining.length?"일시정지":"개선 종료")+" · 처리 "+s.completed+"/"+(s.completed+remaining.length)+" · 실패 "+failed.length+(remaining.length?" · "+remaining[0]:""));
+  setText("flow-action",active?(s.paused?"마무리 중":"일시정지"):remaining.length?"이어서 실행":"실패만 재시도");
+  $("flow-action").disabled=localAction||s.paused||(s.busy&&!active);
   hide("batch-tools",!(s.batch_active||remaining.length||failed.length||s.batch_warning));
   hide("pause-batch",!s.batch_active);$("pause-batch").disabled=!!s.paused;
   setText("pause-batch",s.paused?"중지 요청됨":"현재 항목 후 멈춤");
@@ -226,7 +233,7 @@ function draw(s){
     if(nearBottom||s.pending||s.error)requestAnimationFrame(()=>scroller.scrollTop=scroller.scrollHeight);
   }
   if(s.busy&&$("live-step")){
-    const label=inlineStatus(s);
+    const label=s.paused?"현재 작업을 마치고 멈춥니다":inlineStatus(s);
     if($("live-step").textContent!==label)setText("live-step",label);
     $("live-step").title=s.status;
   }
@@ -345,10 +352,47 @@ $("preview-command").onclick=async()=>{
   input.focus();
   if(input.value.trim()===text)input.select();
 };
+function showCommands(){
+  const dialog=$("command-dialog");
+  if(dialog.open)return;
+  const search=$("command-filter");
+  search.value="";
+  const render=()=>{
+    const box=$("command-list");
+    box.replaceChildren();
+    const folded=value=>value.replace(/\s/g,"").toLowerCase();
+    for(const [name,desc] of state?.commands||[]){
+      if(!folded(name+desc).includes(folded(search.value)))continue;
+      const item=node("button",undefined,"command-choice");
+      item.type="button";
+      item.append(node("strong",name),node("span",desc,"small"));
+      item.disabled=!!state?.busy&&!["연속개선 상태","연속개선 멈춰","명령어"].includes(name);
+      item.onclick=()=>{
+        const input=$("prompt");
+        if(input.value.trim() && input.value.trim()!=="/" && !confirm("현재 입력을 선택한 명령으로 바꿀까요?"))return;
+        dialog.close();
+        setMode("auto");input.value=name;
+        input.dispatchEvent(new Event("input"));input.focus();
+      };
+      box.append(item);
+    }
+    if(!box.children.length)box.append(node("p","검색 결과가 없습니다.","small"));
+  };
+  search.oninput=render;
+  render();dialog.showModal();search.focus();
+}
+$("commands-open").onclick=showCommands;
+document.addEventListener("keydown",event=>{
+  if((event.ctrlKey||event.metaKey)&&event.key==="/"&&!event.isComposing&&state){
+    event.preventDefault();showCommands();
+  }
+});
+$("commands-close").onclick=()=>$("command-dialog").close();
+$("flow-action").onclick=()=>action({action:"chat",mode:"auto",prompt:state.batch_active?"연속개선 멈춰":state.remaining.length?"연속개선 재개":"실패만 재시도"});
 async function submitPrompt(){
-  const prompt=$("prompt").value.trim();if(!prompt||state?.busy||localAction)return;
+  const prompt=$("prompt").value.trim();if(!prompt||(state?.busy&&!state?.batch_active)||localAction)return;
   inFlight=prompt;
-  if(await action({action:"chat",prompt,mode,offline:$("offline").checked,style:$("style").value})){
+  if(await action({action:"chat",prompt,mode:state?.batch_active?"auto":mode,offline:$("offline").checked,style:$("style").value})){
     if($("prompt").value.trim()===prompt && !state?.error)$("prompt").value="";
     setText("input-count",$("prompt").value.length+"/1000");
   }else inFlight="";

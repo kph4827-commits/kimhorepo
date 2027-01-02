@@ -1,7 +1,7 @@
 """Explicit Korean improvement commands, independent of model generation."""
 import re, unicodedata
 from kimho_pc.research import classify,plan_for
-from kimho_pc import maintenance
+from kimho_pc import maintenance,commands
 from kimho_pc.phrasing import normalize_korean,numbered,topics
 
 CHAT="채팅 답변 품질 향상"
@@ -63,6 +63,8 @@ def command(prompt,mode,history):
     if mode in ("chat","auto") and text.startswith("/인식 "):return "inspect",text[4:].strip()
     if mode in ("chat","auto") and (re.search(r"[`“”‘’「」]|[\"']",text) and not text.startswith("/")):
         return "chat",prompt
+    shortcut=commands.parse(text)
+    if shortcut:return shortcut
     normalized=normalize_korean(text)
     switch=compact(normalized)
     if mode in ("auto","chat","develop"):

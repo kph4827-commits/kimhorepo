@@ -42,3 +42,15 @@ select{font:inherit;font-size:12px;border:1px solid var(--line);color:var(--prim
 #delivery{border-left:4px solid #147761}
 #delivery details{cursor:pointer}
 #publish-result{margin:8px 0 0;font-size:.88rem}
+
+#command-dialog{width:min(490px,92vw);max-height:80dvh;border:1px solid var(--line);border-radius:18px;padding:20px;color:var(--ink);box-shadow:0 18px 70px #14353630}
+#command-dialog::backdrop{background:#122f3944}
+#command-dialog h2{font-size:18px;margin:0 auto 0 0}
+#command-filter{width:100%;padding:11px 13px;border:1px solid var(--line);border-radius:10px;background:var(--bg)}
+#command-list{margin-top:12px;max-height:48dvh;overflow:auto}
+.command-choice{border:0;border-bottom:1px solid var(--line);text-align:left;display:grid;gap:4px;padding:11px;width:100%;color:var(--ink);background:var(--paper);white-space:normal}
+.command-choice:hover,.command-choice:focus-visible{background:var(--soft);border-radius:9px}
+#flow-bar{max-width:790px;margin:0 auto 6px;padding:5px 8px 5px 13px;display:flex;gap:8px;align-items:center;justify-content:space-between;border-radius:12px;background:var(--soft);color:var(--primary-dark);font-size:13px}
+#flow-note{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#flow-action{padding:6px 9px}
+@media(max-width:480px){.composer-footer{gap:5px;flex-wrap:wrap}.composer-footer .outline,.composer-footer .send{padding:7px 8px;font-size:12px}}

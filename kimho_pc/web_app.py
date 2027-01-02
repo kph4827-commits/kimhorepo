@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 
 from kimho_pc.runtime import provisioning_lock, LocalRuntime, ENGINE_SIZE, MODEL_SIZE, VC_REDIST_URL
 from kimho_pc.shared import SharedChat, PairingBridge
-from kimho_pc import maintenance
+from kimho_pc import maintenance,commands
 from kimho_pc.conversations import ConversationStore
 from kimho_pc.inference import local_chat,TransportError
 from kimho_pc.research import classify, plan_for, research, source_text, prompt_reference, DOCS
@@ -31,7 +31,7 @@ from kimho_pc.runtime import MODELS,limits,check_capacity
 from kimho_pc.quality import goals_for,STYLES
 from kimho_pc import outbox,review_cache,batch_state,intent,error_log
 from kimho_pc import team,handoff,areas
-VERSION="0.12.0"
+VERSION="0.13.0"
 WEB_ROOT=Path(__file__).resolve().with_name("web")
 MAX_REQUEST=192*1024
 MODES={"auto","chat","web","develop"}
@@ -60,8 +60,9 @@ class BrowserApp:
         self.lock=threading.RLock();self.busy=False;self.status="질문을 보내면 AI가 자동 준비됩니다."
         self.progress=None;self.pending=None;self.error=None;self.sources=[];self.preview=None
         self.workspace=None;self.edit=None;self.approval=None;self.last_sync=None;self.github="연결 전"
+        self.batch_counts={"completed":0}
         self.batch_tickets={}
-        self.remaining,self.failed_goals,self.batch_offline=batch_state.load(self.root,tickets=self.batch_tickets)
+        self.remaining,self.failed_goals,self.batch_offline=batch_state.load(self.root,tickets=self.batch_tickets,progress=self.batch_counts)
         self.batch_active=False;self.pause_requested=False;self.batch_warning=""
         self.sent=outbox.sent_history(self.root);self.saved_changes=outbox.pending(self.root);self.queue=[];self.batch=[];self.profile="fast"
         try:
@@ -96,7 +97,7 @@ class BrowserApp:
 
     def save_batch(self):
         try:
-            batch_state.write(self.root,self.remaining,self.failed_goals,self.batch_offline,tickets=self.batch_tickets)
+            batch_state.write(self.root,self.remaining,self.failed_goals,self.batch_offline,tickets=self.batch_tickets,completed=self.batch_counts["completed"])
             self.batch_warning=""
         except OSError:self.batch_warning="진행 내역 저장 실패 · 디스크와 폴더 권한을 확인하세요."
 
@@ -245,7 +246,7 @@ class BrowserApp:
                     self.reported_videos.add(item.get("id"))
                     self.journal.capture("video",RuntimeError(item.get("error","")))
             capacity={key:limits(self.root/"models",key) for key in ("large","max")}
-            return {"sample_summary":self.health_summary(),"warming":self.warming,"keep_hot":not self.cold_flag.exists(),"health_note":self.health_note,"restarts":self.restarts,"capacity":capacity,"repair":self.repair_flag.exists(),"bundle":self.bundle(self.saved_changes),"active_profile":getattr(self.runtime,"active_profile",None),"reading":self.reading,"watch":self.watch_flag.exists(),"read_notice":self.read_notice,"catalog":self.catalog,"targets":list(areas.TARGETS),"team":self.team_status,"auto_sync":self.sync_flag.exists(),"auto_launch":self.boot_flag.exists(),"bulk":intent.BULK,"journal":self.journal.state(),"auto_develop":self.auto_develop,"direct_answers":self.shared.direct_answers,"sent":list(self.sent),"remaining":list(self.remaining),"batch_active":self.batch_active,"paused":self.pause_requested,
+            return {"commands":commands.CATALOG,"completed":self.batch_counts["completed"],"sample_summary":self.health_summary(),"warming":self.warming,"keep_hot":not self.cold_flag.exists(),"health_note":self.health_note,"restarts":self.restarts,"capacity":capacity,"repair":self.repair_flag.exists(),"bundle":self.bundle(self.saved_changes),"active_profile":getattr(self.runtime,"active_profile",None),"reading":self.reading,"watch":self.watch_flag.exists(),"read_notice":self.read_notice,"catalog":self.catalog,"targets":list(areas.TARGETS),"team":self.team_status,"auto_sync":self.sync_flag.exists(),"auto_launch":self.boot_flag.exists(),"bulk":intent.BULK,"journal":self.journal.state(),"auto_develop":self.auto_develop,"direct_answers":self.shared.direct_answers,"sent":list(self.sent),"remaining":list(self.remaining),"batch_active":self.batch_active,"paused":self.pause_requested,
                     "batch_offline":self.batch_offline,"batch_warning":self.batch_warning,"failed_goals":list(self.failed_goals),"outbox":self.saved_changes,"version":VERSION,"profile":self.profile,"batch":list(self.batch),"waiting":len(self.queue),"busy":self.busy,"status":self.status,"progress":self.progress,
                     "pending":self.pending,"error":self.error,"engine":self.runtime.is_alive(),
                     "history":self.shared.snapshot(),"sources":list(self.sources),
@@ -274,17 +275,52 @@ class BrowserApp:
     def add_exchange(self,prompt,answer):
         self.shared.append_tool_exchange(prompt if len(prompt)<=1000 else prompt[:900]+"\n… 대용량 개선 목록 생략",answer[:16000])
 
+    def batch_report(self):
+        state=("멈춤 요청됨" if self.pause_requested else "진행 중") if self.batch_active else ("일시정지" if self.remaining else "대기")
+        count=self.batch_counts["completed"]
+        report=f"연속개선 {state} · 처리 {count}/{count+len(self.remaining)}건 · 실패 {len(self.failed_goals)}건"
+        if self.remaining:
+            report+="\n"+("현재" if self.batch_active else "다음")+" · "+self.remaining[0]
+            report+="".join("\n대기 · "+task for task in self.remaining[1:6])
+            if len(self.remaining)>6:report+=f"\n외 {len(self.remaining)-6}건"
+        if not self.remaining and not self.failed_goals and self.batch:
+            report+="\n최근 처리 · "+" / ".join(x.split(" · ")[0].split("\n")[0] for x in self.batch[-3:])
+        if self.failed_goals:report+="\n실패 · "+" / ".join(self.failed_goals[:5])
+        return report
+
     def chat(self,prompt,mode,consent,download,style="normal",offline=False):
         if style not in STYLES:raise RequestError("답변 설정 오류")
         limit=12000 if mode=="develop" else 1000
         if not isinstance(prompt,str) or not 1<=len(prompt.strip())<=limit:raise RequestError(f"입력 범위는 1~{limit}자입니다.")
         prompt=prompt.strip()
         if mode not in MODES:raise RequestError("지원하지 않는 채팅 모드")
+        control=commands.control(prompt) if mode!="web" else None
+        if self.busy and not (self.batch_active and control in ("guide","report","pause")):
+            raise RequestError("현재 작업 중입니다. 연속개선 중에는 상태 조회와 일시정지가 가능합니다.",409)
+        if control in ("guide","report","pause"):
+            if not self.busy:self.error=None
+            if control=="pause":
+                if self.batch_active and self.remaining:
+                    self.pause_requested=True
+                    reply="현재 항목을 마친 뒤 멈춥니다. ‘연속개선 재개’로 이어서 실행하세요."
+                else:reply="진행 중인 개선 항목이 없습니다."
+            else:reply=commands.HELP if control=="guide" else self.batch_report()
+            self.add_exchange(prompt,reply)
+            if not self.busy:self.set_status("명령어 안내" if control=="guide" else "연속개선 상태 확인")
+            return
         def recognize(text,choice):
             if self.local_rules.exists() and choice in ("auto","chat") and not text.startswith("/"):
                 text=re.sub(r"기능개션|기능계선|기능개산|기능개선좀요","기능개선",text)
             return intent.command(text,choice,self.shared.snapshot())
         detected,goal=recognize(prompt,mode)
+        retry_failed=detected=="retry"
+        if detected in ("resume","retry"):
+            if retry_failed and self.remaining:raise RequestError("남은 작업을 먼저 재개하세요.",409)
+            targets=self.failed_goals if retry_failed else self.remaining
+            if not targets:
+                self.add_exchange(prompt,"다시 실행할 실패 항목이 없습니다." if retry_failed else "이어갈 작업이 없습니다. ‘연속개선 시작’으로 새 목록을 실행하세요.")
+                return
+            detected="develop";goal="\n".join(targets);offline=self.batch_offline
         if detected in ("self_on","self_off","self_status"):
             if detected!="self_status":
                 self.dispatch({"action":"auto-develop","enabled":detected=="self_on"})
@@ -298,7 +334,7 @@ class BrowserApp:
         if detected=="inspect":
             if not goal:raise RequestError("확인할 문장을 입력해 주세요.")
             kind,value=recognize(goal,"auto")
-            labels={"self_on":"자체 기능개선 켜기","self_off":"자체 기능개선 끄기","self_status":"자체 기능개선 상태","develop":"기능개선","web":"웹 조사","publish_queue":"병합·푸시 확인","queue_status":"전송 대기 조회","engine_status":"엔진 점검","recover_engine":"엔진 재시작","github_connect":"GitHub 연결","github_status":"GitHub 상태","chat":"일반 대화"}
+            labels={"guide":"명령어 안내","resume":"남은 작업 재개","pause":"일시정지","report":"진행 상황","retry":"실패만 재시도","self_on":"자체 기능개선 켜기","self_off":"자체 기능개선 끄기","self_status":"자체 기능개선 상태","develop":"기능개선","web":"웹 조사","publish_queue":"병합·푸시 확인","queue_status":"전송 대기 조회","engine_status":"엔진 점검","recover_engine":"엔진 재시작","github_connect":"GitHub 연결","github_status":"GitHub 상태","chat":"일반 대화"}
             result="인식 결과 · "+labels.get(kind,"미리보기")+" (실행 안 함)"
             if kind=="develop":
                 result+="\n"+"\n".join(f"{i}. {task} → {plan.relative}" for i,(task,plan) in enumerate(goals_for(value),1))
@@ -384,23 +420,27 @@ class BrowserApp:
                 self.set_status("공개 웹 조회 완료")
             elif detected=="develop":
                 results=[];saved_count=0;reused=0;live_applied=False
-                if not self.remaining or not automatic or offline or not self.sync_flag.exists():self.batch_tickets.clear()
+                if (not self.remaining and not retry_failed) or not automatic or offline or not self.sync_flag.exists():self.batch_tickets.clear()
                 sync_rows=team.resumed_rows(self.root,self.batch_tickets)
                 port=None
                 if not automatic and plans[0][0] not in (intent.CHAT,*maintenance.GOALS):
                     port=self.ensure_runtime(offline=True) if offline else self.ensure_runtime()
                 with self.lock:
                     self.batch=[];self.batch_active=True
-                    if not self.remaining:self.failed_goals=[]
+                    if not self.remaining:
+                        self.failed_goals=[]
+                        self.batch_counts["completed"]=0
+                    offset=self.batch_counts["completed"]
                     self.remaining=[x[0] for x in plans]
                     self.batch_offline=offline
                     self.save_batch()
                 # Online tasks read the current shared branch before each change.
                 source_batch=team.Sources() if not offline else outbox.BatchSource(offline)
+                total=offset+len(plans)
                 for index,(task,plan) in enumerate(plans,1):
                     with self.lock:
                         if self.pause_requested:break
-                    def progress(label):self.set_status(f"{index}/{len(plans)} · {label}",round((index-1)*100/len(plans)))
+                    def progress(label):self.set_status(f"{index+offset}/{total} · {label}",round((index+offset-1)*100/total))
                     try:
                         if task not in (intent.CHAT,*maintenance.GOALS) and (index>1 or port is None):
                             port=self.ensure_runtime(offline=True) if offline else self.ensure_runtime()
@@ -419,7 +459,7 @@ class BrowserApp:
                             reused+=1
                             results.append(f"{index}. {task} · {plan.relative} · 최신 소스에 이미 반영됨")
                             with self.lock:
-                                self.batch=list(results);self.remaining.pop(0);self.save_batch()
+                                self.batch=list(results);self.remaining.pop(0);self.batch_counts["completed"]+=1;self.save_batch()
                             continue
                         if not draft.valid:raise ValueError(draft.error or "검증 실패")
                         edit=automatic_candidate(draft.workspace.root,*draft.target,draft.replacement)
@@ -462,7 +502,7 @@ class BrowserApp:
                         result=f"{index}. {task}\n개선안 생성 실패 · {str(exc)[:350]}"
                     results.append(result)
                     with self.lock:
-                        self.batch=list(results);self.remaining.pop(0);self.save_batch()
+                        self.batch=list(results);self.remaining.pop(0);self.batch_counts["completed"]+=1;self.save_batch()
                 summary=f"기능개선 실행 결과 · 수정안 {int(bool(self.approval))+len(self.queue)}건 · 이번 실패 {sum('개선안 생성 실패' in x for x in results)}건\n\n"+"\n\n".join(results)
                 if automatic:
                     summary=f"기능개선 실행 결과 · 로컬 저장 {saved_count}건 · 중복 {reused}건 · 실패 {sum('개선안 생성 실패' in x for x in results)}건\n\n"+"\n\n".join(results)
@@ -479,7 +519,9 @@ class BrowserApp:
                     else:summary+="\n이번 작업은 자동 전송하지 않았습니다. 기능개선 → 업로드 대기에서 확인하세요."
                 if "예약" in prompt:summary+="\n이번 작업만 실행했습니다. 반복 예약은 시작하지 않았습니다."
                 if not automatic and self.approval and self.preview["goal"]==intent.CHAT:summary+="\n응답 규칙은 ‘이 PC 답변에 적용’으로 다음 질문부터 사용할 수 있습니다. 소스 승인은 별도입니다."
-                if self.remaining:summary+=f"\n남은 목표 {len(self.remaining)}건 · 검토 후 기능개선에서 이어서 실행하세요."
+                if offset:summary+=f"\n누적 처리 {self.batch_counts['completed']}/{total}건 · 누적 실패 {len(self.failed_goals)}건"
+                if self.remaining:summary+=f"\n남은 목표 {len(self.remaining)}건 · ‘연속개선 재개’로 이어서 실행하세요."
+                elif self.failed_goals:summary+="\n‘실패만 재시도’로 실패 항목만 실행할 수 있습니다."
                 if self.approval and not automatic:summary+="\n\n기능개선 · GitHub에서 변경을 순서대로 검토하세요. 전체 병합 버튼으로 한 번에 전송할 수 있습니다."
                 if len(summary)>15000:summary=summary[:14500]+"\n… 전체 결과는 기능개선 메뉴에서 확인하세요."
                 self.add_exchange(prompt,summary)
@@ -726,7 +768,7 @@ class BrowserApp:
             self.next_poll=0
             if action=="auto-sync" and not enabled:
                 self.batch_tickets.clear()
-                if self.remaining:self.save_batch()
+                if self.remaining or self.failed_goals:self.save_batch()
                 for row in outbox.pending(self.root):
                     if row.pop("sync_ticket",None):outbox.persist(outbox.path_for(self.root,row["id"]),row)
             self.team_status="공유 소스 확인 대기" if self.sync_flag.exists() else "자동 전송 꺼짐"
@@ -771,6 +813,7 @@ class BrowserApp:
         if action=="clear-batch":
             if self.busy or body.get("confirmed") is not True:raise RequestError("목록 삭제 확인 필요",409)
             batch_state.write(self.root,[],[],False)
+            self.batch_counts["completed"]=0
             self.failed_goals=[];self.remaining=[];self.batch_tickets.clear();self.batch_warning=""
             self.status="미완료 목록만 비웠습니다. 검토 중인 수정안과 로컬 저장본은 유지됩니다."
             return

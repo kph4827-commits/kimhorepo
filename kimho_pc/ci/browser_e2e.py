@@ -262,6 +262,20 @@ def main():
                 expect(page.locator("#messages .message.assistant").last).to_contain_text("web_app.py")
                 assert not unexpected,unexpected
                 print("Offline self-improvement checked three tasks and saved validated patches",flush=True)
+                page.locator("#prompt").fill("")
+                page.locator("#commands-open").click()
+                page.locator("#command-filter").fill("연속개선 시작")
+                page.locator("#command-list button").click()
+                expect(page.locator("#prompt")).to_have_value("연속개선 시작")
+                page.locator("#send").click()
+                expect(page.locator("#messages .message.user").last).to_contain_text("연속개선 시작")
+                expect(page.locator("#status-text")).to_contain_text("중복 3건",timeout=90000)
+                page.locator("#prompt").fill("연속개선 상태")
+                page.locator("#send").click()
+                expect(page.locator("#messages .message.assistant").last).to_contain_text("처리 3/3건")
+                assert not unexpected,unexpected
+                assert not errors,errors
+                print("Command menu, three consecutive checks, duplicate prevention and progress report passed",flush=True)
                 page.locator("#quit").click()
                 browser.close()
             process.wait(timeout=20)
