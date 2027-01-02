@@ -1,6 +1,7 @@
 """Actual packaged browser dashboard test using Chromium and a real local model."""
 from __future__ import annotations
 import os
+import json
 import re
 import subprocess
 import sys
@@ -305,6 +306,13 @@ def main():
                 expect(page.locator("#dash-rows tr")).to_have_count(1)
                 page.locator("#dash-reset").click()
                 expect(page.locator("#dash-rows tr")).to_have_count(3)
+                expect(page.locator("#dash-offline")).to_be_checked()
+                expect(page.locator("#dash-push")).to_be_disabled()
+                page.locator("#dash-offline").uncheck()
+                expect(page.locator("#dash-push")).to_be_enabled()
+                page.locator("#dash-offline").check()
+                report=json.loads((app_root/"last-run.json").read_text(encoding="utf8"))
+                assert report["completed"]==3 and len(report["rows"])==3,report
                 page.locator("#dash-chat").click()
                 assert not errors,errors
                 print("Command menu, three consecutive checks, duplicate prevention and progress report passed",flush=True)

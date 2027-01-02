@@ -124,3 +124,18 @@ class CommandCenter(unittest.TestCase):
         self.assertFalse(other.busy)
         self.assertEqual(commands.parse("채팅창에 할수있는 명령 기능 기타 등등 연속개선"),commands.parse("채팅 연속개선"))
         self.assertIsNone(commands.control("대기 3번 제외하지마"))
+
+    def test_completed_report_restored_and_cleared(self):
+        app=self.app()
+        with patch("kimho_pc.web_app.make_draft",return_value=Draft(Research(()),already_applied=True)):
+            app.action(dict(action="chat",prompt="연속개선 시작",offline=True))
+            app.worker.join(5)
+        self.assertFalse((self.root/"unfinished.json").exists())
+        other=self.app()
+        self.assertEqual(other.state()["completed"],3)
+        self.assertEqual(other.state()["run_rows"],app.state()["run_rows"])
+        self.assertEqual(other.batch,app.batch)
+        other.action(dict(action="clear-batch",confirmed=True))
+        third=self.app()
+        self.assertEqual(third.state()["completed"],0)
+        self.assertFalse(third.state()["run_rows"])

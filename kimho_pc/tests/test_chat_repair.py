@@ -4,7 +4,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock,patch
 from kimho_pc.inference import local_chat, ChatError,answer_text
 from kimho_pc.shared import SharedChat
 from kimho_pc.runtime import stage_crt, CRT_REQUIRED
@@ -46,3 +46,24 @@ class ChatRepairTests(unittest.TestCase):
         self.assertEqual(classify("웹에서 파이썬 찾아줘"),("web","파이썬"))
 
 if __name__=="__main__":unittest.main()
+
+class BoundedQuality(unittest.TestCase):
+    def test_repeat_twice_yields_honest_recovery(self):
+        relay=Mock(return_value={"choices":[{"message":{"content":"네, 기능 개선할 수 있습니다."}}]})
+        chat=SharedChat(relay)
+        chat.request({"messages":[{"role":"user","content":"채팅 개선 설명"}]},1234)
+        self.assertEqual(relay.call_count,2)
+        self.assertIn("아직 새 수정안을 실행하지 않았습니다",chat.snapshot()[-1]["content"])
+    def test_model_timeout_uses_active_profile(self):
+        from kimho_pc.web_app import BrowserApp
+        with tempfile.TemporaryDirectory() as d:
+            app=BrowserApp(d)
+            try:
+                app.profile="max";app.runtime.active_profile="fast"
+                with patch("kimho_pc.web_app.local_chat") as chat:
+                    app.model_chat({},1234)
+                    self.assertEqual(chat.call_args.kwargs["timeout"],300)
+                    app.runtime.active_profile="max"
+                    app.model_chat({},1234)
+                    self.assertEqual(chat.call_args.kwargs["timeout"],900)
+            finally:app.close()

@@ -89,17 +89,25 @@ def path_for(root,ident):
 
 def persist(folder,record):
     tmp=folder/("record-"+uuid.uuid4().hex+".tmp")
-    tmp.write_text(json.dumps(record,ensure_ascii=False),encoding="utf8")
-    os.replace(tmp,folder/"record.json")
+    try:
+        with tmp.open("x",encoding="utf8") as f:
+            json.dump(record,f,ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp,folder/"record.json")
+    finally:tmp.unlink(missing_ok=True)
 
-def pending(root):
+def records(root):
     rows=[]
     for f in sorted((Path(root)/"outbox").glob("*/record.json"),reverse=True):
         try:
             item=json.loads(f.read_text(encoding="utf8"))
-            if item["state"] in ("patch","commit") and item["id"]==f.parent.name and item["file"] in ALLOWED_FILES and isinstance(item["diff"],str):rows.append(item)
+            if item["state"] in ("patch","commit","sent") and item["id"]==f.parent.name and item["file"] in ALLOWED_FILES and isinstance(item["diff"],str):rows.append(item)
         except (ValueError,OSError,KeyError,TypeError):continue
     return rows
+
+def pending(root):
+    return [r for r in records(root) if r["state"]!="sent"]
 
 def duplicate(root,w,edit):
     for row in pending(root):

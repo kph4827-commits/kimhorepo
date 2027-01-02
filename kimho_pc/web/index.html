@@ -29,7 +29,7 @@
     </nav>
     <div class="saved-head"><h2>저장한 대화</h2><button id="save-chat" class="icon-button" title="현재 대화 저장">＋</button></div>
     <div id="saved-list" class="saved-list"></div>
-    <div class="sidebar-footer"><span class="dot"></span> <span id="local-label">이 PC 전용</span><small id="version">v0.17.0</small></div>
+    <div class="sidebar-footer"><span class="dot"></span> <span id="local-label">이 PC 전용</span><small id="version">v0.18.0</small></div>
     <button class="quiet wide" id="quit">프로그램 종료</button>
   </aside>
   <main>
@@ -62,7 +62,13 @@
           <button class="outline" id="dash-preview">계획 확인</button>
           <button class="primary" id="dash-go">실행 시작</button>
         </div>
+        <label class="dash-offline"><input type="checkbox" id="dash-offline"> 로컬 전용</label>
         <p class="small" id="dash-mode"></p>
+      </section>
+      <section class="panel dash-sync">
+        <div class="dash-head"><h2>GitHub 연결</h2><div class="button-row"><button id="dash-refresh-git" class="outline">연결 상태</button><button id="dash-push" class="primary">전체 병합 후 푸시</button></div></div>
+        <div class="dash-source"><span id="dash-source"></span><span id="dash-sync-mode"></span></div>
+        <p id="dash-sync-status" class="small"></p>
       </section>
       <section class="panel dash-log">
         <div class="dash-head"><h2>처리 결과</h2><button id="dash-git" class="outline">GitHub · 업로드 대기</button></div>
@@ -72,6 +78,7 @@
           <button id="dash-retry" class="outline" type="button">실패만 재시도</button>
         </div>
         <div class="dash-scroll"><table><thead><tr><th>작업 / 파일</th><th>상태</th><th>처리 내용</th><th>시각</th></tr></thead><tbody id="dash-rows"></tbody></table></div>
+        <p id="dash-saved" class="small">최근 작업 결과는 이 PC에 저장됩니다.</p>
         <p id="dash-empty" class="small">실행할 작업을 선택하면 여기에 결과가 표시됩니다.</p>
       </section>
     </section>

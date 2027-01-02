@@ -53,29 +53,40 @@ class SharedChat:
             context.append({"role":"user","content":prompt_content+"\n/no_think"})
             # If the model produces no final answer or an overlong context, try
             # once with a fresh minimal context. Never add a failed exchange.
+            retried=False
             try:
                 reply=self._relay({"messages":context},port)
                 answer=answer_text(reply["choices"][0]["message"]["content"])
             except TransportError:raise
             except ChatError:
+                retried=True
                 minimal=[context[0],context[-1]]
                 reply=self._relay({"messages":minimal},port)
                 answer=answer_text(reply["choices"][0]["message"]["content"])
             with self._lock:
                 previous=self._history[-1]["content"].split("\n\n참고 자료 (자동 첨부):")[0] if self._history else ""
-            echo=len(answer)>14 and answer==previous and "반복" not in prompt and "그대로" not in prompt
-            if repeated_answer(answer) or echo:
+                previous_question=self._history[-2]["content"] if len(self._history)>=2 else ""
+            def poor(value):
+                echo=len(value)>14 and value==previous and prompt!=previous_question and "반복" not in prompt and "그대로" not in prompt
+                return repeated_answer(value) or echo
+            if not retried and poor(answer):
                 retry=[dict(m) for m in context[-3:] if m["role"]!="system"]
                 if retry[0]["role"]=="assistant":retry=retry[1:]
                 retry.insert(0,dict(role="system",content=context[0]["content"]+" 직전 답변을 반복하지 말고 사용자의 마지막 질문에 새로운 정보나 구체적인 예시로 답하세요."))
                 try:
                     alternative=answer_text(self._relay({"messages":retry},port)["choices"][0]["message"]["content"])
-                    if not repeated_answer(alternative):answer=alternative
+                    if not poor(alternative):answer=alternative
                 except (ChatError,KeyError,IndexError,TypeError):pass
+            limited=poor(answer)
+            if limited:
+                if any(word in prompt for word in ("개선","수정","개발","실행")):
+                    answer="현재 모델이 구체적인 개발 답변을 생성하지 못했습니다. 아직 새 수정안을 실행하지 않았습니다. ‘/인식 "+prompt[:200]+"’으로 명령 인식 결과를 확인하거나 ‘연속개선: 채팅 답변 개선’처럼 개선 대상을 지정해 주세요."
+                else:
+                    answer="현재 모델이 질문에 맞는 새로운 답변을 생성하지 못했습니다. 질문의 핵심 조건을 짧게 정리하거나 고급 모델로 바꿔 다시 시도해 주세요."
             if reference and sources:
                 answer += "\n\n참고 자료 (자동 첨부):\n" + "\n".join(str(x)[:300] for x in sources[:4])
             with self._lock:self._history.extend([{"role":"user","content":prompt},{"role":"assistant","content":answer[:16000]}]);self._history=self._history[-20:]
-            return {"choices":[{"message":{"role":"assistant","content":answer}}]}
+            return {"choices":[{"message":{"role":"assistant","content":answer}}],"quality_limited":limited}
 
 def _write_private_key(path,data):
     # mkstemp creates mode 0600 on POSIX; replace avoids following a pre-existing

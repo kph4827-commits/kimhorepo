@@ -31,7 +31,7 @@ from kimho_pc.runtime import MODELS,limits,check_capacity
 from kimho_pc.quality import goals_for,STYLES
 from kimho_pc import outbox,review_cache,batch_state,intent,error_log
 from kimho_pc import team,handoff,areas
-VERSION="0.17.0"
+VERSION="0.18.0"
 WEB_ROOT=Path(__file__).resolve().with_name("web")
 MAX_REQUEST=192*1024
 MODES={"auto","chat","web","develop"}
@@ -46,7 +46,7 @@ class BrowserApp:
         self.journal=error_log.Journal(self.root,VERSION)
         self.reported_videos=set();self.browser_error_at=None
         self.runtime=runtime or LocalRuntime(self.root/"models")
-        self.shared=shared or SharedChat();self.render=renderer or RenderQueue(self.root/"renders")
+        self.shared=shared or SharedChat(self.model_chat);self.render=renderer or RenderQueue(self.root/"renders")
         self.repair_flag=self.root/"repair-before-send.enabled"
         self.no_repair=self.root/"automatic-repair.disabled"
         self.sync_flag=self.root/"auto-sync.enabled"
@@ -67,6 +67,7 @@ class BrowserApp:
         self.remaining,self.failed_goals,self.batch_offline=batch_state.load(self.root,tickets=self.batch_tickets,progress=self.batch_counts)
         self.batch_active=False;self.pause_requested=False;self.batch_warning=""
         self.sent=outbox.sent_history(self.root);self.saved_changes=outbox.pending(self.root);self.queue=[];self.batch=[];self.profile="fast"
+        self.run_rows,self.batch=batch_state.load_report(self.root,self.remaining,self.failed_goals,self.batch_counts)
         try:
             saved=(self.root/"model-profile.txt").read_text(encoding="ascii").strip()
             if saved in MODELS:self.profile=saved
@@ -79,7 +80,7 @@ class BrowserApp:
         self.warming=False;self.next_health=0;self.failures=0;self.restarts=0
         self.health_note="자동 점검 대기"
         self.samples=0;self.successes=0
-        self.request_count=0;self.request_ok=0;self.request_recovered=0;self.last_latency=None
+        self.request_count=0;self.request_ok=0;self.request_limited=0;self.request_recovered=0;self.last_latency=None
         try:
             cached=(self.root/"last-github-sync.txt").read_text(encoding="ascii").strip()
             if SHA.fullmatch(cached):self.last_sync=cached
@@ -100,6 +101,7 @@ class BrowserApp:
     def save_batch(self):
         try:
             batch_state.write(self.root,self.remaining,self.failed_goals,self.batch_offline,tickets=self.batch_tickets,completed=self.batch_counts["completed"])
+            batch_state.save_report(self.root,self.remaining,self.failed_goals,self.batch_counts["completed"],self.run_rows,self.batch)
             self.batch_warning=""
         except OSError:self.batch_warning="진행 내역 저장 실패 · 디스크와 폴더 권한을 확인하세요."
 
@@ -155,7 +157,8 @@ class BrowserApp:
         self.request_count+=1
         try:
             result=self._infer_once_or_recover(request,body,port,**kwargs)
-            self.request_ok+=1
+            if isinstance(result,dict) and result.get("quality_limited") is True:self.request_limited+=1
+            else:self.request_ok+=1
             self.request_recovered+=int(self.restarts>previous)
             return result
         finally:self.last_latency=round(time.monotonic()-started,1)
@@ -170,7 +173,7 @@ class BrowserApp:
             self.journal.capture("engine",exc)
             self.set_status("AI 응답 중단 · 저장한 모델로 복구 후 한 번 재시도")
             current=self.runtime.port
-            if (isinstance(exc,TransportError) and getattr(exc.__cause__,"code",None)==503
+            if (isinstance(exc,TransportError) and getattr(exc.__cause__,"code",None) in (429,503)
                     and current==port and current):
                 self.set_status("AI 준비 상태 재확인 중…")
                 for delay in (.25,.5,1):
@@ -184,15 +187,22 @@ class BrowserApp:
                 current=self.ensure_runtime(offline=True,force=True)
             return request(body,current,**kwargs)
 
+    def model_chat(self,body,port):
+        # Larger CPU-only models need a longer response window; keep fast model
+        # requests bounded and honor the model actually running after fallback.
+        profile=getattr(self.runtime,"active_profile",None) or self.profile
+        timeout={"fast":300,"quality":480,"large":720,"max":900}.get(profile,300)
+        return local_chat(body,port,timeout=timeout)
+
     def code_relay(self,body,port):
         if self.runtime.is_alive() and self.runtime.port:port=self.runtime.port
-        return self.infer(local_chat,body,port)
+        return self.infer(self.model_chat,body,port)
 
     def health_summary(self):
         idle=f"대기 점검 {self.successes}/{self.samples}회" if self.samples else "대기 점검 전"
         if not self.request_count:return idle+" · AI 요청 전"
         return (f"실제 요청 성공 {self.request_ok}/{self.request_count}회 ({100*self.request_ok/self.request_count:.1f}%)"
-                f" · 복구 성공 {self.request_recovered}회 · 최근 처리 {self.last_latency if self.last_latency is not None else '진행 중'}초 · "+idle)
+                f" · 답변 보완 필요 {self.request_limited}회 · 복구 성공 {self.request_recovered}회 · 최근 처리 {self.last_latency if self.last_latency is not None else '진행 중'}초 · "+idle)
 
     def tick_engine(self):
         if (self.busy or self.warming or self.quit.is_set() or self.pair_info or
@@ -301,7 +311,7 @@ class BrowserApp:
         with self.lock:
             self.run_rows.append(dict(task=task,file=plan.relative,status=status,note=note,time=time.strftime("%H:%M:%S")))
             if status=="실패":self.failed_goals.append(task)
-            self.batch=list(results)
+            self.batch=(self.batch+[results[-1]])[-50:]
             self.remaining.pop(0)
             self.batch_counts["completed"]+=1
             self.save_batch()
@@ -357,7 +367,10 @@ class BrowserApp:
             try:batch_state.write(self.root,queue,self.failed_goals,self.batch_offline,tickets=self.batch_tickets,completed=done)
             except OSError as e:raise RequestError("목록 저장 실패 · 기존 순서를 유지했습니다.",409) from e
             self.remaining=queue
-            self.batch_warning=""
+            try:
+                batch_state.save_report(self.root,self.remaining,self.failed_goals,done,self.run_rows,self.batch)
+                self.batch_warning=""
+            except OSError:self.batch_warning="결과표 저장 실패 · 작업 목록은 저장했습니다."
         rows=[f"{done+i+1}번 {'진행 중' if i<protected else '대기'} · {task}" for i,task in enumerate(queue)]
         return message+"\n"+"\n".join(rows)
 
@@ -508,8 +521,9 @@ class BrowserApp:
                 if not automatic and plans[0][0] not in (intent.CHAT,*maintenance.GOALS):
                     port=self.ensure_runtime(offline=True) if offline else self.ensure_runtime()
                 with self.lock:
-                    self.batch=[];self.batch_active=True
+                    self.batch_active=True
                     if not self.remaining:
+                        self.batch=[]
                         self.run_rows=[]
                         self.failed_goals=[]
                         self.batch_counts["completed"]=0
@@ -690,6 +704,14 @@ class BrowserApp:
                 pending={r["id"]:r for r in outbox.pending(self.root)}
                 if any(r["id"] not in pending or team.fingerprint(pending[r["id"]])!=team.fingerprint(r) for r in rows):
                     raise team.Conflict("다른 창에서 대기 목록 변경 · 다시 확인하세요.")
+                rows=[pending[r["id"]] for r in rows]
+                existing_group={r.get("sync_group") for r in rows}
+                intact=len(existing_group)==1 and None not in existing_group and all(r.get("sync_ticket")==team.fingerprint(r) for r in rows)
+                if self.sync_flag.exists() and not intact:
+                    group=secrets.token_hex(12)
+                    for index,r in enumerate(rows):
+                        r.update(sync_group=group,sync_size=len(rows),sync_index=index,sync_ticket=team.fingerprint(r))
+                        outbox.persist(outbox.path_for(self.root,r["id"]),r)
                 automatic_repair=self.auto_develop and not self.no_repair.exists() and all(r.get("automatic") is True for r in rows)
                 repair=self.repair_change if self.repair_flag.exists() or automatic_repair else None
                 sha,changed=team.send(self.root,rows,failed,repair=repair,progress=self.set_status)
@@ -714,7 +736,8 @@ class BrowserApp:
             blocked=getattr(exc,"revision",None)
             if blocked and self.sync_flag.exists():
                 reason+=" · 새 원격 커밋에서 재검사"
-            for sync_index,row in enumerate(rows):
+            unsent=[r for r in rows if r.get("state")!="sent"]
+            for sync_index,row in enumerate(unsent):
                 folder=outbox.path_for(self.root,row["id"])
                 if row.get("state")!="sent" and self.sync_flag.exists():
                     if isinstance(exc,(RuntimeError,OSError,team.RevisionConflict)):
@@ -725,11 +748,11 @@ class BrowserApp:
                         else:
                             row.pop("blocked_at",None)
                             row["network_failures"]=row.get("network_failures",0)+1
-                        row["sync_ticket"]=team.fingerprint(row);row["sync_group"]=retry_key;row["sync_size"]=len(rows)
+                        row["sync_ticket"]=team.fingerprint(row);row["sync_group"]=retry_key;row["sync_size"]=len(unsent)
                     else:row.pop("sync_ticket",None)
                     if any(x["id"]==row["id"] and team.fingerprint(x)==team.fingerprint(row) for x in outbox.pending(self.root)):outbox.persist(folder,row)
                 outbox.note_failure(self.root,row["id"],reason)
-            self.team_status=self.github="GitHub 전송 보류 · "+reason
+            self.team_status=self.github=("GitHub 반영 확인 · 로컬 후처리 오류 · " if not unsent else "GitHub 전송 보류 · ")+reason
         self.sent=outbox.sent_history(self.root);self.saved_changes=outbox.pending(self.root)
         self.next_poll=time.monotonic()+75
         return self.team_status
@@ -914,6 +937,7 @@ class BrowserApp:
             self.pause_requested=True;return
         if action=="clear-batch":
             if self.busy or body.get("confirmed") is not True:raise RequestError("목록 삭제 확인 필요",409)
+            (self.root/"last-run.json").unlink(missing_ok=True)
             batch_state.write(self.root,[],[],False)
             self.batch_counts["completed"]=0
             self.run_rows=[];self.failed_goals=[];self.remaining=[];self.batch_tickets.clear();self.batch_warning=""

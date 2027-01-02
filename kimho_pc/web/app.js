@@ -161,6 +161,15 @@ for(const b of document.querySelectorAll(".metrics button"))b.onclick=()=>filter
 $("dash-find").oninput=()=>filterResults(resultFilter);
 $("dash-reset").onclick=()=>{$("dash-find").value="";filterResults("total");};
 $("dash-retry").onclick=()=>action({action:"chat",prompt:"실패만 재시도",mode:"auto"});
+$("dash-offline").onchange=()=>{
+  $("offline").checked=$("dash-offline").checked;
+  $("offline").dispatchEvent(new Event("change"));
+  if(state)drawDashboard(state);
+};
+$("dash-refresh-git").onclick=async()=>{
+  if(await action({action:"chat",mode:"auto",prompt:"GitHub 상태",offline:$("offline").checked}))goPage("chat");
+};
+$("dash-push").onclick=()=>action({action:"chat",mode:"auto",prompt:"전체 병합 후 푸시",offline:$("offline").checked});
 $("dash-optimize").onclick=()=>action({action:"chat",prompt:"자체개선 최적화",mode:"auto"});
 function drawDashboard(s){
   const running=Number(s.batch_active && s.remaining.length>0);
@@ -178,6 +187,14 @@ function drawDashboard(s){
   $("dash-select").disabled=s.busy||pending;
   $("dash-preview").disabled=s.busy||pending;
   const local=pending?s.batch_offline:$("offline").checked;
+  $("dash-offline").checked=local;
+  $("dash-offline").disabled=s.busy||pending;
+  setText("dash-source",s.catalog?.sha?"소스 "+s.catalog.sha.slice(0,12):"소스 연결 대기");
+  setText("dash-sync-mode",s.auto_sync?"자동 전송 켜짐":"수동 전송");
+  setText("dash-sync-status",s.team);
+  $("dash-refresh-git").disabled=localAction||s.busy||local;
+  $("dash-push").disabled=localAction||s.busy||local||!s.bundle.files.length;
+  setText("dash-saved",s.batch_warning||"최근 작업 결과는 이 PC에 저장됩니다.");
   setText("dash-mode",[local?"로컬 전용":"온라인 조사",s.auto_develop?"자동 저장":"검토 후 저장",!local&&s.auto_develop&&s.auto_sync?"GitHub 자동 전송":"자동 전송 안 함"].join(" · "));
   setText("dash-engine",s.warming?"AI 준비 중":s.engine?"AI 연결됨":s.keep_hot?"AI 자동 준비 켜짐":"AI 대기");
   setText("dash-stats",s.sample_summary);

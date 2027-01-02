@@ -182,3 +182,46 @@ class OrderedSync(unittest.TestCase):
                 self.assertEqual(git(remote,"rev-parse",team.REF),revision)
                 self.assertEqual(git(remote,"show",revision+":"+rel),"def result():\n    return 3")
                 self.assertFalse(outbox.pending(root))
+    def test_crash_after_push_then_upstream_edit(self):
+        with TemporaryDirectory() as d:
+            root=Path(d);remote=root/"remote";remote.mkdir();seed=root/"seed";seed.mkdir()
+            git(remote,"init","--object-format=sha256","--bare",".")
+            git(seed,"init","--object-format=sha256",".")
+            rel="kimho_pc/quality.py";src=seed/rel;src.parent.mkdir()
+            src.write_bytes(b"def result():\n    return 1\n")
+            def publish():
+                git(seed,"add",".")
+                git(seed,"-c","user.name=test","-c","user.email=test@example.invalid","commit","-m","revision")
+                git(seed,"-c","protocol.file.allow=always","push",str(remote),"HEAD:"+team.REF)
+            publish()
+            pushes=[]
+            def redirect(repo,*args,**kwargs):
+                if args[0] not in ("fetch","ls-remote","push"):return git(repo,*args,**kwargs)
+                if args[0]=="push":pushes.append(args)
+                return git(repo,"-c","protocol.file.allow=always",*(str(remote) if a=="origin" else a for a in args),**kwargs)
+            with patch.object(team,"git",side_effect=redirect):
+                w=team.fresh(root)
+                row=outbox.save(root,w,automatic_candidate(w.root,rel,1,2,"def result():\n    return 2"),automatic=True)
+                with patch.object(team,"mark_sent",side_effect=OSError("power loss after push")):
+                    with self.assertRaises(OSError):team.send(root,[row])
+                pending=outbox.pending(root)
+                pushed=pending[0]["publish_candidate"]
+                self.assertEqual(git(remote,"rev-parse",team.REF),pushed)
+                git(seed,"-c","protocol.file.allow=always","fetch",str(remote),team.REF)
+                git(seed,"merge","--ff-only","FETCH_HEAD")
+                src.write_bytes(b"def result():\n    return 9\n")
+                publish()
+                head=git(remote,"rev-parse",team.REF)
+                self.assertEqual(team.send(root,pending),(head,False))
+                self.assertEqual(len(pushes),1)
+                self.assertEqual(git(remote,"show",team.REF+":"+rel),"def result():\n    return 9")
+                self.assertEqual(outbox.sent_history(root)[0]["sha"],pushed)
+                self.assertFalse(outbox.pending(root))
+    def test_partial_receipt_group_can_resume(self):
+        with TemporaryDirectory() as d:
+            for i,state in enumerate(("sent","patch")):
+                row=dict(id=f"20270102-{i:08d}",file="kimho_pc/quality.py",state=state,base="c"*64,diff="change",sync_group="group",sync_size=2,sync_index=i)
+                row["sync_ticket"]=team.fingerprint(row)
+                folder=outbox.path_for(d,row["id"]);folder.mkdir(parents=True)
+                outbox.persist(folder,row)
+            self.assertEqual(len(team.retry_rows(d,"a"*64)),1)

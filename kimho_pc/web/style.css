@@ -100,3 +100,10 @@ input:focus-visible,textarea:focus-visible,select:focus-visible{outline:2px soli
 #dash-find{min-width:150px;flex:1;padding:8px 11px;font-size:13px}
 .dash-log .dash-scroll{margin-top:0}
 @media(max-width:580px){#dash-performance{grid-template-columns:1fr}#dash-find{flex-basis:100%}}
+
+.dash-offline{display:flex;align-items:center;gap:7px;font-weight:600;color:#234b86}
+.dash-source{display:flex;justify-content:space-between;gap:8px;padding:10px 12px;background:#eff5ff;border-radius:8px;color:#194a99;font-weight:600}
+#dash-sync-status{white-space:pre-wrap;overflow-wrap:anywhere}
+#dash-saved{font-size:12px}
+#dash-push{font-size:13px}
+@media(max-width:600px){.dash-source{flex-direction:column}.dash-sync .button-row{flex-wrap:wrap}}

@@ -72,9 +72,9 @@ def parse(text):
     value=key(text)
     if re.fullmatch(r"(?:자체|자동)(?:기능)?개선(?:설정)?최적화(?:해줘|해주세요|실행)?",value):
         return "optimize",""
-    if re.fullmatch(r"(?:github|git|깃)(?:소스)?연속개선(?:시작|실행|해줘)?",value):
+    if re.fullmatch(r"(?:github|git|깃)(?:소스)?(?:연속개선|연속기능개선)(?:시작|실행|진행|해줘|해주세요)?",value):
         return "develop","GitHub 소스 병합 · 독립적인 변경 검사 개선\n"+intent.BULK[3]
-    if re.fullmatch(r"(?:전체|전부|모두)연속(?:기능)?개선(?:시작|실행|해줘)?",value):
+    if re.fullmatch(r"(?:전체|전부|모두)연속(?:기능)?개선(?:시작|실행|진행|해줘|해주세요)?",value):
         value="연속개선전체"
     if re.fullmatch(r"(?:채팅창|채팅)(?:에|에서)?(?:할수있는)?명령(?:어)?(?:기능)?(?:기타등등)?연속개선(?:실행|시작|해줘)?",value):
         value="채팅연속개선"

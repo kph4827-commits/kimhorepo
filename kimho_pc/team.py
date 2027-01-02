@@ -318,9 +318,48 @@ def ordered_changes(root,records):
         waiting.remove(r)
     return order
 
+def mark_sent(root,item,sha):
+    row=dict(item,state="sent",sha=sha,branch=REF[11:],local_sha=item.get("sha"),
+             sent_at=datetime.now(timezone.utc).isoformat(),url="https://github.com/kph4827-commits/kimhorepo/commit/"+sha)
+    row.pop("publish_candidate",None)
+    row.pop("publish_fingerprint",None)
+    outbox.persist(outbox.path_for(root,row["id"]),row)
+    item.update(row)
+    item.pop("publish_candidate",None)
+    item.pop("publish_fingerprint",None)
+
+def remember_push(root,records,sha):
+    # Persist before the network write. After a crash, verify this exact commit
+    # on the remote before reapplying the same patch.
+    for row in records:
+        row["publish_candidate"]=sha
+        row["publish_fingerprint"]=fingerprint(row)
+        outbox.persist(outbox.path_for(root,row["id"]),row)
+
+def recover_push(root,rows,repo,head):
+    known={}
+    remaining=[]
+    for row in rows:
+        sha=row.get("publish_candidate")
+        if not isinstance(sha,str) or not SHA.fullmatch(sha) or row.get("publish_fingerprint")!=fingerprint(row):
+            remaining.append(row);continue
+        if sha not in known:
+            try:
+                if sha!=head:git(repo,"merge-base","--is-ancestor",sha,head)
+                known[sha]=True
+            except RuntimeError:known[sha]=False
+        if known[sha]:mark_sent(root,row,sha)
+        else:remaining.append(row)
+    return remaining
+
 def send(root,records,failed=0,repair=None,progress=lambda message:None):
     if not records:raise ValueError("병합할 파일 없음")
     if len({r["id"] for r in records})!=len(records):raise Conflict("중복된 작업 번호")
+    if any(r.get("publish_candidate") for r in records):
+        progress("이전 푸시의 원격 반영 여부 확인 중")
+        repo,head=fetch_latest(root)
+        records=recover_push(root,records,repo,head)
+        if not records:return head,False
     ordered=ordered_changes(root,records)
     if ordered!=records:progress("같은 파일의 선행 수정안부터 순서 복원")
     records=ordered
@@ -328,6 +367,9 @@ def send(root,records,failed=0,repair=None,progress=lambda message:None):
         if attempt:time.sleep(random.uniform(.15,.45)*2**(attempt-1))
         progress("최신 전체 소스 수신 중" if not attempt else "다른 PC 변경 감지 · 최신본에 다시 병합 중")
         w=fresh(root);w.clean()
+        if attempt and any(r.get("publish_candidate") for r in records):
+            records=recover_push(root,records,w.root,w.base)
+            if not records:return w.base,False
         stale=sum(r.get("base")!=w.base for r in records)
         if stale:progress(f"기준 버전이 다른 {stale}건 · 최신 전체 소스에 맞춰 변경 재구성")
         paths=realign.Sources(w.root)
@@ -366,6 +408,7 @@ def send(root,records,failed=0,repair=None,progress=lambda message:None):
         if files:
             progress("공유 브랜치 푸시 · 원격 커밋 확인 중")
             if tip(w.root)!=w.base:continue
+            remember_push(root,records,sha)
             try:git(w.root,"push","--no-follow-tags","--recurse-submodules=no","origin",sha+":"+REF,timeout=150)
             except RuntimeError as exc:
                 # A successful push may lose its HTTP response. Verify ancestry before replay.
@@ -382,10 +425,7 @@ def send(root,records,failed=0,repair=None,progress=lambda message:None):
             except RuntimeError:continue
         try:git(w.root,"update-ref","refs/kimho-cache/latest",sha,w.base)
         except RuntimeError:pass  # An independent refresh may already have moved the cache.
-        for item in records:
-            row=dict(item,state="sent",sha=sha,branch=REF[11:],local_sha=item.get("sha"),
-                     sent_at=datetime.now(timezone.utc).isoformat(),url="https://github.com/kph4827-commits/kimhorepo/commit/"+sha)
-            outbox.persist(outbox.path_for(root,row["id"]),row)
+        for item in records:mark_sent(root,item,sha)
         return sha,bool(files)
     raise RuntimeError("다른 PC 변경이 계속되어 전송 대기 · 자동 전송 설정 시 재시도합니다.")
 
@@ -412,7 +452,13 @@ def retry_rows(root,head=None):
         # separate so a fresh revision can unblock a previously exhausted batch.
         if row.get("sync_ticket") and (blocked or row.get("network_failures",row.get("attempts",0))<4) and row["sync_ticket"]==fingerprint(row):
             groups.setdefault(row.get("sync_group",row["id"]),[]).append(row)
-    for group in groups.values():
-        if all(r.get("sync_size",1)==len(group) for r in group):
+    sent={}
+    if groups:
+        for row in outbox.records(root):
+            if row["state"]=="sent" and row.get("sync_group") in groups and row.get("sync_ticket")==fingerprint(row):
+                sent.setdefault(row["sync_group"],set()).add(row["id"])
+    for key,group in groups.items():
+        count=len(group)+len(sent.get(key,()))
+        if all(r.get("sync_size",1)==count for r in group):
             return sorted(group,key=lambda r:r.get("sync_index",0))
     return []
