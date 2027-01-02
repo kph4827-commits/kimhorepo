@@ -24,7 +24,7 @@ def answer_text(value):
     if not value or "<think>" in value.lower():raise ChatError("AI가 제한시간/토큰 안에 최종 답변을 생성하지 못했습니다.")
     return value
 
-def local_chat(body,port,*,opener=None,timeout=300):
+def local_chat(body,port,*,opener=None,timeout=300,max_tokens=1536):
     if type(port) is not int or not 1<=port<=65535:raise ChatError("로컬 AI 연결이 준비되지 않았습니다.")
     if not isinstance(body,dict):raise ValueError("Invalid messages")
     messages=body.get("messages")
@@ -33,7 +33,7 @@ def local_chat(body,port,*,opener=None,timeout=300):
     if any(not m["content"].translate({0x200b:None,0xfeff:None,0x2060:None}).strip() for m in messages):
         raise ValueError("빈 메시지는 전송할 수 없습니다.")
     # Disable Qwen thinking at the chat template and reserve the output budget for final text.
-    payload={"model":"local","messages":messages,"max_tokens":1536,"temperature":0.3,
+    payload={"model":"local","messages":messages,"max_tokens":max_tokens,"temperature":0.3,
              "stream":False,"chat_template_kwargs":{"enable_thinking":False}}
     req=urllib.request.Request(f"http://127.0.0.1:{port}/v1/chat/completions",data=json.dumps(payload,ensure_ascii=False).encode("utf-8"),headers={"Content-Type":"application/json"})
     opener=opener or urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect()).open

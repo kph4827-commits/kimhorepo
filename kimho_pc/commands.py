@@ -44,6 +44,8 @@ LIVE={"guide","report","pause","queue","append","priority","exclude","results","
 
 def control(text):
     value=key(text)
+    if re.fullmatch(r"(?:왜실패했어[?]?|(?:오류|에러|실패)(?:기록|원인|이유|내용|메세지|메시지|내역)(?:좀)?(?:확인|보여|알려)?(?:해줘|주세요|줘|해주세요)?[?]?)",value):return "failures"
+    if re.fullmatch(r"(?:이전|기존)?(?:실패한|실패했던|실패된|실패|안된)(?:거|것|항목|작업|파일|부분|것들|거들)(?:들)?(?:만)?(?:다시|재)(?:해줘|돌려줘|시작|실행|시도|진행|처리)(?:해줘|해주세요|줘)?",value):return "retry"
     if value in ("작업목록","작업목록보여줘","대기작업","대기작업목록","다음작업","작업순서","queue"):return "queue"
     if value in ("최근결과","작업결과","개선결과","최근작업결과"):return "results"
     if value in ("실패목록","실패내역","실패한작업","실패작업목록"):return "failures"
@@ -70,6 +72,8 @@ def parse(text):
     kind=control(text)
     if kind:return kind,""
     value=key(text)
+    if re.fullmatch(r"(?:깃허브|깃헙|github|git)(?:의)?(?:빌드|연결|커밋|작업|동기화)?(?:현황|상태|결과)(?:좀)?(?:확인|조회|알려|보여)?(?:해줘|줘|주세요|해주세요)?[?]?",value):return "github_status",""
+    if re.fullmatch(r"(?:로컬|내pc)(?:에서만든|에저장한|저장된)?(?:수정안|소스|파일|변경내용)(?:을|를)?(?:전부|모두|다)?(?:깃허브에|github에)?(?:병합해서전송|병합후푸시|합쳐서올려|병합하고올려)(?:줘|해줘|주세요|해주세요)?",value):return "publish_queue",""
     if re.fullmatch(r"(?:자체|자동)(?:기능)?개선(?:설정)?최적화(?:해줘|해주세요|실행)?",value):
         return "optimize",""
     if re.fullmatch(r"(?:github|git|깃)(?:소스)?(?:연속개선|연속기능개선)(?:시작|실행|진행|해줘|해주세요)?",value):

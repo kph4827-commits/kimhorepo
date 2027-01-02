@@ -96,7 +96,8 @@ def make_draft(app_root,plan:Plan,goal,port,relay,*,search=research,prepare=prep
             except (SyntaxError,ValueError) as exc:
                 draft.error=str(exc)[:1200]
     except Exception as exc:
-        draft.error=str(exc)[:1200]
+        from kimho_pc.batch_state import failure
+        draft.error=failure(exc)
     return draft
 
 def report(draft):

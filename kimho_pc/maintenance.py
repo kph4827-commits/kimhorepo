@@ -46,7 +46,7 @@ REVIEWED={
     "대화 맥락에서 마지막 정정 우선 반영":("kimho_pc/quality.py","40505e5b5bdc9e375e644d2f8d0c712fd3a2d37a53896e90923e2f5ad3ab7f84"),
     "웹검색 중복 URL 제거":("kimho_pc/research.py","e7e866cfb9070c50ca7f9910eb73290ca720ab91742e6de6d287abada26b82d8"),
     "GitHub 연결 시간 초과 안내 개선":("kimho_pc/github_sync.py","9dd845a927acc69be476d2d17954c35416fa5d639d3ccd10906a8d0f20a283ec"),
-    "채팅 빈 메시지 오류 처리":("kimho_pc/inference.py","5df84a19ffcf6cdd0b02d3a2d7b5214cd0c9143e4a048076632fedaa2f57b6de"),
+    "채팅 빈 메시지 오류 처리":("kimho_pc/inference.py","1874c3297f8c59ac99ff9905171798fd5447e81b8e6e6ba6954a45482aa7dc75"),
     "예제 GIF 프레임 수 검사":("examples/sparring.py","3a91a14a7bcce0f6bf1bf063298a4bacb152497886657ff0f8af523b381b1fd1"),
     "대화 저장 시 빈 제목 처리":("kimho_pc/conversations.py","4e33e2eda9736b8722798fee870a6f9c4d7be9dbd55034acfeec560d35e41756"),
     "화면 진행률 범위 검사":("kimho_pc/web_app.py","18e4f703b96ac15be97ee83ebf59924156431c526be85776a64bf5296aa3636c"),

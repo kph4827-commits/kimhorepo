@@ -31,7 +31,7 @@ from kimho_pc.runtime import MODELS,limits,check_capacity
 from kimho_pc.quality import goals_for,STYLES
 from kimho_pc import outbox,review_cache,batch_state,intent,error_log
 from kimho_pc import team,handoff,areas
-VERSION="0.19.0"
+VERSION="0.20.0"
 WEB_ROOT=Path(__file__).resolve().with_name("web")
 MAX_REQUEST=192*1024
 MODES={"auto","chat","web","develop"}
@@ -44,6 +44,7 @@ class BrowserApp:
     def __init__(self,root,*,runtime=None,shared=None,renderer=None):
         self.root=Path(root);self.root.mkdir(parents=True,exist_ok=True)
         self.journal=error_log.Journal(self.root,VERSION)
+        self.tabs={};self.tab_queue=[];self.active_tab=None
         self.reported_videos=set();self.browser_error_at=None
         self.runtime=runtime or LocalRuntime(self.root/"models")
         self.shared=shared or SharedChat(self.model_chat);self.render=renderer or RenderQueue(self.root/"renders")
@@ -201,6 +202,9 @@ class BrowserApp:
         # requests bounded and honor the model actually running after fallback.
         profile=getattr(self.runtime,"active_profile",None) or self.profile
         timeout={"fast":300,"quality":480,"large":720,"max":900}.get(profile,300)
+        context=getattr(self.runtime,"active_context",0)
+        if profile=="quality" and type(context)==int and context>=8192:
+            return local_chat(body,port,timeout=960,max_tokens=min(4096,context//4))
         return local_chat(body,port,timeout=timeout)
 
     def code_relay(self,body,port):
@@ -287,7 +291,8 @@ class BrowserApp:
                     self.reported_videos.add(item.get("id"))
                     self.journal.capture("video",RuntimeError(item.get("error","")))
             capacity={key:limits(self.root/"models",key) for key in ("large","max")}
-            return {"cpu_count":LocalRuntime.available_cpus(),"cpu_percent":self.runtime.cpu_percent,"quality_context":self.runtime.quality_context,
+            tabs={k:dict(history=v["chat"].snapshot(),pending=v["pending"],error=v["error"],active=self.active_tab==k) for k,v in self.tabs.items()}
+            return {"tabs":tabs,"active_tab":self.active_tab,"cpu_count":LocalRuntime.available_cpus(),"cpu_percent":self.runtime.cpu_percent,"quality_context":self.runtime.quality_context,
                     "active_threads":getattr(self.runtime,"active_threads",None),"active_context":getattr(self.runtime,"active_context",None),"run_rows":list(self.run_rows),"live_commands":[name for name,_ in commands.CATALOG if commands.control(name) in commands.LIVE],"commands":commands.CATALOG,"completed":self.batch_counts["completed"],"sample_summary":self.health_summary(),"warming":self.warming,"keep_hot":not self.cold_flag.exists(),"health_note":self.health_note,"restarts":self.restarts,"capacity":capacity,"repair":self.repair_flag.exists(),"automatic_repair":self.auto_develop and not self.no_repair.exists(),"bundle":self.bundle(self.saved_changes),"active_profile":getattr(self.runtime,"active_profile",None),"reading":self.reading,"watch":self.watch_flag.exists(),"read_notice":self.read_notice,"catalog":self.catalog,"targets":list(areas.TARGETS),"team":self.team_status,"auto_sync":self.sync_flag.exists(),"auto_launch":self.boot_flag.exists(),"bulk":intent.BULK,"journal":self.journal.state(),"auto_develop":self.auto_develop,"direct_answers":self.shared.direct_answers,"sent":list(self.sent),"remaining":list(self.remaining),"batch_active":self.batch_active,"paused":self.pause_requested,
                     "batch_offline":self.batch_offline,"batch_warning":self.batch_warning,"failed_goals":list(self.failed_goals),"outbox":self.saved_changes,"version":VERSION,"profile":self.profile,"batch":list(self.batch),"waiting":len(self.queue),"busy":self.busy,"status":self.status,"progress":max(0,min(100,self.progress)) if type(self.progress) in (int,float) and float("-inf")<self.progress<float("inf") else None,
                     "pending":self.pending,"error":self.error,"engine":self.runtime.is_alive(),
@@ -312,7 +317,9 @@ class BrowserApp:
                         self.status="작업 실패 · "+reason[:150]
                     self.journal.capture(area,exc)
                 finally:
-                    with self.lock:self.busy=False;self.pending=None;self.progress=None;self.batch_active=False;self.pause_requested=False
+                    with self.lock:
+                        self.busy=False;self.pending=None;self.progress=None;self.batch_active=False;self.pause_requested=False
+                        self.next_tab()
             self.worker=threading.Thread(target=worker,daemon=True);self.worker.start()
 
     def add_exchange(self,prompt,answer):
@@ -342,7 +349,12 @@ class BrowserApp:
 
     def queue_command(self,kind,prompt,consent,download):
         if kind=="results":return "\n\n".join(self.batch[-5:]) or "이번 실행에서 처리한 결과가 없습니다."
-        if kind=="failures":return "\n".join(self.failed_goals) or "실패한 목표가 없습니다."
+        if kind=="failures":
+            details={r["task"]:r["time"]+" · "+r["note"] for r in self.run_rows if r["status"]=="실패"}
+            notes=[t+" · "+details.get(t,"이전 기록에 원인 없음 · 실패만 재시도로 다시 확인") for t in self.failed_goals]
+            if self.error:notes.append(self.error["message"])
+            if "보류" in self.team_status or "오류" in self.team_status:notes.append(self.team_status)
+            return "\n".join(notes) or "실패한 목표가 없습니다."
         if not self.remaining:return "대기 작업이 없습니다. ‘연속개선: 채팅 인식 개선; 영상 화질 개선’으로 시작하세요."
         done=self.batch_counts["completed"]
         protected=int(self.batch_active)
@@ -375,7 +387,7 @@ class BrowserApp:
             if kind=="priority":queue.insert(protected,task)
             message+=(" · 우선 처리 · " if kind=="priority" else " · 목록에서 제외 · ")+task
         if queue!=self.remaining:
-            try:batch_state.write(self.root,queue,self.failed_goals,self.batch_offline,tickets=self.batch_tickets,completed=done)
+            try:batch_state.write(self.root,queue,self.failed_goals,self.batch_offline,tickets=self.batch_tickets,completed=done,failure_rows=self.run_rows)
             except OSError as e:raise RequestError("목록 저장 실패 · 기존 순서를 유지했습니다.",409) from e
             self.remaining=queue
             try:
@@ -395,7 +407,7 @@ class BrowserApp:
         if self.busy and not (self.batch_active and control in commands.LIVE):
             raise RequestError("현재 작업 중입니다. 연속개선 중에는 작업 목록, 작업 추가, 순서 변경, 일시정지가 가능합니다.",409)
         if control in commands.LIVE:
-            if not self.busy:self.error=None
+            if not self.busy and control!="failures":self.error=None
             if control=="pause":
                 if self.batch_active and self.remaining:
                     self.pause_requested=True
@@ -556,10 +568,14 @@ class BrowserApp:
                     performed.add(task)
                     def progress(label):self.set_status(f"{index+offset}/{total} · {label}",round((index+offset-1)*100/total))
                     try:
-                        if retry_failed and task in maintenance.REVIEWED:
+                        if task in maintenance.REVIEWED and (retry_failed or automatic and not offline):
                             progress("기존 수정 사항과 소스 대조 중")
-                            if checked is None:checked=source_batch(self.root)
-                            if not getattr(checked,"notice","") and maintenance.matches(checked.root,task,plan):
+                            if checked is None:
+                                try:checked=source_batch(self.root)
+                                except Exception:
+                                    if retry_failed:raise
+                                    checked=False
+                            if checked and not getattr(checked,"notice","") and maintenance.matches(checked.root,task,plan):
                                 reused+=1
                                 note=("로컬" if offline else "GitHub")+" 기준 "+checked.base[:12]+" · 수정된 함수와 일치"
                                 results.append(f"{index}. {task} · {note}")
@@ -866,17 +882,73 @@ class BrowserApp:
                 self.set_status(label+" · 업로드 대기")
         self.run("검토한 변경을 로컬에 저장 중…",work)
 
+    def next_tab(self):
+        # One model slot. Keep queued questions and histories separate from PC/S24.
+        if self.busy or not self.tab_queue or self.quit.is_set():return
+        key,style,offline=self.tab_queue.pop(0)
+        tab=self.tabs[key];chat=tab["chat"];prompt=tab["pending"]
+        self.active_tab=key
+        def answer():
+            try:
+                port=self.ensure_runtime(offline=True) if offline else self.ensure_runtime()
+                chat.history_bytes=getattr(self.shared,"history_bytes",8400)
+                chat.direct_answers=self.shared.direct_answers
+                self.infer(chat.request,{"messages":[{"role":"user","content":prompt}]},port,style=style)
+                self.set_status("대화 탭 답변 완료")
+            except Exception as exc:
+                with self.lock:
+                    tab["error"]=dict(prompt=prompt,message=batch_state.failure(exc))
+                    self.status="대화 탭 실패 · "+tab["error"]["message"][:160]
+                self.journal.capture("chat",exc)
+            finally:
+                with self.lock:tab["pending"]=None;self.active_tab=None
+        previous=self.error
+        self.run("대화 탭 답변 생성 중",answer)
+        self.error=previous
+
+    def tab_action(self,action,body):
+        key=body.get("tab")
+        if not isinstance(key,str) or not re.fullmatch("[a-f0-9]{16}",key):raise RequestError("대화 탭 ID 오류")
+        if action=="tab-new":
+            if key in self.tabs or len(self.tabs)>=7:raise RequestError("탭은 기본 대화 포함 8개까지 열 수 있습니다.")
+            self.tabs[key]=dict(chat=SharedChat(self.model_chat),pending=None,error=None)
+            return
+        if key not in self.tabs:raise RequestError("닫힌 탭입니다.")
+        tab=self.tabs[key]
+        if tab["pending"]:raise RequestError("이 탭의 질문이 대기 또는 실행 중입니다.")
+        if action=="tab-close":del self.tabs[key];return
+        if action=="tab-save":self.conversations.save(tab["chat"].snapshot());return
+        prompt=body.get("prompt");style=body.get("style","normal")
+        if not isinstance(prompt,str) or not 1<=len(prompt.strip())<=1000 or style not in STYLES:raise RequestError("질문은 1~1000자까지 입력하세요.")
+        offline=body.get("offline") is True
+        if not offline and not self.runtime.is_alive() and not self.model_cached() and body.get("download") is not True:
+            raise RequestError(self.download_message(),409,consent="download")
+        tab.update(pending=prompt.strip(),error=None)
+        self.tab_queue.append((key,style,offline))
+        self.next_tab()
+
     def action(self,body):
         with self.lock:self.dispatch(body)
 
     def dispatch(self,body):
         if not isinstance(body,dict):raise RequestError("잘못된 요청")
         action=body.get("action")
+        if action in ("tab-new","tab-close","tab-chat","tab-save"):return self.tab_action(action,body)
         if action=="keep-hot":
             if type(body.get("enabled")) is not bool:raise RequestError("설정 오류")
             if body["enabled"]:self.cold_flag.unlink(missing_ok=True)
             else:self.cold_flag.touch()
             self.next_health=0
+            return
+        if action=="video":
+            seconds=body.get("seconds")
+            if type(seconds) is not int or seconds not in (2,4,8):raise RequestError("영상 길이는 2/4/8초 중 선택하세요.")
+            captions=body.get("captions")
+            if captions:
+                from video_engine.duel_movie import validate_captions
+                self.render.submit(seconds,validate_captions(captions,seconds))
+            else:self.render.submit(seconds)
+            if not self.busy:self.status="영상 작업 시작 · 영상 탭에서 진행 상태 확인"
             return
         if action=="chat":
             self.chat(body.get("prompt"),body.get("mode","auto"),body.get("consent"),body.get("download"),body.get("style","normal"),body.get("offline") is True)
@@ -1063,10 +1135,6 @@ class BrowserApp:
                 if self.approval is None:raise RequestError("폐기할 수정안이 없습니다.")
                 if self.workspace and self.workspace.committed:raise RequestError("이미 커밋된 소스는 푸시 재시도할 수 있습니다. 작업 폴더는 보관됩니다.")
                 self.advance();self.status="수정안 폐기 · 원본 변경 없음"
-            elif action=="video":
-                seconds=body.get("seconds")
-                if type(seconds) is not int or seconds not in (2,4,8):raise RequestError("영상 길이는 2/4/8초 중 선택하세요.")
-                self.render.submit(seconds);self.status="영상 작업 시작 · 영상 탭에서 진행 상태 확인"
             elif action=="quit":
                 if body.get("confirmed") is not True:raise RequestError("종료 승인 필요")
                 if any(x["state"] in ("queued","running") for x in self.render.snapshot()):raise RequestError("영상 생성이 진행 중입니다.",409)

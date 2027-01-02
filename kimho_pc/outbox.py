@@ -13,6 +13,8 @@ def diagnose(exc):
         return "승인 내용과 저장 파일을 확인하세요. 변경 감지로 업로드를 중단했습니다."
     if not git_exe():return "Git 미설치 · Git for Windows 설치 후 다시 연결하세요."
     if isinstance(exc,ValueError) and "공백" in msg:return "변경 줄 끝 공백 또는 충돌 표식을 확인하세요."
+    timed=re.search(r"Git \[([a-z-]+)\] 작업 시간이 초과되었습니다 \((\d+)초\)",str(exc))
+    if timed:return f"Git {timed[1]} 시간 초과 ({timed[2]}초) · 네트워크와 로그인 상태를 확인하세요."
     if "cannot lock ref" in msg or "index.lock" in msg or "shallow.lock" in msg:return "다른 Git 작업이 진행 중입니다. 종료 후 전체 병합을 다시 실행하세요."
     if "filename too long" in msg or "path too long" in msg:return "Windows 파일 경로 길이 초과 · Git for Windows의 긴 경로 지원을 확인하세요."
     if "couldn't find remote ref" in msg or "not our ref" in msg or "unadvertised object" in msg:return "원격 기준 커밋을 찾을 수 없습니다. 지금 동기화 후 해당 파일의 수정안을 다시 생성하세요."

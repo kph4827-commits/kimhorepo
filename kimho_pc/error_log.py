@@ -6,9 +6,13 @@ from kimho_pc.devtools import ORIGIN,git,approved_origin
 
 REF="refs/heads/kimho-pc-logs"
 AREAS={"chat","development","github-read","github-push","startup","engine","web","app","video"}
-CODES={"folder-exists","git-folder","auth","network","runtime-dll","timeout","model","disk","syntax","validation","other","permission"}
+CODES={"merge-conflict","git-rejected","source-mismatch","ai-timeout","folder-exists","git-folder","auth","network","runtime-dll","timeout","model","disk","syntax","validation","other","permission"}
 def classify(exc):
     text=str(exc).lower()
+    if any(x in text for x in ("충돌","merge conflict")):return "merge-conflict"
+    if any(x in text for x in ("non-fast-forward","[rejected]")):return "git-rejected"
+    if any(x in text for x in ("패치가 변경","기준 소스 손상","패치와 소스")):return "source-mismatch"
+    if "로컬 ai 연결 또는 응답 제한시간" in text:return "ai-timeout"
     if getattr(exc,"winerror",None)==183 or "winerror 183" in text:return "folder-exists"
     if "not a git repository" in text:return "git-folder"
     if any(x in text for x in ("authentication","403","401","credential","username")):return "auth"

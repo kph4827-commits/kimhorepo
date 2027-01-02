@@ -360,6 +360,19 @@ def send(root,records,failed=0,repair=None,progress=lambda message:None,*,isolat
         repo,head=fetch_latest(root)
         records=recover_push(root,records,repo,head)
         if not records:return head,False
+    if isolate:
+        # Isolate broken same-file chains before the global ordering step.
+        blocked={}
+        for path in dict.fromkeys(r["file"] for r in records):
+            try:ordered_changes(root,[r for r in records if r["file"]==path])
+            except (OSError,ValueError) as exc:blocked[path]=str(exc)[:160]
+        if blocked:
+            good=[r for r in records if r["file"] not in blocked]
+            if not good:raise Conflict("병합할 수 있는 파일이 없습니다 · "+next(iter(blocked.values())))
+            result=send(root,good,failed+len(records)-len(good),repair,progress,isolate=True)
+            for row in records:
+                if row["file"] in blocked:outbox.note_failure(root,row["id"],blocked[row["file"]])
+            return result
     ordered=ordered_changes(root,records)
     if ordered!=records:progress("같은 파일의 선행 수정안부터 순서 복원")
     records=ordered
@@ -379,7 +392,7 @@ def send(root,records,failed=0,repair=None,progress=lambda message:None,*,isolat
             for field in ("rebuilt","resolved_file","dependencies"):row.pop(field,None)
             progress(f"{index}/{len(records)} · {row['file']} 병합 중")
             try:stage(root,w,row,repair,paths=paths,moves=moves)
-            except (ValueError,SyntaxError) as exc:
+            except (FileNotFoundError,ValueError,SyntaxError) as exc:
                 blocked[row["file"]]=str(exc)[:160]
                 errors.append(row["file"]+" · "+str(exc)[:160])
         if errors:

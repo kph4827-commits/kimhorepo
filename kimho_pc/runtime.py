@@ -370,11 +370,18 @@ class LocalRuntime:
             exe,model=self.prepare(progress,offline=True)
             return self._boot(exe,model,progress,*BOOT_LIMITS["fast"])
         context,seconds=BOOT_LIMITS[self.profile]
-        if self.profile=="quality":context=getattr(self,"quality_context",context)
+        if self.profile=="quality":
+            context=getattr(self,"quality_context",context)
+            if context>=8192:seconds=600
         try:return self._boot(exe,model,progress,context,seconds)
         except (TimeoutError,RuntimeError) as exc:
             if "DLL" in str(exc) or "종료 요청" in str(exc):raise
             progress("AI 시작 실패 · 메모리 절약 모드로 재시도",0,1)
+            if self.profile=="quality" and context>4096:
+                progress("고급 4B 유지 · 4096 토큰으로 다시 준비",0,1)
+                try:return self._boot(exe,model,progress,4096,480)
+                except (TimeoutError,RuntimeError) as retry:
+                    if "DLL" in str(retry) or "종료 요청" in str(retry):raise
             if self.profile!="fast":
                 filename,_,size,digest=MODELS["fast"]
                 fast=self.root/filename

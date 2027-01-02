@@ -15,7 +15,7 @@ from kimho_android.bridge.server import RenderQueue
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 
-VERSION="0.19.0"
+VERSION="0.20.0"
 ROOT=Path(os.environ.get("LOCALAPPDATA",str(Path.home())))/"KimhoAI"
 BG="#f5f8fe";INK="#122751";ACCENT="#123c8d";SIDEBG="#e6ecf9";PAPER="#ffffff"
 def setup_ffmpeg(root):

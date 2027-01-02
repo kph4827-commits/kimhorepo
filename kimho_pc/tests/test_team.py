@@ -57,6 +57,22 @@ class TeamTests(unittest.TestCase):
                 self.assertEqual(git(remote,"show",team.REF+":"+rel),src)
                 self.assertIn("return 9",git(remote,"show",team.REF+":"+other))
 
+    def test_local_preimage(self):
+        from kimho_pc import align
+        import hashlib
+        with TemporaryDirectory() as d:
+            saved=Path(d)/"original.txt"
+            saved.write_bytes(b"prior edit")
+            row=dict(original_sha256=hashlib.sha256(saved.read_bytes()).hexdigest())
+            self.assertEqual(align.original(Path(d),row,"next edit",lambda:"base"),"prior edit")
+            saved.write_bytes(b"tampered")
+            with self.assertRaises(ValueError):align.original(Path(d),row,"next edit",lambda:"base")
+    def test_high_context_fallback(self):
+        engine=LocalRuntime(Path("."));engine.profile="quality";engine.quality_context=32768
+        with patch.object(engine,"prepare",return_value=("exe","gguf")),patch.object(engine,"_boot",side_effect=[TimeoutError(),9999]) as boot:
+            self.assertEqual(engine.start(Mock()),9999)
+            self.assertEqual([x.args[-2:] for x in boot.call_args_list],[(32768,600),(4096,480)])
+            self.assertEqual(engine.active_profile,"quality")
     def test_flags(self):
         with TemporaryDirectory() as tmp:
             app=BrowserApp(Path(tmp))

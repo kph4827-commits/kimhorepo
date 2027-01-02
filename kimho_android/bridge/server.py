@@ -83,7 +83,7 @@ class RenderQueue:
         self.lock = threading.Lock()
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="kimho-render")
 
-    def submit(self, seconds):
+    def submit(self, seconds, captions=None):
         if type(seconds) is not int or seconds not in (2,4,8):
             raise ValueError("seconds must be 2, 4 or 8")
         with self.lock:
@@ -95,24 +95,28 @@ class RenderQueue:
                 (self.directory / (old+".mp4")).unlink(missing_ok=True)
             ident = uuid.uuid4().hex
             self.jobs[ident] = {"id": ident, "state": "queued", "seconds": seconds}
-        self.pool.submit(self._run, ident, seconds)
+        self.pool.submit(self._run, ident, seconds, captions)
         return self.status(ident)
 
-    def _run(self, ident, seconds):
+    def _run(self, ident, seconds, captions=None):
         target = self.directory / (ident+".mp4")
         with self.lock:
             self.jobs[ident]["state"] = "running"
         try:
-            frames = self.render(target,seconds)
+            if captions:
+                from video_engine.duel_movie import make_duel
+                frames=make_duel(str(target),seconds=seconds,captions=captions)
+            else:frames = self.render(target,seconds)
             size = target.stat().st_size
             if not 0 < size <= MAX_VIDEO:
                 raise ValueError("invalid output size")
             with target.open("rb") as f:
                 if f.read(8)[4:8] != b"ftyp": raise ValueError("not an MP4")
             update = {"state":"done","frames":frames,"bytes":size}
-        except Exception:
+        except Exception as exc:
             target.unlink(missing_ok=True)
             update = {"state":"failed","error":"Video engine render failed; inspect local PC dependencies (Pillow, NumPy, FFmpeg)."}
+            if captions:update["error"]="자막 렌더링 실패 · "+type(exc).__name__+" · 한글 글꼴과 FFmpeg 설치 상태를 확인하세요."
         with self.lock:
             self.jobs[ident].update(update)
 

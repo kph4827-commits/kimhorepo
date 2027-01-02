@@ -108,3 +108,11 @@ input:focus-visible,textarea:focus-visible,select:focus-visible{outline:2px soli
 #dash-push{font-size:13px}
 @media(max-width:600px){.dash-source{flex-direction:column}.dash-sync .button-row{flex-wrap:wrap}}
 #worker-error{white-space:pre-wrap;overflow-wrap:anywhere;max-height:22vh;overflow:auto;flex:none;color:#9c221b;background:#fff0ed;border-left:4px solid #c83226;padding:10px 14px} #cpu-stats{font-weight:600}
+
+.tabline,#chat-tabs,.cue-row{display:flex;align-items:center;gap:7px}
+.tabline{padding:6px 14px;border-bottom:1px solid #dce6f3;justify-content:space-between;flex-shrink:0}
+#chat-tabs{overflow-x:auto;padding:3px}
+.tabline button{white-space:nowrap;font-size:13px;padding:6px 10px;flex-shrink:0}
+.cue-row{margin-top:8px}.cue-row input[type=number]{width:83px}.cue-row input[type=text]{flex:1;min-width:70px}
+#script-text{width:100%;margin:10px 0}.global-error{max-height:110px;overflow:auto;white-space:pre-wrap;flex-shrink:0}
+.mode-row [hidden]{display:none!important}

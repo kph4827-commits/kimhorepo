@@ -32,7 +32,13 @@ def recover_base(new,diff):
     return "".join(result+lines[cursor:])
 
 def original(folder,row,new,lookup):
-    try:return lookup()
+    try:
+        base=lookup()
+        # A second local change can share a Git revision but start from an
+        # earlier pending edit. Only accept its exact recorded preimage.
+        expected=row.get("original_sha256")
+        if not expected or hashlib.sha256(base.encode()).hexdigest()==expected:return base
+        raise RuntimeError("기준 커밋과 로컬 원본이 다릅니다.")
     except RuntimeError:
         saved=folder/"original.txt"
         if saved.is_file() and not saved.is_symlink() and saved.stat().st_size<=120000:
@@ -40,7 +46,10 @@ def original(folder,row,new,lookup):
             if hashlib.sha256(data).hexdigest()!=row.get("original_sha256"):
                 raise ValueError("기준 소스 손상")
             return data.decode("utf-8")
-        return recover_base(new,row["diff"])
+        base=recover_base(new,row["diff"])
+        if row.get("original_sha256") and hashlib.sha256(base.encode()).hexdigest()!=row["original_sha256"]:
+            raise ValueError("복구한 원본이 저장 시점과 다릅니다.")
+        return base
 
 def relative_module(path,node):
     if not node.level:return node.module

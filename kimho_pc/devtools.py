@@ -55,7 +55,9 @@ def git(root,*args,timeout=60,interactive=False,raw=False):
             result=subprocess.run(command,cwd=str(root),stdin=subprocess.DEVNULL,
                                   stdout=subprocess.PIPE,stderr=subprocess.PIPE,
                                   timeout=timeout,env=env,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
-        except subprocess.TimeoutExpired as e:raise RuntimeError("Git 작업 시간이 초과되었습니다.") from e
+        except subprocess.TimeoutExpired as e:
+            step=next((a for a in args if a in ("fetch","ls-remote","push","commit","worktree","show")),"git")
+            raise RuntimeError(f"Git [{step}] 작업 시간이 초과되었습니다 ({timeout}초).") from e
         if result.returncode:
             detail=result.stderr.decode("utf-8",errors="replace").strip()[-1600:]
             sub=next((a for a in args if a in ("diff","merge-file","fetch","ls-remote","push","worktree","commit","add","update-ref","show","status","init","rev-parse")), "git")

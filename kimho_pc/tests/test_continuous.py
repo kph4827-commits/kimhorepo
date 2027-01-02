@@ -93,6 +93,31 @@ class CommandCenter(unittest.TestCase):
         self.assertTrue(row["time"])
         self.assertIn("timed out",row["note"])
         self.assertNotIn("secret",row["note"])
+    def test_tab_queue(self):
+        app=self.app();event=threading.Event()
+        app.model_chat=lambda b,p:{"choices":[{"message":{"content":"테스트 답변"}}]}
+        app.run("작업",lambda:event.wait(4))
+        for key in ("a"*16,"b"*16):
+            app.action(dict(action="tab-new",tab=key))
+            app.action(dict(action="tab-chat",tab=key,prompt=key,offline=True))
+        self.assertEqual(len(app.tab_queue),2)
+        with self.assertRaises(RequestError):app.action(dict(action="tab-close",tab=key))
+        event.set()
+        for _ in range(3):app.worker.join(3)
+        self.assertFalse(app.busy)
+        self.assertFalse(app.shared.snapshot())
+        for key,tab in app.state()["tabs"].items():
+            self.assertEqual(tab["history"][0]["content"],key)
+    def test_new_phrases(self):
+        for prompt,expected in [("실패했던 작업들만 다시 실행해줘","retry"),("왜 실패했어?","failures"),("오류 메세지 좀 보여줘","failures"),("깃허브 빌드 결과 알려줘","github_status"),("로컬에서 만든 소스 깃허브에 합쳐서 올려줘","publish_queue"),("로컬에서 만든 파일 병합하지 마","chat")]:
+            self.assertEqual(intent.command(prompt,"auto",[])[0],expected)
+    def test_caption_limits(self):
+        from video_engine.duel_movie import validate_captions
+        cue=dict(start=0,end=1000,text="한글")
+        data=dict(style="yellow",cues=[cue])
+        self.assertEqual(validate_captions(data,2),data)
+        for value in [dict(end=2100),dict(start=999),dict(text=" "),dict(start=True)]:
+            with self.assertRaises(ValueError):validate_captions(dict(style="white",cues=[cue,dict(cue,start=1000,end=2000)|value]),2)
     def test_help(self):
         app=self.app()
         app.action(dict(action="chat",prompt="/help"))

@@ -9,6 +9,34 @@ const token = sessionStorage.getItem("kimho-session") || "";
 let state = null, mode = "auto", activePage = "chat", inFlight = "", pollBusy = false, videoUrl = null;
 let localAction = false, stopped = false;
 const rendered = new Map();
+let currentTab="";
+const drafts=new Map();
+function selectTab(key){
+  drafts.set(currentTab,$("prompt").value);
+  currentTab=key;
+  $("prompt").value=drafts.get(key)||"";
+  $("prompt").dispatchEvent(new Event("input"));
+  goPage("chat");draw(state);$("prompt").focus();
+}
+function displayChat(s){
+  const t=s.tabs[currentTab];
+  if(t)return {...s,...t,busy:!!t.pending};
+  return s.active_tab?{...s,busy:false,pending:null}:s;
+}
+function showTabs(s){
+  if(currentTab&&!s.tabs[currentTab])currentTab="";
+  const list=[["","기본 · 개발"],...Object.entries(s.tabs).map(([k,t],i)=>[k,(t.history[0]?.content||"대화 "+(i+2)).slice(0,14)+(t.pending?t.active?" · 실행":" · 대기":t.error?" · 실패":"")])];
+  if(changed("tabs",[list,currentTab])){
+    $("chat-tabs").replaceChildren();
+    for(const [key,title] of list){
+      const b=node("button",title,key===currentTab?"primary":"outline");
+      b.onclick=()=>selectTab(key);$("chat-tabs").append(b);
+    }
+    setText("close-tab",currentTab?"탭 닫기":"대화 비우기");
+    setText("composer-help",currentTab?"독립 로컬 대화 · AI가 사용 중이면 순서대로 답변합니다. 개발 명령은 기본 탭에서 입력하세요.":"Enter 전송 · Shift+Enter 줄바꿈 · 명령어 미리보기 가능");
+    for(const el of document.querySelectorAll(".mode-row [data-mode],#commands-open,#preview-command"))el.hidden=!!currentTab;
+  }
+}
 const titles = {dashboard:"대시보드",chat:"AI 대화", develop:"기능개선 · GitHub",pair:"S24 연결",video:"영상 제작",settings:"상태 · 설정"};
 function node(tag, text, cls) {
   const el = document.createElement(tag);
@@ -33,7 +61,10 @@ async function action(body) {
   try {
     for(let i=0;i<3;i++){
       const {response,data}=await fetchJSON("/api/action",body);
-      if(response.ok){await refresh();return true;}
+      if(response.ok){
+        if(pollBusy)while(pollBusy)await new Promise(resolve=>setTimeout(resolve,20));
+        await refresh();return true;
+      }
       if(data.consent==="bundle"){
         if(!window.confirm(data.error))return false;
         body={action:"publish-all",token:data.token,confirmed:true,from_chat:true};
@@ -79,7 +110,15 @@ function updateControls(){
   $("start-ai").disabled=busy || !!state?.engine;
   $("start-ai").textContent=state?.engine?"AI 준비 완료":"AI 준비";
   ["failed-goals","batch-preset","local-check","login","local-save","new-chat","save-chat","develop-send","github-connect","github-status","refresh-source","pair-connect","pair-stop","diagnose","update","quit","approve","discard"].forEach(id=>$(id).disabled=busy);
-  document.querySelectorAll(".video-create").forEach(b=>b.disabled=busy);
+  $("new-chat").disabled=!state||localAction;
+  const t=state?.tabs?.[currentTab];
+  $("close-tab").disabled=t?!!t.pending:busy;
+  if(t){
+    $("send").disabled=localAction||!!t.pending||!$("prompt").value.trim();
+    $("send").textContent=t.pending?(t.active?"답변 중":"대기 중"):busy?"대기열에 추가":"보내기 ↑";
+    $("save-chat").disabled=!!t.pending||!t.history.length;
+  }
+  document.querySelectorAll(".video-create,#caption-video").forEach(b=>b.disabled=localAction||!!state?.videos.some(v=>["queued","running"].includes(v.state)));
 }
 function inlineStatus(s){
   const raw=String(s.status||"준비 중").trim();
@@ -235,7 +274,7 @@ $("dash-go").onclick=async()=>{
   await action({action:"chat",mode:"auto",prompt,offline:$("offline").checked});
 };
 function draw(s){
-  state=s;
+  state=s;showTabs(s);
   drawDashboard(s);
   $("watch-source").checked=s.watch;setText("read-notice",s.reading?"확인 중…":s.read_notice);
   setText("jump-queue","대기 "+s.outbox.length);
@@ -289,7 +328,8 @@ function draw(s){
   hide("batch",!s.batch.length);setText("batch",s.batch.join("\n\n"));
 
   setText("version","v"+s.version);setText("engine",s.engine?(s.profile!=="fast"&&s.active_profile==="fast"?"0.6B 임시 연결":"로컬 AI 연결됨"):s.warming?"AI 준비 중":"AI 준비 전");$("engine").classList.toggle("ready",s.engine);
-  const reason=s.error?.message||"";
+  const recentFailure=s.run_rows.filter(r=>r.status==="실패").at(-1);
+  const reason=displayChat(s).error?.message||(!s.busy&&s.failed_goals.length?(recentFailure?recentFailure.task+" · "+recentFailure.note:"실패 "+s.failed_goals.length+"건 · 이전 기록에 원인이 없습니다. 대시보드에서 실패만 재시도하세요."):"")||(!s.busy&&/전송 보류|후처리 오류/.test(s.team)?s.team:"");
   setText("worker-error",reason);hide("worker-error",!reason);
   if(changed("cpu-config",[s.cpu_percent,s.quality_context])){
     $("cpu-share").value=String(s.cpu_percent);$("cpu-context").value=String(s.quality_context);
@@ -302,14 +342,17 @@ function draw(s){
   if(s.progress===null)$("progress").removeAttribute("value");else $("progress").value=s.progress;
   setText("work-state",s.busy?"실행 중":s.error?"확인 필요":"대기");$("work-state").classList.toggle("live",s.busy);
   setText("activity-text",s.status);
-  if(changed("messages",[s.history,s.pending,s.error,s.busy])){
+  {
+  const s=displayChat(state);
+  if(changed("messages",[currentTab,s.history,s.pending,s.error,s.busy])){
     const container=$("messages"),scroller=$("conversation");
     const nearBottom=scroller.scrollHeight-scroller.scrollTop-scroller.clientHeight<90;
     container.replaceChildren();
-    hide("welcome",s.history.length>0||s.busy||!!s.pending||!!s.error);
+    hide("welcome",!!currentTab||s.history.length>0||s.busy||!!s.pending||!!s.error);
     s.history.forEach((m,i)=>container.append(message(m.role,m.content,"",s.history[i-1]?.role==="user"?s.history[i-1].content:"")));
     if(s.pending&&!s.error)container.append(message("user",s.pending));
-    if(s.busy&&!s.error)container.append(progressMessage());
+    if(s.busy&&!s.error)container.append(currentTab?message("assistant",s.active?"로컬 AI 답변 생성 중…":"앞선 작업을 마치면 답변합니다."):progressMessage());
+    if(currentTab&&!s.history.length&&!s.pending&&!s.error)container.append(message("assistant","새 대화입니다. 다른 탭의 대화 내용은 여기에 포함되지 않습니다."));
     if(s.error){
       if(s.error.prompt)container.append(message("user",s.error.prompt));
       const box=message("assistant",s.error.message+(s.error.retry?"\n원래 설정으로 다시 시도할 수 있습니다.":""),"error");
@@ -334,6 +377,7 @@ function draw(s){
     $("live-step").title=s.status;
   }
   if(!s.busy&&changed("failure",s.error)&&s.error?.prompt&&!$("prompt").value){$("prompt").value=s.error.prompt;setText("input-count",$("prompt").value.length+"/1000");}
+  }
   if(!s.busy)inFlight="";
   if(changed("sources",s.sources)){
     $("source-list").replaceChildren();
@@ -404,7 +448,7 @@ function draw(s){
     if(!s.saved.length)$("saved-list").append(node("p","저장한 대화 없음","small"));
     for(const item of s.saved){
       const row=node("div",undefined,"saved-row"),open=node("button",item.title,"saved-open"),del=node("button","×","saved-delete");
-      open.title=item.title;open.addEventListener("click",async()=>{if(!state.history.length||confirm("현재 대화를 저장 기록으로 교체할까요?")){if(await action({action:"load",id:item.id}))goPage("chat");}});
+      open.title=item.title;open.addEventListener("click",async()=>{if(!state.history.length||confirm("기본 대화를 저장 기록으로 교체할까요?")){if(await action({action:"load",id:item.id}))selectTab("");}});
       del.title="삭제";del.addEventListener("click",()=>{if(confirm("저장한 대화를 삭제할까요?"))action({action:"delete",id:item.id});});
       row.append(open,del);$("saved-list").append(row);
     }
@@ -498,6 +542,14 @@ $("commands-close").onclick=()=>$("command-dialog").close();
 $("flow-list").onclick=()=>action({action:"chat",mode:"auto",prompt:"작업 목록"});
 $("flow-action").onclick=()=>action({action:"chat",mode:"auto",prompt:state.batch_active?"연속개선 멈춰":state.remaining.length?"연속개선 재개":"실패만 재시도"});
 async function submitPrompt(){
+  if(currentTab){
+    const tab=currentTab,prompt=$("prompt").value.trim();
+    if(!prompt||localAction||state.tabs[tab].pending)return;
+    if(await action({action:"tab-chat",tab,prompt,style:$("style").value,offline:$("offline").checked})&&currentTab===tab&&$("prompt").value.trim()===prompt){
+      $("prompt").value="";$("prompt").dispatchEvent(new Event("input"));
+    }
+    return;
+  }
   const prompt=$("prompt").value.trim();if(!prompt||(state?.busy&&!state?.batch_active)||localAction)return;
   inFlight=prompt;
   if(await action({action:"chat",prompt,mode:state?.batch_active?"auto":mode,offline:$("offline").checked,style:$("style").value})){
@@ -522,9 +574,20 @@ $("prompt").addEventListener("input",()=>{setText("input-count",$("prompt").valu
 $("prompt").addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.isComposing&&e.keyCode!==229){e.preventDefault();submitPrompt();}});
 $("send").addEventListener("click",submitPrompt);
 $("start-ai").addEventListener("click",()=>action({action:"start"}));
-$("new-chat").addEventListener("click",async()=>{if(!state.history.length||confirm("현재 대화를 비우고 새 대화를 시작할까요?")){if(await action({action:"new"})){goPage("chat");$("prompt").value="";updateControls();}}});
-$("save-chat").addEventListener("click",()=>action({action:"save"}));
-$("export-chat").addEventListener("click",()=>{if(!state?.history.length){error("저장할 대화가 없습니다.");return;}const blob=new Blob([state.history.map(m=>(m.role==="user"?"나":"Kimho AI")+"\n"+m.content).join("\n\n")],{type:"text/plain;charset=utf-8"});const url=URL.createObjectURL(blob),a=node("a");a.href=url;a.download="Kimho_AI_chat.txt";a.click();setTimeout(()=>URL.revokeObjectURL(url),3000);});
+$("new-chat").onclick=async()=>{
+  const tab=Array.from(crypto.getRandomValues(new Uint8Array(8)),n=>n.toString(16).padStart(2,"0")).join("");
+  if(await action({action:"tab-new",tab})){if(!state.tabs[tab])await refresh();if(state.tabs[tab])selectTab(tab);}
+};
+$("close-tab").addEventListener("click",async()=>{
+  if(currentTab){
+    const tab=currentTab;
+    if(!confirm("저장하지 않은 대화도 함께 닫을까요?"))return;
+    selectTab("");if(await action({action:"tab-close",tab}))drafts.delete(tab);
+    return;
+  }
+  if(!state.history.length||confirm("현재 대화를 비우고 새 대화를 시작할까요?")){if(await action({action:"new"})){goPage("chat");$("prompt").value="";updateControls();}}});
+$("save-chat").addEventListener("click",()=>action(currentTab?{action:"tab-save",tab:currentTab}:{action:"save"}));
+$("export-chat").addEventListener("click",()=>{if(!displayChat(state).history.length){error("저장할 대화가 없습니다.");return;}const blob=new Blob([displayChat(state).history.map(m=>(m.role==="user"?"나":"Kimho AI")+"\n"+m.content).join("\n\n")],{type:"text/plain;charset=utf-8"});const url=URL.createObjectURL(blob),a=node("a");a.href=url;a.download="Kimho_AI_chat.txt";a.click();setTimeout(()=>URL.revokeObjectURL(url),3000);});
 $("develop-send").addEventListener("click",async()=>{const goal=$("goal").value.trim();if(!goal){error("개선 목표를 입력하세요.");return;}await action({action:"chat",prompt:goal,mode:"develop",offline:$("offline").checked});});
 $("review-link").addEventListener("click",()=>goPage("develop"));
 $("approve").addEventListener("click",()=>{if(state?.preview&&confirm("이 변경을 공개 공유 브랜치에 병합하고 빌드할까요?"))action({action:"publish",approval:state.preview.id,confirmed:true});});
@@ -708,3 +771,44 @@ $("insert-goal").onclick=()=>{
   fillGoals(lines,true);$("goals").scrollIntoView({block:"start"});
 };
 document.querySelectorAll("[data-jump]").forEach(b=>b.onclick=() => $(b.dataset.jump).scrollIntoView({block:"start"}));
+
+function splitScript(){
+  const pieces=$("script-text").value.trim().split(/\n+|(?<=[.!?。！？])\s+/u).flatMap(line=>line.trim().match(/.{1,16}/gu)||[]).map(s=>s.trim()).filter(Boolean);
+  if(!pieces.length||pieces.length>24){error("대본을 1~24개의 자막으로 나눌 수 있도록 길이를 조정하세요.");return;}
+  const total=Number($("cue-length").value)*1000;
+  const weight=pieces.reduce((n,x)=>n+x.length,0);
+  let offset=0;
+  $("cue-rows").replaceChildren();error("");
+  for(const text of pieces){
+    const row=node("div",undefined,"cue-row");
+    for(const [label,value] of [["시작",offset],["끝",offset+text.length]]){
+      const time=node("input");time.type="number";time.step="0.001";time.min="0";time.max=String(total/1000);
+      time.value=String(Math.round(total*value/weight)/1000);time.setAttribute("aria-label",label+" 초");row.append(time);
+    }
+    const content=node("input");content.type="text";content.value=text;content.maxLength=32;content.setAttribute("aria-label","자막 내용");
+    const del=node("button","삭제","outline");del.onclick=()=>row.remove();row.append(content,del);
+    $("cue-rows").append(row);offset+=text.length;
+  }
+}
+function readCues(){
+  const cues=[];let last=0;
+  if(!$("cue-rows").children.length)splitScript();
+  for(const row of $("cue-rows").children){
+    const [a,b,c]=row.querySelectorAll("input"),start=Math.round(a.valueAsNumber*1000),end=Math.round(b.valueAsNumber*1000),text=c.value.trim();
+    if(!(start>=last&&start<end&&end<=Number($("cue-length").value)*1000&&text)){error((cues.length+1)+"번 자막의 시간, 겹침, 문구를 확인하세요.");return;}
+    cues.push({start,end,text});last=end;
+  }
+  if(cues.length){error("");return cues;}
+}
+$("split-script").onclick=splitScript;
+for(const id of ["script-text","cue-length"])$(id).oninput=()=>$("cue-rows").replaceChildren();
+$("caption-video").onclick=()=>{
+  const cues=readCues();if(cues)action({action:"video",seconds:Number($("cue-length").value),captions:{cues,style:$("cue-style").value}});
+};
+$("srt").onclick=()=>{
+  const cues=readCues();if(!cues)return;
+  const stamp=ms=>new Date(ms).toISOString().slice(11,23).replace(".",",");
+  const srt=cues.map((c,i)=>(i+1)+"\r\n"+stamp(c.start)+" --> "+stamp(c.end)+"\r\n"+c.text+"\r\n").join("\r\n");
+  const link=node("a");link.download="Kimho_AI.srt";link.href=URL.createObjectURL(new Blob(["\ufeff",srt],{type:"text/plain;charset=utf-8"}));
+  link.click();setTimeout(()=>URL.revokeObjectURL(link.href),3000);
+};
