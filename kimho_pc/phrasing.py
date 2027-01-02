@@ -18,6 +18,7 @@ def normalize_korean(text):
     value=re.sub(r"연속개선\s*(?:모두|전부)","연속개선 전체",value)
     value=re.sub(r"기능\s*(계선|개산|개썬)", "기능개선",value)
     value=re.sub(r"(?:연속|연쏙)\s*(개션|계선|개산)", "연속개선",value)
+    value=re.sub(r"기능개션|기능계선|기능개산|기능개선좀요","기능개선",value)
     return value.strip()
 
 def numbered(text):
