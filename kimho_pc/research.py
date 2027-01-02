@@ -209,6 +209,13 @@ PLANS=(
 
 def plan_for(goal):
     from kimho_pc.areas import resolve,TARGETS
+    clean_goal=re.sub(r"\s+","",goal.casefold())
+    if clean_goal.startswith(("github소스병합","자동병합","병합오류")):
+        return Plan("kimho_pc/merge_text.py",("disjoint",),"python difflib SequenceMatcher")
+    if clean_goal.startswith(("채팅인식","채팅명령인식","명령어인식")):
+        return Plan("kimho_pc/phrasing.py",("normalize_korean",),"python unicodedata normalize")
+    if clean_goal.startswith(("ai엔진","인공지능엔진")):
+        return Plan("kimho_pc/web_app.py",("responsive",),"python localhost health check")
     path=resolve(goal)
     if path:
         function,query=TARGETS[path]

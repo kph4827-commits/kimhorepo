@@ -30,7 +30,7 @@ from kimho_pc.runtime import MODELS,limits,check_capacity
 from kimho_pc.quality import goals_for,STYLES
 from kimho_pc import outbox,review_cache,batch_state,intent,error_log
 from kimho_pc import team,handoff,areas
-VERSION="0.10.0"
+VERSION="0.10.1"
 WEB_ROOT=Path(__file__).resolve().with_name("web")
 MAX_REQUEST=192*1024
 MODES={"auto","chat","web","develop"}
@@ -240,6 +240,15 @@ class BrowserApp:
         prompt=prompt.strip()
         if mode not in MODES:raise RequestError("지원하지 않는 채팅 모드")
         detected,goal=intent.command(prompt,mode,self.shared.snapshot())
+        if detected=="inspect":
+            if not goal:raise RequestError("확인할 문장을 입력해 주세요.")
+            kind,value=intent.command(goal,"auto",self.shared.snapshot())
+            labels={"develop":"기능개선","web":"웹 조사","publish_queue":"병합·푸시 확인","queue_status":"전송 대기 조회","engine_status":"엔진 점검","recover_engine":"엔진 재시작","github_connect":"GitHub 연결","github_status":"GitHub 상태","chat":"일반 대화"}
+            result="인식 결과 · "+labels.get(kind,"미리보기")+" (실행 안 함)"
+            if kind=="develop":
+                result+="\n"+"\n".join(f"{i}. {task} → {plan.relative}" for i,(task,plan) in enumerate(goals_for(value),1))
+            self.run("인식 확인 중",lambda:(self.add_exchange(prompt,result),self.set_status("인식 확인 완료")),prompt)
+            return
         if detected=="publish_queue" and offline:raise RequestError("오프라인 모드입니다. 전송하려면 오프라인을 해제해 주세요.")
         if detected in ("queue_status","publish_queue"):
             rows=outbox.pending(self.root)

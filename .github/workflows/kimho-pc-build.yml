@@ -202,7 +202,7 @@ jobs:
       - run: python -m examples.sparring /tmp/sparring.gif --fps 20 --seconds 2
       - run: python -m scripts.verify_animation /tmp/sparring.gif
 
-  publish-v0100:
+  publish-v0101:
     if: github.event_name == 'push' && ((github.ref == 'refs/heads/mobile/kimho-ai-s24-20261227' && github.event.head_commit.message == 'Kimho AI PC 0.4.0 shared source sync') || github.ref == 'refs/heads/kimho-pc-sync/live')
     needs: [windows-x64, project-tests]
     runs-on: ubuntu-24.04
@@ -227,8 +227,34 @@ jobs:
           sha256sum Kimho_AI_PC.exe > SHA256SUMS.txt
           tag=kimho-ai-pc-v0.4.0
           if [[ "$GITHUB_REF" == refs/heads/kimho-pc-sync/live ]]; then tag="kimho-build-$GITHUB_SHA"; fi
-          gh release create "$tag" Kimho_AI_PC.exe SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$tag (Windows x64)" --notes "Unsigned PC test build. Opt-in shared source integration, per-commit build verification, side-by-side startup and local session restore. Revision $GITHUB_SHA" --prerelease
-          if [[ "$GITHUB_REF" == refs/heads/kimho-pc-sync/live && "$COMMIT_TITLE" == "Kimho AI PC 0.10.0 project realignment" ]]; then
-            gh release create kimho-ai-pc-v0.10.0 Kimho_AI_PC.exe SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Kimho AI PC 0.10.0 (Windows x64)" --notes "Unsigned test build. Project-wide import alignment, moved Python edits, chat delivery and recovery controls. Revision $GITHUB_SHA" --prerelease
+          publish_revision() {
+            local name="$1" notes="$2" meta id draft file digest attempt
+            for attempt in 1 2 3 4; do
+              if ((attempt>1)); then sleep $((attempt*5)); fi
+              meta=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+                jq -c --arg t "$name" '.[] | select(.tag_name==$t)' | head -n1) || continue
+              if [[ -z "$meta" ]]; then
+                gh release create "$name" Kimho_AI_PC.exe SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$name (Windows x64)" --notes "$notes Revision $GITHUB_SHA" --prerelease || continue
+                meta=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$name") || continue
+              fi
+              [[ $(jq -r .target_commitish <<<"$meta") == "$GITHUB_SHA" ]] || return 1
+              id=$(jq -r .id <<<"$meta")
+              draft=$(jq -r .draft <<<"$meta")
+              for file in Kimho_AI_PC.exe SHA256SUMS.txt; do
+                digest="sha256:$(sha256sum "$file" | cut -d' ' -f1)"
+                if ! jq -e --arg f "$file" --arg d "$digest" '.assets[] | select(.name==$f and .digest==$d and .state=="uploaded")' <<<"$meta" >/dev/null; then
+                  [[ "$draft" == true ]] || continue 2
+                  gh release upload "$name" "$file" --repo "$GITHUB_REPOSITORY" --clobber || continue 2
+                fi
+              done
+              if [[ "$draft" == true ]]; then
+                gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -F draft=false -F prerelease=true --silent || continue
+              fi
+              gh release view "$name" --repo "$GITHUB_REPOSITORY" --json url,assets && return 0
+            done
+            return 1
+          }
+          if [[ "$GITHUB_REF" == refs/heads/kimho-pc-sync/live && "$COMMIT_TITLE" == "Kimho AI PC 0.10.1 Korean command recognition" ]]; then
+            publish_revision kimho-ai-pc-v0.10.1 "Unsigned test build. Project-wide import alignment, moved Python edits, numbered Korean commands, preview and engine recovery."
           fi
-          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json url,assets
+          publish_revision "$tag" "Unsigned PC test build. Opt-in shared source integration and local session restore."
