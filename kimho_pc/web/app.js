@@ -61,6 +61,7 @@ function setMode(next){
   document.querySelectorAll(".mode").forEach(b=>b.classList.toggle("selected",b.dataset.mode===mode));
   const text={auto:"메시지를 입력하세요…",chat:"AI에게 질문하세요…",web:"공개 자료에서 찾을 검색어를 입력하세요…",develop:"개선할 기능을 구체적으로 입력하세요…"};
   $("prompt").placeholder=text[mode];
+  $("preview-command").hidden=mode==="web"||mode==="develop";
   setText("composer-help",mode==="web"?"공개 웹 API에 검색어만 전송합니다. 출처를 함께 표시합니다.":mode==="develop"?"기능개선 설정에 따라 로컬 자동 저장 또는 검토 후 저장 · GitHub 전송은 공유 설정에 따름": "첫 메시지를 보내면 필요한 무료 AI 모델을 준비합니다. Enter 전송 · Shift+Enter 줄바꿈");
 }
 function updateControls(){
@@ -68,6 +69,7 @@ function updateControls(){
   $("publish-all").disabled=busy||!state?.bundle?.files.length;
   $("backup-all").disabled=busy||!state?.outbox.length;
   $("bulk-plan").disabled=busy;$("goal-file").disabled=busy;
+  $("preview-command").disabled=busy||!$("prompt").value.trim()||$("prompt").value.trim().length>996;
   $("send").disabled=busy || !$("prompt").value.trim();
   $("send").textContent=state?.busy?"처리 중…":"보내기 ↑";
   $("start-ai").disabled=busy || !!state?.engine;
@@ -334,6 +336,13 @@ async function refresh(){
   }catch{error("로컬 연결이 끊어졌습니다. Kimho AI 프로그램을 다시 열어 주세요.");}
   finally{pollBusy=false;}
 }
+$("preview-command").onclick=async()=>{
+  const input=$("prompt"),text=input.value.trim();
+  if(!text||state?.busy||localAction)return;
+  await action({action:"chat",mode:"auto",prompt:text.startsWith("/인식 ")?text:"/인식 "+text,offline:true});
+  input.focus();
+  if(input.value.trim()===text)input.select();
+};
 async function submitPrompt(){
   const prompt=$("prompt").value.trim();if(!prompt||state?.busy||localAction)return;
   inFlight=prompt;

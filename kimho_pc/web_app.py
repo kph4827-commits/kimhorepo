@@ -30,7 +30,7 @@ from kimho_pc.runtime import MODELS,limits,check_capacity
 from kimho_pc.quality import goals_for,STYLES
 from kimho_pc import outbox,review_cache,batch_state,intent,error_log
 from kimho_pc import team,handoff,areas
-VERSION="0.10.1"
+VERSION="0.11.0"
 WEB_ROOT=Path(__file__).resolve().with_name("web")
 MAX_REQUEST=192*1024
 MODES={"auto","chat","web","develop"}
@@ -129,6 +129,24 @@ class BrowserApp:
             self.health_note="연결 확인";self.failures=0
             return port
 
+    def infer(self,request,body,port,**kwargs):
+        """Retry inference only. Never replay a save, merge, or remote submission."""
+        try:
+            return request(body,port,**kwargs)
+        except Exception as exc:
+            if not isinstance(exc,TransportError) and self.responsive():raise
+            if self.quit.is_set() or self.pause_requested:raise
+            self.journal.capture("engine",exc)
+            self.set_status("AI 응답 중단 · 저장한 모델로 복구 후 한 번 재시도")
+            current=self.runtime.port
+            if not current or current==port or not self.responsive():
+                current=self.ensure_runtime(offline=True,force=True)
+            return request(body,current,**kwargs)
+
+    def code_relay(self,body,port):
+        if self.runtime.is_alive() and self.runtime.port:port=self.runtime.port
+        return self.infer(local_chat,body,port)
+
     def health_summary(self):
         if not self.samples:return "대기 중 점검 기록 없음"
         return f"대기 중 정상 응답 {self.successes}/{self.samples}회 ({100*self.successes/self.samples:.1f}%)"
@@ -145,12 +163,12 @@ class BrowserApp:
                     if self.busy or self.quit.is_set() or self.pair_info:return
                     running=self.runtime.is_alive()
                     ok=running and (self.responsive() or self.responsive())
-                    if running or self.health_note=="정상":
+                    if running or self.health_note in ("정상","연결 확인"):
                         self.samples+=1;self.successes+=int(ok)
                     if ok:
                         self.health_note="정상";self.failures=0;return
                     if self.busy or self.cold_flag.exists():return
-                    recovering=self.health_note not in ("자동 점검 대기","준비 중") or self.runtime.is_alive()
+                    recovering=self.health_note not in ("자동 점검 대기","준비 중") or running
                     def progress(name,n,total):
                         if self.quit.is_set() or self.cold_flag.exists():raise RuntimeError("종료 요청")
                         self.health_note=name
@@ -247,7 +265,11 @@ class BrowserApp:
             result="인식 결과 · "+labels.get(kind,"미리보기")+" (실행 안 함)"
             if kind=="develop":
                 result+="\n"+"\n".join(f"{i}. {task} → {plan.relative}" for i,(task,plan) in enumerate(goals_for(value),1))
+            if kind=="develop":result+="\n예시 · 미리보기 1번만 실행해줘"
             self.run("인식 확인 중",lambda:(self.add_exchange(prompt,result),self.set_status("인식 확인 완료")),prompt)
+            return
+        if detected=="selection_error":
+            self.run("선택 확인 중",lambda:(self.add_exchange(prompt,goal),self.set_status("선택한 작업 확인 필요")),prompt)
             return
         if detected=="publish_queue" and offline:raise RequestError("오프라인 모드입니다. 전송하려면 오프라인을 해제해 주세요.")
         if detected in ("queue_status","publish_queue"):
@@ -292,7 +314,7 @@ class BrowserApp:
             elif detected=="web":detail=f"공개 검색어: {goal}\n위키백과와 GitHub에 검색어만 전송합니다. 개인정보를 포함하지 마세요."
             else:detail="공개 kimhorepo 소스/CI 조회 또는 기존 Git 자격증명을 이용한 푸시 모의 검사를 실행합니다."
             raise RequestError(detail,409,consent="public")
-        if detected in ("chat","develop") and not rule_only and not automatic and not self.runtime.is_alive() and not self.model_cached() and download is not True:
+        if not offline and detected in ("chat","develop") and not rule_only and not automatic and not self.runtime.is_alive() and not self.model_cached() and download is not True:
             raise RequestError(self.download_message(),409,consent="download")
         if detected=="develop":
             plans=goals_for(goal)
@@ -311,20 +333,22 @@ class BrowserApp:
                 if found.sources and self.runtime.is_alive():
                     self.set_status("웹 자료를 바탕으로 로컬 AI가 답변 중…")
                     try:
-                        self.shared.request({"messages":[{"role":"user","content":prompt}]},self.runtime.port,
+                        self.infer(self.shared.request,{"messages":[{"role":"user","content":prompt}]},self.runtime.port,
                             style=style,reference=prompt_reference(found),sources=[x.url for x in found.sources])
                     except Exception:self.add_exchange(prompt,answer)
                 else:self.add_exchange(prompt,answer)
                 self.set_status("공개 웹 조회 완료")
             elif detected=="develop":
                 sync_rows=[];results=[];saved_count=0;reused=0;live_applied=False
+                port=None
+                if not automatic and plans[0][0]!=intent.CHAT:
+                    port=self.ensure_runtime(offline=True) if offline else self.ensure_runtime()
                 with self.lock:
                     self.batch=[];self.batch_active=True
                     if not self.remaining:self.failed_goals=[]
                     self.remaining=[x[0] for x in plans]
                     self.batch_offline=offline
                     self.save_batch()
-                port=None if automatic or plans[0][0]==intent.CHAT else self.ensure_runtime()
                 # Online tasks read the current shared branch before each change.
                 source_batch=team.Sources() if not offline else outbox.BatchSource(offline)
                 for index,(task,plan) in enumerate(plans,1):
@@ -332,12 +356,9 @@ class BrowserApp:
                         if self.pause_requested:break
                     def progress(label):self.set_status(f"{index}/{len(plans)} · {label}",round((index-1)*100/len(plans)))
                     try:
-                        if (port is None or not self.runtime.is_alive()) and task!=intent.CHAT:
-                            if offline and not self.runtime.is_alive():
-                                self.set_status("오프라인 AI 준비 중…")
-                                port=self.ensure_runtime(offline=True)
-                            else:port=self.ensure_runtime()
-                        draft=make_draft(self.root,plan,task,port,local_chat,progress=progress,offline=offline,allow_local=True,prepare=source_batch)
+                        if task!=intent.CHAT and (index>1 or port is None):
+                            port=self.ensure_runtime(offline=True) if offline else self.ensure_runtime()
+                        draft=make_draft(self.root,plan,task,port,self.code_relay,progress=progress,offline=offline,allow_local=True,prepare=source_batch)
                         if draft.workspace and not offline and not getattr(draft.workspace,"notice","") and draft.workspace.base!=self.catalog.get("sha"):
                             try:self.catalog=team.describe(draft.workspace.root,draft.workspace.base)
                             except Exception:pass
@@ -422,14 +443,7 @@ class BrowserApp:
             else:
                 port=self.ensure_runtime(offline=True) if offline else self.ensure_runtime()
                 self.set_status("로컬 AI가 답변을 생성 중…")
-                try:
-                    self.shared.request({"messages":[{"role":"user","content":prompt}]},port,style=style)
-                except Exception as exc:
-                    if not isinstance(exc,TransportError) and self.responsive():raise
-                    self.journal.capture("engine",exc)
-                    self.set_status("AI 엔진 중단 · 검증된 파일로 복구 중…")
-                    port=self.ensure_runtime(offline=True,force=True)
-                    self.shared.request({"messages":[{"role":"user","content":prompt}]},port,style=style)
+                self.infer(self.shared.request,{"messages":[{"role":"user","content":prompt}]},port,style=style)
                 self.set_status("AI 답변 완료")
         self.run("요청 처리 중…",work,prompt,dict(action="chat",mode=mode,prompt=prompt,style=style,offline=offline))
 
@@ -482,7 +496,7 @@ class BrowserApp:
         if not self.runtime.is_alive() and not self.model_cached():
             raise team.Conflict("로컬 모델을 먼저 준비한 후 전체 병합을 다시 눌러 주세요.")
         port=self.ensure_runtime()
-        return propose(root,rel,a,b,"Apply the intended change in the reference diff to the latest function. Keep all upstream changes. Fix validation errors with the smallest edit.",port,local_chat,delta,problem,repair=True)
+        return propose(root,rel,a,b,"Apply the intended change in the reference diff to the latest function. Keep all upstream changes. Fix validation errors with the smallest edit.",port,self.code_relay,delta,problem,repair=True)
 
     def integrate(self,rows,failed=0):
         self.set_status("공유 소스 수신 · 전체 프로젝트에 변경 통합 중")
@@ -511,10 +525,15 @@ class BrowserApp:
             self.journal.capture("github-push",exc)
             reason=str(exc) if isinstance(exc,team.Conflict) else outbox.diagnose(exc)
             retry_key=secrets.token_hex(12)
+            blocked=getattr(exc,"revision",None)
+            if blocked and self.sync_flag.exists():
+                reason+=" · 새 원격 커밋에서 재검사"
             for row in rows:
                 folder=outbox.path_for(self.root,row["id"])
                 if row.get("state")!="sent" and self.sync_flag.exists():
-                    if isinstance(exc,(RuntimeError,OSError)):
+                    if isinstance(exc,(RuntimeError,OSError,team.RevisionConflict)):
+                        if blocked:row["blocked_at"]=blocked
+                        else:row.pop("blocked_at",None)
                         row["sync_ticket"]=team.fingerprint(row);row["sync_group"]=retry_key;row["sync_size"]=len(rows)
                     else:row.pop("sync_ticket",None)
                     if any(x["id"]==row["id"] and team.fingerprint(x)==team.fingerprint(row) for x in outbox.pending(self.root)):outbox.persist(folder,row)
@@ -558,7 +577,7 @@ class BrowserApp:
                 self.team_status="공유 소스 "+head[:12]+" · 작업 전 다시 수신"
                 with self.lock:
                     if self.busy or self.quit.is_set() or not self.sync_flag.exists():return
-                    retry=team.retry_rows(self.root)
+                    retry=team.retry_rows(self.root,head)
                     if retry and not self.remaining:
                         self.run("GitHub 전송 재시도 중",lambda:self.set_status(self.integrate(retry)));return
                 if not self.boot_flag.exists() or not self.pending_build.exists():return

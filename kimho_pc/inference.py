@@ -1,5 +1,6 @@
 """Reliable loopback-only PC inference; never send chat to an external provider."""
 from __future__ import annotations
+import http.client
 import json
 import re
 import urllib.error
@@ -41,7 +42,7 @@ def local_chat(body,port,*,opener=None,timeout=300):
         if result["choices"][0].get("finish_reason")=="length":answer+="\n\n[답변 길이 제한에 도달했습니다. 이어서 설명해 달라고 요청하세요.]"
     except urllib.error.HTTPError as exc:
         raise (TransportError if exc.code in (502,503,504) else ChatError)(f"로컬 AI HTTP 오류 ({exc.code}). 모델 연결을 점검하세요.") from exc
-    except (TimeoutError,ConnectionError,urllib.error.URLError) as exc:
+    except (TimeoutError,ConnectionError,urllib.error.URLError,http.client.IncompleteRead,http.client.RemoteDisconnected) as exc:
         raise TransportError("로컬 AI 연결 또는 응답 제한시간 초과. 엔진 복구 후 다시 시도하세요.") from exc
     except (KeyError,IndexError,TypeError,json.JSONDecodeError) as exc:
         raise ChatError("로컬 AI 응답 형식 오류") from exc

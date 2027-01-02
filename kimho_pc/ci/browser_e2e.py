@@ -246,8 +246,10 @@ def main():
                 page.locator("#send").click()
                 expect(page.locator("#status-text")).to_contain_text("전송 대기 확인 완료")
                 expect(page.locator("#messages .message.assistant").last).to_contain_text("전송 대기")
-                page.locator("#prompt").fill("/인식 1.쳇팅 인식 개선 2.AI 엔진 가동률 올려줘")
-                page.locator("#send").click()
+                sample="① 쳇팅 인식 개선 ② AI 엔진 가동률 올려줘"
+                page.locator("#prompt").fill(sample)
+                page.locator("#preview-command").click()
+                expect(page.locator("#prompt")).to_have_value(sample)
                 expect(page.locator("#status-text")).to_contain_text("인식 확인 완료")
                 expect(page.locator("#messages .message.assistant").last).to_contain_text("phrasing.py")
                 expect(page.locator("#messages .message.assistant").last).to_contain_text("web_app.py")

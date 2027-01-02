@@ -36,10 +36,19 @@ def relocate(root,rel,old,new,paths,base):
     except (ValueError,SyntaxError):
         if live is None:raise Conflict("원래 파일이 사라져 수정 대상을 찾을 수 없습니다.")
         return rel,old,new,live,None
-    if live is not None and key in function_map(live):
-        if not function_map(live)[key]:raise Conflict("같은 이름의 함수가 여러 개입니다.")
+    live_functions=function_map(live) if live else {}
+    if key in live_functions:
+        if not live_functions[key]:raise Conflict("같은 이름의 함수가 여러 개입니다.")
         return rel,old,new,live,None
-    if live and ("__getattr__" in function_map(live) or key in align.imports(ast.parse(live)).values()):raise Conflict("원래 함수가 재노출되었습니다. 가져오기 확인 필요")
+    if live and ("__getattr__" in live_functions or key in align.imports(ast.parse(live)).values()):raise Conflict("원래 함수가 재노출되었습니다. 가져오기 확인 필요")
+    renamed=paths.renames.get(rel,set())
+    # For an actual Git rename with the original function name, rebase against
+    # the whole moved file. This also handles upstream body edits and methods.
+    if len(renamed)==1:
+        dest=next(iter(renamed))
+        current=read(root,dest)
+        if dest.rpartition("/")[0]==rel.rpartition("/")[0] and function_map(current).get(key):
+            return dest,old,new,current,(rel,key,dest,key)
     if "." in key or original.decorator_list:raise Conflict("이동한 메서드·데코레이터 확인 필요")
     matches=[]
     old_names=set(function_map(old))
@@ -103,59 +112,97 @@ class Sources(set):
 def module(path):
     return path[:-3].replace("/",".").removesuffix(".__init__")
 
+def import_plan(source,rel,modules,mapping):
+    """Keep formatting and aliases. Resolve qualified access only for unique bindings."""
+    tree=ast.parse(source)
+    lines=source.encode().splitlines(True)
+    edits=[]
+    bindings={}
+    counts={}
+    blocked=set()
+    nodes=list(ast.walk(tree))
+    def replace(node,text):
+        if node.lineno!=node.end_lineno:raise ValueError(rel+" · 여러 줄 별칭 검토 필요")
+        edits.append((node.lineno-1,node.col_offset,node.end_col_offset,text.encode()))
+    def bind(alias,mod):
+        name=alias.asname or alias.name.split(".")[0]
+        counts[name]=counts.get(name,0)+1
+        if mod:bindings[name]=mod
+    for n in nodes:
+        if isinstance(n,ast.Name) and not isinstance(n.ctx,ast.Load):blocked.add(n.id)
+        if isinstance(n,ast.arg):blocked.add(n.arg)
+        if isinstance(n,(*FN,ast.ClassDef,ast.ExceptHandler)):blocked.add(n.name)
+        if isinstance(n,ast.Import):
+            for a in n.names:
+                bind(a,a.name if a.asname else None)
+                dest=modules.get(a.name)
+                if dest and not a.asname:raise ValueError(rel+" · 모듈 전체 경로 확인 필요")
+                if dest:replace(a,dest+" as "+a.asname)
+                if not a.asname and any(m==a.name for m,k in mapping):
+                    raise ValueError(rel+" · 모듈 전체 경로의 호출 확인 필요")
+        if not isinstance(n,ast.ImportFrom):continue
+        mod=align.relative_module(rel,n)
+        if not mod:continue
+        if any(a.name=="*" for a in n.names) and (mod in modules or any(m==mod for m,k in mapping)):
+            raise ValueError(rel+" · 와일드카드 가져오기 검토 필요")
+        dest=modules.get(mod,mod)
+        if mod!=dest:
+            # Replace just the module segment, retaining parentheses and comments.
+            raw=lines[n.lineno-1][n.col_offset:]
+            match=re.match(rb"from[ \t]+([.\w]+)[ \t]+import\b",raw)
+            if not match:raise ValueError(rel+" · 가져오기 경로 확인 필요")
+            edits.append((n.lineno-1,n.col_offset+match.start(1),n.col_offset+match.end(1),dest.encode()))
+        for a in n.names:
+            sub=mod+"."+a.name
+            bind(a,sub)
+            target=mapping.get((mod,a.name))
+            if sub in modules:
+                parent,_,name=modules[sub].rpartition(".")
+                if parent!=mod:raise ValueError(rel+" · 패키지 이동 확인 필요")
+                target=mod,name
+            if not target:continue
+            newmod,name=target
+            if newmod!=dest:
+                if len(n.names)!=1 or n.lineno!=n.end_lineno:
+                    raise ValueError(rel+" · 서로 다른 모듈로 분리된 참조 확인 필요")
+                replace(n,f"from {newmod} import {name} as {a.asname or a.name}")
+            elif name!=a.name:replace(a,name+" as "+(a.asname or a.name))
+    for n in nodes:
+        if not isinstance(n,ast.Attribute) or not isinstance(n.value,ast.Name):continue
+        name=n.value.id
+        mod=bindings.get(name)
+        target=mapping.get((mod,n.attr))
+        if not target:continue
+        newmod,new=target
+        if newmod!=modules.get(mod,mod) or counts[name]!=1 or name in blocked or not isinstance(n.ctx,ast.Load):
+            raise ValueError(rel+" · 모듈 별칭 중복 또는 재정의")
+        if n.attr==new:continue
+        i=n.end_lineno-1;b=n.end_col_offset;a=b-len(n.attr.encode())
+        if lines[i][a:b]!=n.attr.encode():raise ValueError(rel+" · 속성 위치 불일치")
+        edits.append((i,a,b,new.encode()))
+    if not edits:return None
+    for i,a,b,value in sorted(edits,reverse=True):lines[i]=lines[i][:a]+value+lines[i][b:]
+    data=b"".join(lines)
+    compile(data,rel,"exec")
+    return data
+
 def fix_imports(root,paths,moves):
-    """Retain old local bindings at explicit imports. Reject ambiguous mixed imports."""
+    """Plan all consumers first so a conflict cannot leave a partially rewritten set."""
     if not moves:return set()
     mapping={(module(p),k):(module(d),n) for p,k,d,n in moves}
     modules={module(p):module(d) for p,k,d,n in moves if p not in paths and p!=d}
-    changed=set()
+    if len(mapping)!=len(moves):raise ValueError("함수의 새 위치가 여러 곳입니다.")
+    pending={}
     for rel in sorted(paths):
         source=read(root,rel)
-        lines=source.encode().splitlines(True)
-        edits=[]
-        for n in ast.walk(ast.parse(source)):
-            if isinstance(n,ast.Import):
-                for alias in n.names:
-                    if alias.name not in modules:continue
-                    if not alias.asname:raise ValueError(rel+" · 이동한 모듈의 전체 경로 참조를 확인하세요.")
-                    if any(a==alias.name and name!=new for (a,name),(_,new) in mapping.items()):
-                        raise ValueError(rel+" · 이동한 모듈의 속성 참조를 확인하세요.")
-                    edits.append((alias.lineno-1,alias.col_offset,alias.end_col_offset,
-                                  (modules[alias.name]+" as "+alias.asname).encode()))
-            if not isinstance(n,ast.ImportFrom):continue
-            mod=align.relative_module(rel,n)
-            if mod in modules:
-                if n.lineno!=n.end_lineno or any(a.name=="*" for a in n.names):
-                    raise ValueError(rel+" · 이동한 모듈의 복합 참조 확인 필요")
-                imports=[]
-                for a in n.names:
-                    name=mapping.get((mod,a.name),(None,a.name))[1]
-                    imports.append(name+(" as "+(a.asname or a.name) if a.asname or name!=a.name else ""))
-                replacement="from "+modules[mod]+" import "+", ".join(imports)
-                edits.append((n.lineno-1,n.col_offset,n.end_col_offset,replacement.encode()))
-                continue
-            for alias in n.names:
-                target=mapping.get((mod,alias.name))
-                if not target:continue
-                dest,name=target
-                if mod!=dest:
-                    if len(n.names)!=1 or n.lineno!=n.end_lineno:
-                        raise ValueError(rel+" · 여러 항목을 가져오는 모듈 이동 검토 필요")
-                    replacement=f"from {dest} import {name}"
-                    item=n
-                else:
-                    replacement=name
-                    item=alias
-                if alias.asname or name!=alias.name:replacement+=" as "+(alias.asname or alias.name)
-                edits.append((item.lineno-1,item.col_offset,item.end_col_offset,replacement.encode()))
-        if not edits:continue
-        for i,a,b,value in sorted(edits,reverse=True):lines[i]=lines[i][:a]+value+lines[i][b:]
-        data=b"".join(lines)
-        compile(data,rel,"exec")
+        data=import_plan(source,rel,modules,mapping)
+        if data is not None:pending[rel]=(source,data)
+    for rel,(source,data) in pending.items():
+        if read(root,rel)!=source:raise ValueError(rel+" · 검사 중 파일이 변경되었습니다.")
         (Path(root)/rel).write_bytes(data)
-        git(root,"add","--",rel)
-        changed.add(rel)
-    return changed
+    for start in range(0,len(pending),32):
+        git(root,"add","--",*list(pending)[start:start+32])
+    return set(pending)
 
 def adapt_parameters(old,new,live):
     """Rebind a simple positional parameter rename only if the entire old body matches."""

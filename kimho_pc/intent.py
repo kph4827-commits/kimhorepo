@@ -35,10 +35,32 @@ def grouped(text):
         except ValueError:return None
     return "\n".join(result) if len(result)<=50 else None
 
+def preview_selection(key,history):
+    match=re.fullmatch(r"(?:미리보기|인식결과)([0-9]{1,2}(?:번?(?:,|와|과|및)[0-9]{1,2})*)번(?:만|을)?(?:실행|진행|적용)(?:해줘|해주세요|해)?",key)
+    if not match:return None
+    missing=("selection_error","바로 전 미리보기에서 실행할 번호를 골라 주세요. 먼저 ‘미리보기’를 누르면 대상 파일을 확인할 수 있습니다.")
+    if len(history)<2:return missing
+    prompt,reply=history[-2:]
+    if (prompt.get("role")!="user" or reply.get("role")!="assistant" or not prompt.get("content","").startswith("/인식 ")
+            or not reply.get("content","").startswith("인식 결과 · 기능개선 (실행 안 함)")):return missing
+    from kimho_pc.quality import goals_for
+    kind,goal=command(prompt["content"][4:],"auto",[])
+    if kind!="develop":return missing
+    plans=goals_for(goal)
+    selected=[]
+    for n in dict.fromkeys(map(int,re.findall(r"\d+",match[1]))):
+        if not 1<=n<=len(plans):return missing
+        task,plan=plans[n-1]
+        if f"{n}. {task} → {plan.relative}" not in reply["content"].splitlines():return missing
+        selected.append(task)
+    return "develop","\n".join(selected)
+
 def command(prompt,mode,history):
     if mode=="web":return mode,prompt
     text=unicodedata.normalize("NFC",prompt).strip()
     if mode in ("chat","auto") and text.startswith("/인식 "):return "inspect",text[4:].strip()
+    if mode in ("chat","auto") and (re.search(r"[`“”‘’「」]|[\"']",text) and not text.startswith("/")):
+        return "chat",prompt
     normalized=normalize_korean(text)
     query=compact(normalized).rstrip("?？")
     if mode in ("chat","auto"):
@@ -48,10 +70,12 @@ def command(prompt,mode,history):
             return "queue_status",prompt
     key=compact(normalized)
     if mode!="develop" and not key.startswith(("/개선","/기능개선","/웹")):
-        if re.search(r"안할래|하지않아|안할거|그만|멈춰|하지마|하지말|하지않|하지는마|금지|취소|중단|중지|보류|말아줘|안해도|하지못|하지좀마|하지는말|실행하지|푸시하지|푸쉬하지|하지않고|말고|하지말아",key):
+        if re.search(r"예를들어|하지말자|안할래|하지않아|안할거|그만|멈춰|하지마|하지말|하지않|하지는마|금지|취소|중단|중지|보류|말아줘|안해도|하지못|하지좀마|하지는말|실행하지|푸시하지|푸쉬하지|하지않고|말고|하지말아",key):
             return "chat",prompt
         if re.search(r"[?？]|예시|뜻이|무엇|하는거야|인가요|되나요|어때|가능하|가능해|해도돼|할수있|어떻게|설명해|알려줘|왜|방법|무슨뜻|되나요|되니$|어디서|하는법",key):
             return "chat",prompt
+        selection=preview_selection(key,history)
+        if selection:return selection
         if re.fullmatch(r"(?:깃허브|깃헙|github|깃허부)(?:푸시|푸쉬|병합)?(?:상태|테스트결과|빌드상태)(?:확인|조회)?(?:해줘|해주세요)?",key):
             return "github_status",prompt
         if re.fullmatch(r"(?:깃허브|깃헙|github)연결(?:점검|확인)?(?:해줘|해주세요)?",key):

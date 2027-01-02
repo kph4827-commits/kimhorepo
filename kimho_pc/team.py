@@ -10,6 +10,11 @@ REF="refs/heads/kimho-pc-sync/live"
 SHA=re.compile("[0-9a-f]{64}")
 class Conflict(ValueError):pass
 
+class RevisionConflict(Conflict):
+    def __init__(self,revision,reason):
+        super().__init__(reason)
+        self.revision=revision
+
 def tip(repo):
     approved_origin(repo)
     rows=git(repo,"ls-remote","--heads","origin",REF,BASE_REF,timeout=35)
@@ -295,13 +300,14 @@ def send(root,records,failed=0,repair=None,progress=lambda message:None):
             except (ValueError,SyntaxError) as exc:
                 errors.append(row["file"]+" · "+str(exc)[:160])
         if errors:
-            raise Conflict(f"{len(errors)}건 충돌 · 전체 보류 · "+" / ".join(errors[:4]))
+            raise RevisionConflict(w.base,f"{len(errors)}건 충돌 · 전체 보류 · "+" / ".join(errors[:4]))
         if moves:progress("변경된 파일·함수 이름에 맞춰 전체 소스의 참조 정리 중")
         try:dependencies=realign.fix_imports(w.root,paths,moves)
-        except (ValueError,SyntaxError) as exc:raise Conflict(str(exc)) from exc
+        except (ValueError,SyntaxError) as exc:raise RevisionConflict(w.base,str(exc)) from exc
         for row in records:row["dependencies"]=sorted(dependencies)
         progress("전체 프로젝트 문법·파일 간 참조 검사 중")
-        checked=project_check(w.root)
+        try:checked=project_check(w.root)
+        except Conflict as exc:raise RevisionConflict(w.base,str(exc)) from exc
         for row in records:row["checked"]=checked
         files=git(w.root,"diff","--cached","--name-only").splitlines()
         if not set(files)<=({x.get("resolved_file",x["file"]) for x in records}|dependencies):raise ValueError("범위 오류")
@@ -337,9 +343,11 @@ def send(root,records,failed=0,repair=None,progress=lambda message:None):
 def fingerprint(row):
     return hashlib.sha256((row["base"]+"\0"+row["file"]+"\0"+row["diff"]).encode()).hexdigest()
 
-def retry_rows(root):
+def retry_rows(root,head=None):
     groups={}
     for row in outbox.pending(root):
+        blocked=row.get("blocked_at")
+        if blocked and (not head or head==blocked or not SHA.fullmatch(head)):continue
         if row.get("sync_ticket") and row.get("attempts",0)<4 and row["sync_ticket"]==fingerprint(row):
             groups.setdefault(row.get("sync_group",row["id"]),[]).append(row)
     for group in groups.values():

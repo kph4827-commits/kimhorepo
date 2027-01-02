@@ -3,10 +3,14 @@ import re
 import unicodedata
 
 def normalize_korean(text):
-    value=unicodedata.normalize("NFKC",text)
+    value=re.sub(r"[①-⑳]",lambda m:str(ord(m[0])-ord("①")+1)+". ",text)
+    value=unicodedata.normalize("NFKC",value)
+    value=re.sub(r"(?m)^[ \t]*[-*•▪]\s+","• ",value)
+    value=re.sub(r"채팅\s*인씩|체팅\s*인식|챗\s*인식","채팅 인식",value)
+    value=re.sub(r"(?i)깃허부|깃헙|기트허브|깃허브브", "GitHub",value)
     value=re.sub("[\u200b\ufeff\u2060]","",value)
     value=re.sub(r"챗팅|쳇팅|채팅창|체팅|채딩|채틴","채팅",value)
-    value=re.sub(r"깃헙|깃허부|깃허브브|기트허브|깃허브|github브?", "GitHub",value,flags=re.I)
+    value=re.sub(r"깃허브|github브?", "GitHub",value,flags=re.I)
     value=re.sub(r"인식기능|인식 기능|인식력|인식률","인식",value)
     value=re.sub(r"해\s*(?:죠|주라|쥐|줘요|주세용|주세여|줘봐|줘유)(?=[.!,\s]|$)","해줘",value)
     value=re.sub(r"기능\s*개션|기능\s*게선","기능개선",value)
@@ -15,6 +19,7 @@ def normalize_korean(text):
 def numbered(text):
     # A date, a version or a decimal alone must never activate development.
     parts=re.split(r"(?:^|\s+)(?:\(\d{1,2}\)|\d{1,2}[.)](?!\d))\s*",text)
+    if len(parts)==1 and text.startswith("• "):parts=re.split(r"(?m)^• +",text)
     if len(parts)<3 or parts[0].strip() or len(parts)>51:return []
     return [s.strip() for s in parts[1:]]
 
